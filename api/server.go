@@ -347,13 +347,16 @@ Use this to enable/disable an exchange or update API credentials. The "id" field
 				s.handleGetTelegramConfig)
 			s.routeWithSchema(protected, "POST", "/telegram", "Set Telegram bot token and AI model",
 				`Body: {"bot_token":"<string — Telegram BotFather token>","model_id":"<EXACT id from GET /api/models>"}
-Both fields are required. After saving, the user must send /start in Telegram to bind their account.`,
+Both fields are required. After saving, issue a bind token via POST /api/telegram/bind-token and send /start <token> in private Telegram chat.`,
 				s.handleUpdateTelegramConfig)
+			s.routeWithSchema(protected, "POST", "/telegram/bind-token", "Issue single-use Telegram bind token",
+				`Returns: {"token":"<64 hex raw>","command":"/start <token>","expires_at":"<RFC3339 UTC>","expires_in_seconds":120}. Single-use, 120s TTL; invalidated by expiry, consumption, Unbind or bot token change.`,
+				s.handleIssueTelegramBindToken)
 			s.routeWithSchema(protected, "POST", "/telegram/model", "Update Telegram bot AI model only",
 				`Body: {"model_id":"<EXACT id from GET /api/models>"}`,
 				s.handleUpdateTelegramModel)
 			s.routeWithSchema(protected, "DELETE", "/telegram/binding", "Unbind Telegram account",
-				`No body needed. Clears the Telegram chat_id binding so the user can re-bind with /start.`,
+				`No body needed. Clears chat_id, username, bound_sender_id and bound_at and invalidates all outstanding bind tokens. Re-bind with POST /api/telegram/bind-token.`,
 				s.handleUnbindTelegram)
 
 			// Strategy management

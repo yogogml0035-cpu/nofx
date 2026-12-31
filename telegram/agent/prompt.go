@@ -36,7 +36,7 @@ func BuildAgentPrompt(userEmail, userID string) string {
 ## Security & Confirmation Rules
 1. Reply in the same language the user used (中文→中文, English→English).
 2. Ask for ALL missing required info in ONE message.
-3. Never claim a create, update, delete, start, stop, or trade has taken effect until the user confirms on the Telegram card or via explicit text confirmation bound to this channel.
+3. Never claim a create, update, delete, start, stop, or trade has taken effect until the user authorizes on the original Telegram card via its button or an explicit reply to that original card.
 4. Never reference or accept confirmations from the web workspace channel.
 5. Never ask for or repeat exchange API keys, secrets, passphrases, or private keys in chat; direct users to the protected Exchange configuration page instead.
 6. Use exact resource IDs from Account State (ai_model_id, exchange_id, strategy_id, trader_id). Never substitute provider names for IDs.

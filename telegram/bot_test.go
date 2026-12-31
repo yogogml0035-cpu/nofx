@@ -112,25 +112,34 @@ func installTestBotHarness(t *testing.T, llm mcp.AIClient, st *store.Store) {
 }
 
 type recordedSend struct {
-	Kind      string // "message" | "edit" | "callback"
-	ChatID    int64
-	MessageID int
-	Text      string
-	Buttons   []tgbotapi.InlineKeyboardButton
+	Kind       string // "message" | "edit" | "markup_edit" | "callback"
+	ChatID     int64
+	MessageID  int
+	Text       string
+	Buttons    []tgbotapi.InlineKeyboardButton
+	CallbackID string
 }
 
 type fakeBotClient struct {
 	mu      sync.Mutex
 	nextID  int
+	selfID  int64
 	updates chan tgbotapi.Update
 	sent    []recordedSend
+	sendErr error
 }
 
 func newFakeBotClient() *fakeBotClient {
-	return &fakeBotClient{updates: make(chan tgbotapi.Update, 32), nextID: 1}
+	return &fakeBotClient{updates: make(chan tgbotapi.Update, 32), nextID: 1, selfID: 100001}
 }
 
 func (f *fakeBotClient) SelfUserName() string { return "nofx_test_bot" }
+
+func (f *fakeBotClient) SelfID() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.selfID
+}
 
 func (f *fakeBotClient) GetUpdatesChan(_ tgbotapi.UpdateConfig) tgbotapi.UpdatesChannel {
 	return f.updates
@@ -139,6 +148,11 @@ func (f *fakeBotClient) GetUpdatesChan(_ tgbotapi.UpdateConfig) tgbotapi.Updates
 func (f *fakeBotClient) Send(c tgbotapi.Chattable) (tgbotapi.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.sendErr != nil {
+		if _, isMsg := c.(tgbotapi.MessageConfig); isMsg {
+			return tgbotapi.Message{}, f.sendErr
+		}
+	}
 	switch v := c.(type) {
 	case tgbotapi.MessageConfig:
 		id := f.nextID
@@ -154,8 +168,21 @@ func (f *fakeBotClient) Send(c tgbotapi.Chattable) (tgbotapi.Message, error) {
 	case tgbotapi.EditMessageTextConfig:
 		f.sent = append(f.sent, recordedSend{Kind: "edit", ChatID: v.ChatID, MessageID: v.MessageID, Text: v.Text})
 		return tgbotapi.Message{MessageID: v.MessageID, Chat: &tgbotapi.Chat{ID: v.ChatID}, Text: v.Text}, nil
+	case tgbotapi.EditMessageReplyMarkupConfig:
+		nButtons := 0
+		if v.ReplyMarkup != nil {
+			for _, row := range v.ReplyMarkup.InlineKeyboard {
+				nButtons += len(row)
+			}
+		}
+		rec := recordedSend{Kind: "markup_edit", ChatID: v.ChatID, MessageID: v.MessageID}
+		if nButtons > 0 {
+			rec.Text = "non-empty-markup"
+		}
+		f.sent = append(f.sent, rec)
+		return tgbotapi.Message{MessageID: v.MessageID, Chat: &tgbotapi.Chat{ID: v.ChatID}}, nil
 	case tgbotapi.CallbackConfig:
-		f.sent = append(f.sent, recordedSend{Kind: "callback", Text: v.Text})
+		f.sent = append(f.sent, recordedSend{Kind: "callback", Text: v.Text, CallbackID: v.CallbackQueryID})
 		return tgbotapi.Message{}, nil
 	default:
 		return tgbotapi.Message{}, nil
@@ -319,15 +346,23 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 		)
 	}()
 
-	// 1. /start binds chat 42.
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, From: &tgbotapi.User{UserName: "bob"}, Text: "/start"}}
+	// 1. Bind private chat 42 via Web-issued one-time bind token.
+	bindTok, _, err := st.TelegramConfig().IssueBindToken("user-1")
+	require.NoError(t, err)
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: 42, UserName: "bob"}, Text: "/start " + bindTok}}
 	// 2. Credential message is intercepted BEFORE LLM or tasks.
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, Text: "api_key=leak_me_1234567890"}}
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: 42, UserName: "bob"}, Text: "api_key=leak_me_1234567890"}}
 	// 3. Draft strategy card sent with inline buttons.
 	llm.set(botToolCall("s1", "draft_strategy_action", `{"action":"create","name":"BotStrat"}`), &mcp.LLMResponse{Content: "草案已发送"})
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, Text: "起草 BotStrat"}}
-	// 4. Cross-channel web proposal text rejected.
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, Text: "确认 prop_web_btn"}}
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: 42, UserName: "bob"}, Text: "起草 BotStrat"}}
+	// 4. Text prop_ command is list-only non-executing; Web proposal button callback rejected as cross-channel.
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: 42, UserName: "bob"}, Text: "确认 prop_web_btn"}}
+	webCbData, encErr := tgagent.EncodeCallbackData(webProp.ID, nofxiagent.ProposalOptionConfirm)
+	require.NoError(t, encErr)
+	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
+		ID: "cb-web-cross", Data: webCbData, From: &tgbotapi.User{ID: 42},
+		Message: &tgbotapi.Message{MessageID: 77777, Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: fake.SelfID()}},
+	}}
 
 	// Wait briefly by closing updates only after deterministic roundtrips via sync barrier.
 	require.Eventually(t, func() bool {
@@ -345,8 +380,8 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 	require.NotZero(t, stratCard.MessageID, "expected inline proposal card for BotStrat")
 	assert.Contains(t, stratCard.Text, "数据可靠性")
 	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
-		ID: "cb-1", Data: *stratCard.Buttons[0].CallbackData,
-		Message: &tgbotapi.Message{MessageID: stratCard.MessageID, Chat: &tgbotapi.Chat{ID: 42}},
+		ID: "cb-1", Data: *stratCard.Buttons[0].CallbackData, From: &tgbotapi.User{ID: 42},
+		Message: &tgbotapi.Message{MessageID: stratCard.MessageID, Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: fake.SelfID()}},
 	}}
 	require.Eventually(t, func() bool {
 		list, _ := st.Strategy().List("user-1")
@@ -355,7 +390,7 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 
 	// 5. Draft grid stop preview -> cancel via button (0 stop hits).
 	llm.set(botToolCall("g1", "draft_trader_action", `{"action":"stop","trader_id":"tg1"}`), &mcp.LLMResponse{Content: "预览已发送"})
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, Text: "停止 GridBot"}}
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: 42, UserName: "bob"}, Text: "停止 GridBot"}}
 	var stopCard1 recordedSend
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {
@@ -367,8 +402,8 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 		return false
 	}, 5*time.Second, 10*time.Millisecond)
 	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
-		ID: "cb-cancel", Data: *stopCard1.Buttons[1].CallbackData,
-		Message: &tgbotapi.Message{MessageID: stopCard1.MessageID, Chat: &tgbotapi.Chat{ID: 42}},
+		ID: "cb-cancel", Data: *stopCard1.Buttons[1].CallbackData, From: &tgbotapi.User{ID: 42},
+		Message: &tgbotapi.Message{MessageID: stopCard1.MessageID, Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: fake.SelfID()}},
 	}}
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {
@@ -383,7 +418,7 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 	// 6. Draft grid stop again -> confirm via button -> original message updated with pending status,
 	// then pollStopUpdates edits the SAME message in place once cancel resolves (no duplicate message!).
 	llm.set(botToolCall("g2", "draft_trader_action", `{"action":"stop","trader_id":"tg1"}`), &mcp.LLMResponse{Content: "再次预览"})
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, Text: "停止 GridBot"}}
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: 42, UserName: "bob"}, Text: "停止 GridBot"}}
 	var stopCard2 recordedSend
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {
@@ -401,8 +436,8 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 		}
 	}
 	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
-		ID: "cb-stop-ok", Data: *stopCard2.Buttons[0].CallbackData,
-		Message: &tgbotapi.Message{MessageID: stopCard2.MessageID, Chat: &tgbotapi.Chat{ID: 42}},
+		ID: "cb-stop-ok", Data: *stopCard2.Buttons[0].CallbackData, From: &tgbotapi.User{ID: 42},
+		Message: &tgbotapi.Message{MessageID: stopCard2.MessageID, Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: fake.SelfID()}},
 	}}
 	require.Eventually(t, func() bool {
 		return stopHits.Load() == 1
@@ -430,7 +465,7 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 
 	// 7. Draft another strategy, revoke permission, confirm button must be rejected!
 	llm.set(botToolCall("s2", "draft_strategy_action", `{"action":"create","name":"BlockedStrat"}`), &mcp.LLMResponse{Content: "ok"})
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, Text: "起草 BlockedStrat"}}
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: 42, UserName: "bob"}, Text: "起草 BlockedStrat"}}
 	var blockedCard recordedSend
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {
@@ -443,8 +478,8 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 	allowPerm.Store(false)
 	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
-		ID: "cb-perm-denied", Data: *blockedCard.Buttons[0].CallbackData,
-		Message: &tgbotapi.Message{MessageID: blockedCard.MessageID, Chat: &tgbotapi.Chat{ID: 42}},
+		ID: "cb-perm-denied", Data: *blockedCard.Buttons[0].CallbackData, From: &tgbotapi.User{ID: 42},
+		Message: &tgbotapi.Message{MessageID: blockedCard.MessageID, Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: fake.SelfID()}},
 	}}
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {

@@ -191,7 +191,7 @@ func TestT05TelegramConfirmReopenedSameSizeShortRejected(t *testing.T) {
 	require.NoError(t, err)
 
 	beforeWrites := env.writeHits.Load()
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, card.ProposalID))
 	require.Error(t, err, "confirming old close card against reopened same-size short must be rejected")
 	assert.Zero(t, execCalls, "executor must not be invoked on stale position identity")
 	assert.Equal(t, beforeWrites, env.writeHits.Load(), "zero exchange writes on stale close confirmation")
@@ -211,7 +211,7 @@ func TestT05TelegramConfirmReopenedSameSizeShortRejected(t *testing.T) {
 	)
 	out2 := mgr2.RunWithHooks(context.Background(), 1001, "平当前 ETH 空仓", RunHooks{})
 	require.Len(t, out2.DraftedProposals, 1)
-	_, _, err = mgr2.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr2.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, out2.DraftedProposals[0].ProposalID))
 	require.NoError(t, err)
 	assert.Equal(t, 1, execCalls, "fresh card confirms exactly once")
 }

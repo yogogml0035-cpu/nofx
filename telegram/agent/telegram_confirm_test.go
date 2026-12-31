@@ -178,7 +178,7 @@ func TestTelegramChannelIsolationDraftCreateStoppedAndSeparateStart(t *testing.T
 	assert.Empty(t, strats)
 
 	// Confirm strategy via Telegram callback.
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", stratCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", stratCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, stratCard.ProposalID))
 	require.NoError(t, err)
 	strats, err = env.st.Strategy().List("user-a")
 	require.NoError(t, err)
@@ -197,7 +197,7 @@ func TestTelegramChannelIsolationDraftCreateStoppedAndSeparateStart(t *testing.T
 	assert.Contains(t, traderCard.Title, "默认停止")
 	assert.Zero(t, env.startHits.Load())
 
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", traderCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", traderCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, traderCard.ProposalID))
 	require.NoError(t, err)
 	traders, err := env.st.Trader().List("user-a")
 	require.NoError(t, err)
@@ -220,13 +220,13 @@ func TestTelegramChannelIsolationDraftCreateStoppedAndSeparateStart(t *testing.T
 
 	// Disable model between draft and confirm -> re-verification rejects start!
 	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").Update("enabled", false).Error)
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, startCard.ProposalID))
 	require.Error(t, err)
 	assert.Zero(t, env.startHits.Load())
 
 	// Re-enable model -> confirm succeeds once.
 	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").Update("enabled", true).Error)
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, startCard.ProposalID))
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), env.startHits.Load())
 
@@ -261,18 +261,19 @@ func TestTelegramRejectsCrossChannelConfirmationAndChainedCreateStart(t *testing
 	}}
 	mgr := env.newManager(llm)
 
-	// Text cross-channel confirm & cancel rejected with zero LLM calls and zero mutation.
+	// Text prop_ commands never execute on T07 (C4 list-only); cross-channel button callbacks below stay rejected.
 	out := mgr.RunWithHooks(context.Background(), 1001, "确认 prop_web_cross", RunHooks{})
-	assert.True(t, out.BlockedCrossChannel)
+	assert.Nil(t, out.ConfirmOutcome)
+	assert.Empty(t, out.TaskID)
 	assert.Zero(t, llm.calls)
 	row, err := env.st.ActionProposal().GetForUser(context.Background(), "user-a", webProp.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.ProposalStatusPending, row.Status)
 
 	// Callback cross-channel rejected.
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", webProp.ID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", webProp.ID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, webProp.ID))
 	require.ErrorIs(t, err, ErrCrossChannelProposal)
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", webProp.ID, nofxiagent.ProposalOptionCancel, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", webProp.ID, nofxiagent.ProposalOptionCancel, "zh", tgTestAuth(env.st, 1001, webProp.ID))
 	require.ErrorIs(t, err, ErrCrossChannelProposal)
 
 	// Direct text demand for chained create+start rejected with zero LLM calls.
@@ -360,7 +361,7 @@ func TestTelegramGridStopPreviewCancelZeroAndPendingInPlaceUpdate(t *testing.T) 
 	assert.Contains(t, joined, "零撤单")
 
 	// Cancel -> ZERO stop/cancel calls.
-	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", stopCard.ProposalID, nofxiagent.ProposalOptionCancel, "zh")
+	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", stopCard.ProposalID, nofxiagent.ProposalOptionCancel, "zh", tgTestAuth(env.st, 1001, stopCard.ProposalID))
 	require.NoError(t, err)
 	assert.Zero(t, env.stopHits.Load())
 
@@ -377,7 +378,7 @@ func TestTelegramGridStopPreviewCancelZeroAndPendingInPlaceUpdate(t *testing.T) 
 	llm.calls = 0
 	out = mgr.RunWithHooks(context.Background(), 1001, "停止网格交易员", RunHooks{})
 	require.Len(t, out.DraftedProposals, 1)
-	_, confirmOut, err := mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, confirmOut, err := mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, out.DraftedProposals[0].ProposalID))
 	require.NoError(t, err)
 	require.NotNil(t, confirmOut.StopOp)
 	assert.Equal(t, int64(1), env.stopHits.Load())
@@ -442,7 +443,7 @@ func TestTelegramRejectsConfirmationAfterBindingOrPermissionChange(t *testing.T)
 	require.Len(t, out.DraftedProposals, 1)
 	p1 := out.DraftedProposals[0]
 	allow = false
-	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", p1.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", p1.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, p1.ProposalID))
 	require.ErrorIs(t, err, ErrBindingChanged)
 	strats, _ := env.st.Strategy().List("user-a")
 	assert.Empty(t, strats)
@@ -460,7 +461,7 @@ func TestTelegramRejectsConfirmationAfterBindingOrPermissionChange(t *testing.T)
 	require.NoError(t, env.st.TelegramConfig().Unbind())
 	time.Sleep(2 * time.Millisecond)
 	require.NoError(t, env.st.TelegramConfig().BindUser(1001, "@alice"))
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", p2.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", p2.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, p2.ProposalID))
 	require.ErrorIs(t, err, ErrBindingChanged)
 	strats, _ = env.st.Strategy().List("user-a")
 	assert.Empty(t, strats)
@@ -580,12 +581,12 @@ func TestTelegramManualTradeClarificationAndConfirmLargeTiers(t *testing.T) {
 	largeCard := out.DraftedProposals[0]
 	assert.Equal(t, nofxiagent.ProposalOptionConfirmLarge, largeCard.Options[0].Key)
 
-	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", largeCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", largeCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, largeCard.ProposalID))
 	require.ErrorIs(t, err, store.ErrProposalInvalidOption)
 	assert.Zero(t, execCalls)
 
 	// Confirm large succeeds once when equity still supports it.
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", largeCard.ProposalID, nofxiagent.ProposalOptionConfirmLarge, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", largeCard.ProposalID, nofxiagent.ProposalOptionConfirmLarge, "zh", tgTestAuth(env.st, 1001, largeCard.ProposalID))
 	require.NoError(t, err)
 	assert.Equal(t, 1, execCalls)
 
@@ -608,7 +609,7 @@ func TestTelegramManualTradeClarificationAndConfirmLargeTiers(t *testing.T) {
 
 	// Equity dropping to 200 before confirm rejects the 249 USDT card (execCalls stays 1).
 	equity = 200
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", normalCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", normalCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, normalCard.ProposalID))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "equity dropped")
 	assert.Equal(t, 1, execCalls)
@@ -651,13 +652,14 @@ func TestConfirmProposalTradeRejectedStagesMarkFailed(t *testing.T) {
 			require.Len(t, out.DraftedProposals, 1)
 			card := out.DraftedProposals[0]
 
-			msg, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+			msg, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, card.ProposalID))
 			stored, getErr := env.st.ActionProposal().GetForUser(context.Background(), "user-a", card.ProposalID)
 			require.NoError(t, getErr)
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "detail-"+tc.stage)
 				assert.Contains(t, msg, "操作失败")
+				assert.NotContains(t, msg, "detail-")
 				assert.Nil(t, outcome)
 				assert.Equal(t, store.ProposalStatusFailed, stored.Status)
 			} else {

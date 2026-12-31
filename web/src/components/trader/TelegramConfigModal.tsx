@@ -39,6 +39,11 @@ export function TelegramConfigModal({
   const [models, setModels] = useState<AIModel[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isUnbinding, setIsUnbinding] = useState(false)
+  const [bindToken, setBindToken] = useState<{
+    command: string
+    expiresAt: string
+  } | null>(null)
+  const [isIssuingBindToken, setIsIssuingBindToken] = useState(false)
 
   // Load current config and available models
   useEffect(() => {
@@ -90,6 +95,7 @@ export function TelegramConfigModal({
 
   const handleUnbind = async () => {
     if (isUnbinding) return
+    setBindToken(null)
     setIsUnbinding(true)
     try {
       await api.unbindTelegram()
@@ -101,6 +107,19 @@ export function TelegramConfigModal({
       toast.error(t('telegram.unbindFailed', language))
     } finally {
       setIsUnbinding(false)
+    }
+  }
+
+  const handleGenerateBindToken = async () => {
+    if (isIssuingBindToken) return
+    setIsIssuingBindToken(true)
+    try {
+      const res = await api.createTelegramBindToken()
+      setBindToken({ command: res.command, expiresAt: res.expires_at })
+    } catch {
+      toast.error(t('telegram.bindTokenFailed', language))
+    } finally {
+      setIsIssuingBindToken(false)
     }
   }
 
@@ -435,6 +454,38 @@ export function TelegramConfigModal({
                   </div>
                 </div>
               )}
+
+              {step === 1 || step === 2 ? (
+                <div className={`p-4 rounded-xl space-y-3 ${cardClass}`}>
+                  <button
+                    type="button"
+                    onClick={handleGenerateBindToken}
+                    disabled={isIssuingBindToken}
+                    className={`w-full ${quietButtonClass}`}
+                  >
+                    {isIssuingBindToken
+                      ? t('telegram.generatingBindToken', language)
+                      : t('telegram.generateBindToken', language)}
+                  </button>
+                  {bindToken ? (
+                    <div className="space-y-2">
+                      <code
+                        data-testid="telegram-bind-command"
+                        className="block w-full break-all rounded px-3 py-2 text-xs font-mono bg-nofx-bg-deeper text-nofx-text select-all"
+                      >
+                        {bindToken.command}
+                      </code>
+                      <div className="text-xs text-nofx-text-muted">
+                        {t('telegram.bindTokenExpires', language)}:{' '}
+                        {new Date(bindToken.expiresAt).toLocaleTimeString()}
+                      </div>
+                      <div className="text-xs text-nofx-text-muted">
+                        {t('telegram.bindTokenHint', language)}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           )}
         </div>

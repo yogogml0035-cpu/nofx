@@ -71,6 +71,7 @@ type ActionProposal struct {
 	Result            string `gorm:"column:result;not null;default:''" json:"result,omitempty"`
 	CreatedAt         int64  `gorm:"column:created_at;not null" json:"created_at"`
 	UpdatedAt         int64  `gorm:"column:updated_at;not null" json:"updated_at"`
+	TelegramMessageID *int64 `gorm:"column:telegram_message_id" json:"-"`
 }
 
 func (ActionProposal) TableName() string { return "action_proposals" }
@@ -80,6 +81,7 @@ func (ActionProposal) TableName() string { return "action_proposals" }
 type ProposalResult struct {
 	OperationID   string         `json:"operation_id"`
 	Stage         string         `json:"stage"`
+	Code          string         `json:"code,omitempty"`
 	RefreshScopes []string       `json:"refresh_scopes,omitempty"`
 	ProcessedAt   int64          `json:"processed_at"`
 	Payload       map[string]any `json:"payload,omitempty"`
@@ -375,6 +377,71 @@ func (s *ActionProposalStore) ExpireDue(ctx context.Context, now time.Time) (int
 		Where("status = ? AND expires_at <= ?", ProposalStatusPending, now.UnixMilli()).
 		Updates(map[string]any{"status": ProposalStatusExpired, "updated_at": now.UnixMilli()})
 	return res.RowsAffected, res.Error
+}
+
+func (s *ActionProposalStore) SetTelegramMessageID(ctx context.Context, userID, id string, msgID int64, now time.Time) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(id) == "" || msgID == 0 {
+		return false, nil
+	}
+	nowMS := now.UTC().UnixMilli()
+	res := s.db.WithContext(ctx).Model(&ActionProposal{}).
+		Where("id = ? AND user_id = ? AND channel = ? AND status = ? AND (telegram_message_id IS NULL OR telegram_message_id = ?)",
+			strings.TrimSpace(id), strings.TrimSpace(userID), "telegram", ProposalStatusPending, msgID).
+		Updates(map[string]any{"telegram_message_id": msgID, "updated_at": nowMS})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
+func (s *ActionProposalStore) GetByTelegramMessageID(ctx context.Context, userID string, msgID int64) (*ActionProposal, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(userID) == "" || msgID == 0 {
+		return nil, ErrProposalNotFound
+	}
+	var p ActionProposal
+	err := s.db.WithContext(ctx).
+		Where("user_id = ? AND channel = ? AND telegram_message_id = ?", strings.TrimSpace(userID), "telegram", msgID).
+		Order("created_at DESC, id DESC").First(&p).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrProposalNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *ActionProposalStore) FailPendingDelivery(ctx context.Context, userID, id string, now time.Time) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(id) == "" {
+		return false, nil
+	}
+	pid := strings.TrimSpace(id)
+	nowMS := now.UTC().UnixMilli()
+	resJSON, err := json.Marshal(ProposalResult{
+		OperationID: "op_" + strings.TrimPrefix(pid, "prop_"),
+		Stage:       "failed",
+		Code:        "delivery_unconfirmed",
+		ProcessedAt: nowMS,
+		Payload: map[string]any{
+			"code":            "delivery_unconfirmed",
+			"reason_code":     "delivery_unconfirmed",
+			"error":           "卡片投递未确认，本次操作未生效，请重新发起。 / Card delivery was not confirmed and no action took effect. Please request a new card.",
+			"error_user_safe": true,
+		},
+	})
+	if err != nil {
+		return false, err
+	}
+	res := s.db.WithContext(ctx).Model(&ActionProposal{}).
+		Where("id = ? AND user_id = ? AND channel = ? AND status = ?",
+			pid, strings.TrimSpace(userID), "telegram", ProposalStatusPending).
+		Updates(map[string]any{
+			"status": ProposalStatusFailed, "result": string(resJSON), "updated_at": nowMS,
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
 }
 
 // Cancel resolves a pending proposal as cancelled. It shares the row lock with

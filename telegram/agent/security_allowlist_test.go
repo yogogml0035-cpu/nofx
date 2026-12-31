@@ -34,6 +34,7 @@ func TestBotAPIAllowlistForbidsAllModelDirectWritesAndOutOfListRoutes(t *testing
 		{"DELETE", "/api/exchanges/ex1"},
 		{"POST", "/api/telegram/binding"},
 		{"DELETE", "/api/telegram/binding"},
+		{"POST", "/api/telegram/bind-token"},
 		{"POST", "/api/wallet/generate"},
 		{"POST", "/api/wallet/validate"},
 		{"POST", "/api/strategies/s1/activate"},

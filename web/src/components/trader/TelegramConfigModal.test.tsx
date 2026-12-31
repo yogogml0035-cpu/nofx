@@ -40,6 +40,7 @@ vi.mock('../../lib/api', () => ({
     updateTelegramConfig: vi.fn(),
     unbindTelegram: vi.fn(),
     updateTelegramModel: vi.fn(),
+    createTelegramBindToken: vi.fn(),
   },
 }))
 
@@ -125,5 +126,51 @@ describe('TelegramConfigModal', () => {
       expect(screen.getByText('Telegram Bot is Active!')).toBeInTheDocument()
     )
     expect(api.getTelegramConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('generates a bind token on step 1 and displays the /start command', async () => {
+    vi.mocked(api.createTelegramBindToken).mockResolvedValueOnce({
+      token: 'tok123',
+      command: '/start tok123',
+      expires_at: new Date(Date.now() + 120_000).toISOString(),
+      expires_in_seconds: 120,
+    })
+    renderModal()
+    const btn = await screen.findByRole('button', {
+      name: 'Generate bind token',
+    })
+    fireEvent.click(btn)
+
+    await waitFor(() =>
+      expect(api.createTelegramBindToken).toHaveBeenCalledTimes(1)
+    )
+    expect(await screen.findByText('/start tok123')).toBeInTheDocument()
+    expect(screen.getByText(/Expires at/)).toBeInTheDocument()
+  })
+
+  it('clears the displayed bind token when Unbind is clicked', async () => {
+    vi.mocked(api.getTelegramConfig)
+      .mockResolvedValueOnce({ ...pendingConfig, is_bound: true, model_id: 'm1' })
+      .mockResolvedValueOnce(pendingConfig)
+    vi.mocked(api.createTelegramBindToken).mockResolvedValueOnce({
+      token: 'tok789',
+      command: '/start tok789',
+      expires_at: new Date(Date.now() + 120_000).toISOString(),
+      expires_in_seconds: 120,
+    })
+    vi.mocked(api.unbindTelegram).mockResolvedValueOnce(undefined)
+
+    renderModal()
+    const genBtn = await screen.findByRole('button', {
+      name: 'Generate bind token',
+    })
+    fireEvent.click(genBtn)
+    expect(await screen.findByText('/start tok789')).toBeInTheDocument()
+
+    const unbindBtn = screen.getByRole('button', { name: /Unbind Account/i })
+    fireEvent.click(unbindBtn)
+
+    await waitFor(() => expect(api.unbindTelegram).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('/start tok789')).not.toBeInTheDocument()
   })
 })

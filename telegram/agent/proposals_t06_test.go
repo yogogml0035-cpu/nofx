@@ -107,7 +107,7 @@ func TestT06TelegramTradeSentStageAndSingleDispatchDualDB(t *testing.T) {
 					return map[string]any{"stage": "sent", "order_id": "ord-tg-1"}, nil
 				})))
 			card := t06DraftTradeCard(t, mgr, llm)
-			msg, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+			msg, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(st, 1001, card.ProposalID))
 			require.NoError(t, err, "confirm failed: msg=%s", msg)
 			require.NotNil(t, outcome)
 			stored, getErr := st.ActionProposal().GetForUser(context.Background(), "user-a", card.ProposalID)
@@ -121,7 +121,7 @@ func TestT06TelegramTradeSentStageAndSingleDispatchDualDB(t *testing.T) {
 			require.NoError(t, iErr)
 			require.NotNil(t, intent, "TX1 must create the unique ExecutionIntent atomically with ClaimExecuting")
 			assert.Equal(t, manualOperationIDForTest(card.ProposalID), dec.OperationID)
-			againMsg, againOutcome, againErr := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+			againMsg, againOutcome, againErr := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(st, 1001, card.ProposalID))
 			require.NoError(t, againErr)
 			require.NotNil(t, againOutcome)
 			_ = againMsg
@@ -142,7 +142,7 @@ func TestT06TelegramTradeNotSentAndFailedIdempotencyDualDB(t *testing.T) {
 					return map[string]any{"stage": "not_sent", "error": "detail-not_sent"}, nil
 				})))
 			card := t06DraftTradeCard(t, mgr, llm)
-			_, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+			_, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(st, 1001, card.ProposalID))
 			require.Error(t, err)
 			assert.Nil(t, outcome)
 			stored, getErr := st.ActionProposal().GetForUser(context.Background(), "user-a", card.ProposalID)
@@ -154,7 +154,7 @@ func TestT06TelegramTradeNotSentAndFailedIdempotencyDualDB(t *testing.T) {
 			require.NoError(t, iErr)
 			require.NotNil(t, intent, "TX1 Prepare must have persisted ExecutionIntent even when trade executor mock does not write intents")
 
-			_, repeatOutcome, repeatErr := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+			_, repeatOutcome, repeatErr := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(st, 1001, card.ProposalID))
 			require.NoError(t, repeatErr, "Telegram repeat confirm on failed card must be idempotent, not ErrProposalAlreadyResolved")
 			require.NotNil(t, repeatOutcome)
 			assert.Equal(t, nofxiagent.ProposalStatusFailed, repeatOutcome.Result.Status)
@@ -162,7 +162,7 @@ func TestT06TelegramTradeNotSentAndFailedIdempotencyDualDB(t *testing.T) {
 			assert.Equal(t, tradeCalls.Load(), int32(1), "repeat confirm must cause zero new trade executor calls")
 
 			a, _ := mgr.getOrCreate(1001)
-			directOutcome, directErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			directOutcome, directErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			require.NoError(t, directErr)
 			require.NotNil(t, directOutcome)
 			assert.Equal(t, nofxiagent.ProposalStatusFailed, directOutcome.Result.Status)
@@ -195,7 +195,7 @@ func TestT06TelegramExecutingConcurrentConfirmAndCancelRejectedPromptly(t *testi
 		}
 		firstDone := make(chan firstOut, 1)
 		go func() {
-			_, err := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			_, err := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			firstDone <- firstOut{err: err}
 		}()
 		select {
@@ -209,11 +209,11 @@ func TestT06TelegramExecutingConcurrentConfirmAndCancelRejectedPromptly(t *testi
 		confCh := make(chan concRes, 1)
 		cancCh := make(chan concRes, 1)
 		go func() {
-			_, err := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			_, err := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			confCh <- concRes{err: err}
 		}()
 		go func() {
-			_, err := a.CancelProposal(context.Background(), "user-a", 1001, card.ProposalID, "zh")
+			_, err := a.CancelProposal(context.Background(), "user-a", 1001, card.ProposalID, "zh", tgTestAuth(st, 1001, card.ProposalID))
 			cancCh <- concRes{err: err}
 		}()
 		for _, ch := range []<-chan concRes{confCh, cancCh} {
