@@ -33,14 +33,28 @@ var (
 	// ErrBindingChanged rejects confirmations after Telegram binding or user identity changed.
 	ErrBindingChanged = errors.New("telegram binding or permission changed; proposal rejected")
 	// ErrChainedActionForbidden rejects combined create-and-start requests.
-	ErrChainedActionForbidden = errors.New("chained create-and-start is forbidden; create and start require separate confirmations")
+	ErrChainedActionForbidden      = errors.New("chained create-and-start is forbidden; create and start require separate confirmations")
+	ErrSpecialOptionRequiresButton = errors.New("special proposal option requires original card button")
 )
+
+type TelegramCardAuth struct {
+	ChatID        int64
+	ChatType      string
+	SenderID      int64
+	MsgSenderID   int64
+	BotSelfID     int64
+	MsgID         int64
+	IsCallback    bool
+	OrdinaryReply bool
+	IsForwarded   bool
+}
 
 // BindingSnapshot captures server-verified Telegram identity at draft creation.
 type BindingSnapshot struct {
-	UserID      string `json:"user_id"`
-	ChatID      int64  `json:"chat_id"`
-	BoundAtNano int64  `json:"bound_at_nano"`
+	UserID        string `json:"user_id"`
+	ChatID        int64  `json:"chat_id"`
+	BoundAtNano   int64  `json:"bound_at_nano"`
+	BoundSenderID int64  `json:"bound_sender_id,omitempty"`
 }
 
 // PermissionProvider decides whether the bound user/chat may execute actionKind.
@@ -48,8 +62,9 @@ type BindingSnapshot struct {
 type PermissionProvider func(userID string, chatID int64, actionKind string) (bool, string)
 
 type proposalEnvelope struct {
-	Binding BindingSnapshot `json:"binding"`
-	Payload json.RawMessage `json:"payload"`
+	Binding   BindingSnapshot `json:"binding"`
+	Payload   json.RawMessage `json:"payload"`
+	BotSelfID int64           `json:"bot_self_id,omitempty"`
 }
 
 type proposalDraftInput struct {
@@ -144,6 +159,147 @@ type ConfirmOutcome struct {
 	DisplayText string
 }
 
+func (a *Agent) verifyTelegramCardEnvelopeDB(db *gorm.DB, callerUserID string, callerChatID int64, row *store.ActionProposal, env proposalEnvelope, auth TelegramCardAuth) error {
+	if row == nil {
+		return ErrBindingChanged
+	}
+	if row.Channel != ChannelTelegram {
+		return ErrCrossChannelProposal
+	}
+	if callerUserID == "" || row.UserID != callerUserID || callerChatID == 0 || auth.ChatID != callerChatID {
+		return ErrBindingChanged
+	}
+	if auth.ChatType != "private" || auth.IsForwarded || auth.SenderID == 0 || auth.MsgID == 0 || auth.MsgSenderID == 0 {
+		return ErrBindingChanged
+	}
+	var cfg store.TelegramConfig
+	if err := db.First(&cfg, 1).Error; err != nil || cfg.ChatID == 0 || cfg.BoundSenderID == nil || *cfg.BoundSenderID == 0 {
+		return ErrBindingChanged
+	}
+	if cfg.ChatID != callerChatID || *cfg.BoundSenderID != auth.SenderID {
+		return ErrBindingChanged
+	}
+	botSelfID := auth.BotSelfID
+	if botSelfID == 0 {
+		botSelfID = a.botSelfID
+	}
+	if botSelfID == 0 || auth.MsgSenderID != botSelfID {
+		return ErrBindingChanged
+	}
+	if env.BotSelfID != 0 && env.BotSelfID != botSelfID {
+		return ErrBindingChanged
+	}
+	if a.botSelfID != 0 && a.botSelfID != botSelfID {
+		return ErrBindingChanged
+	}
+	if row.TelegramMessageID == nil || *row.TelegramMessageID == 0 || *row.TelegramMessageID != auth.MsgID {
+		return ErrBindingChanged
+	}
+	if cfg.BoundAt.UTC().UnixNano() != env.Binding.BoundAtNano {
+		return ErrBindingChanged
+	}
+	if env.Binding.BoundSenderID != 0 && *cfg.BoundSenderID != env.Binding.BoundSenderID {
+		return ErrBindingChanged
+	}
+	return a.verifyLiveBindingDB(db, callerUserID, callerChatID, env.Binding, row.ActionKind)
+}
+
+func ordinaryReplyConfirmOption(optionsJSON string, requested string, ordinaryReply bool) (string, error) {
+	if !ordinaryReply {
+		return requested, nil
+	}
+	if requested != "" && requested != nofxiagent.ProposalOptionConfirm {
+		return "", ErrSpecialOptionRequiresButton
+	}
+	resolved, err := store.ResolveProposalOption(optionsJSON, nofxiagent.ProposalOptionConfirm)
+	if err != nil || resolved != nofxiagent.ProposalOptionConfirm {
+		return "", ErrSpecialOptionRequiresButton
+	}
+	return nofxiagent.ProposalOptionConfirm, nil
+}
+
+func ParseNarrowCardReplyDirective(text string) string {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return ""
+	}
+	r := []rune(s)
+	last := r[len(r)-1]
+	if last == '.' || last == '。' || last == '!' || last == '！' {
+		s = strings.TrimSpace(string(r[:len(r)-1]))
+	}
+	switch strings.ToLower(s) {
+	case "确认", "confirm":
+		return "confirm"
+	case "取消", "cancel":
+		return "cancel"
+	default:
+		return ""
+	}
+}
+
+func IsProposalIDCommand(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return false
+	}
+	isVerb := func(v string) bool {
+		switch strings.ToLower(v) {
+		case "确认", "confirm", "取消", "cancel":
+			return true
+		}
+		return false
+	}
+	first := strings.ToLower(fields[0])
+	if strings.HasPrefix(first, "prop_") {
+		return true
+	}
+	return len(fields) >= 2 && isVerb(first) && strings.HasPrefix(strings.ToLower(fields[1]), "prop_")
+}
+
+func IsStandaloneProposalDirective(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	return ParseNarrowCardReplyDirective(trimmed) != "" || IsProposalIDCommand(trimmed)
+}
+
+func BuildTelegramPendingListPrompt(ctx context.Context, st *store.Store, userID string, now time.Time, lang string) string {
+	if st == nil || strings.TrimSpace(userID) == "" {
+		return labelOr("当前没有可操作的待确认卡片。", "No actionable pending cards right now.", lang)
+	}
+	gen, err := st.AgentTask().CurrentGeneration(ctx, userID, ChannelTelegram)
+	if err != nil {
+		return labelOr("暂时无法读取待确认列表，请点击原卡按钮操作。", "Could not read pending list; use buttons on the original card.", lang)
+	}
+	rows, err := st.ActionProposal().ListPending(ctx, userID, ChannelTelegram, gen, 50)
+	if err != nil {
+		return labelOr("暂时无法读取待确认列表，请点击原卡按钮操作。", "Could not read pending list; use buttons on the original card.", lang)
+	}
+	nowMS := now.UTC().UnixMilli()
+	lines := make([]string, 0, 10)
+	for _, r := range rows {
+		if r.Status != store.ProposalStatusPending || r.SessionGeneration != gen || r.ExpiresAt <= nowMS {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s", r.Title))
+		if len(lines) >= 10 {
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return labelOr("当前没有待确认的操作。新操作请以原卡按钮授权。", "No pending actions right now. Use buttons on an original card to authorize.", lang)
+	}
+	body := strings.Join(lines, "\n")
+	return labelOr(
+		"待确认操作如下（文字确认不会执行任何操作）：\n"+body+"\n请点击对应原卡上的按钮，或直接回复该原卡「确认」/「取消」。",
+		"Pending actions (plain text never executes them):\n"+body+"\nTap a button on the specific original card, or reply directly to that card with \"confirm\" / \"cancel\".",
+		lang,
+	)
+}
+
 func (a *Agent) captureBinding() (BindingSnapshot, error) {
 	if a.st == nil {
 		return BindingSnapshot{}, errors.New("store unavailable")
@@ -159,10 +315,18 @@ func (a *Agent) captureBinding() (BindingSnapshot, error) {
 		return BindingSnapshot{}, ErrBindingChanged
 	}
 	return BindingSnapshot{
-		UserID:      a.userID,
-		ChatID:      cfg.ChatID,
-		BoundAtNano: cfg.BoundAt.UTC().UnixNano(),
+		UserID:        a.userID,
+		ChatID:        cfg.ChatID,
+		BoundAtNano:   cfg.BoundAt.UTC().UnixNano(),
+		BoundSenderID: derefInt64(cfg.BoundSenderID),
 	}, nil
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 func (a *Agent) verifyLiveBinding(callerUserID string, callerChatID int64, expected BindingSnapshot, actionKind string) error {
@@ -214,7 +378,7 @@ func (a *Agent) persistProposal(ctx context.Context, taskID string, binding Bind
 	if err != nil {
 		return nofxiagent.ActionProposal{}, err
 	}
-	envRaw, err := json.Marshal(proposalEnvelope{Binding: binding, Payload: payloadRaw})
+	envRaw, err := json.Marshal(proposalEnvelope{Binding: binding, Payload: payloadRaw, BotSelfID: a.botSelfID})
 	if err != nil {
 		return nofxiagent.ActionProposal{}, err
 	}
@@ -869,7 +1033,7 @@ func (a *Agent) draftTraderDelete(ctx context.Context, taskID string, binding Bi
 
 // ConfirmProposal enforces channel isolation, live Telegram binding/permission
 // verification, atomic store arbitration, and zero-LLM deterministic execution.
-func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, callerChatID int64, proposalID, option, targetTraderID, lang string) (*ConfirmOutcome, error) {
+func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, callerChatID int64, proposalID, option, targetTraderID, lang string, auth TelegramCardAuth) (*ConfirmOutcome, error) {
 	if a.st == nil {
 		return nil, errors.New("store unavailable")
 	}
@@ -884,16 +1048,21 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 	if err := json.Unmarshal([]byte(row.ArgsJSON), &env); err != nil {
 		return nil, ErrBindingChanged
 	}
-	if err := a.verifyLiveBinding(callerUserID, callerChatID, env.Binding, row.ActionKind); err != nil {
+	// Outer pre-lock envelope + binding check runs BEFORE status switch so replay on
+	// terminal rows still requires original card envelope and current binding.
+	if err := a.verifyTelegramCardEnvelopeDB(a.st.GormDB(), callerUserID, callerChatID, row, env, auth); err != nil {
 		return nil, err
 	}
+	effOption, err := ordinaryReplyConfirmOption(row.Options, option, auth.OrdinaryReply)
+	if err != nil {
+		return nil, err
+	}
+	option = effOption
 	effLang := normLang(lang)
 	if strings.TrimSpace(lang) == "" {
 		effLang = normLang(row.Lang)
 	}
 	if row.Status == store.ProposalStatusExecuting && row.ActionKind == nofxiagent.ProposalActionTradeExecute {
-		// Live in-process claims stay executing and are rejected as already-resolved;
-		// unowned crash leftovers reconcile from real intent before idempotent readback.
 		row, _ = nofxiagent.ReconcileTradeProposalRowForRead(ctx, a.st, a.proposalNow(), row)
 	}
 
@@ -906,13 +1075,12 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 		return nil, store.ErrProposalExpired
 	case store.ProposalStatusPending:
 	case store.ProposalStatusSuperseded:
-		// Store arbitration decides generation-stale vs already-resolved under lock.
 	default:
 		return nil, store.ErrProposalAlreadyResolved
 	}
 
 	if isExternalProposalAction(row.ActionKind) {
-		return a.confirmExternalProposal(ctx, callerUserID, callerChatID, row, env, option, effLang)
+		return a.confirmExternalProposal(ctx, callerUserID, callerChatID, row, env, option, effLang, auth)
 	}
 
 	resolvedOption := option
@@ -931,10 +1099,17 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 		if p.Channel != ChannelTelegram {
 			return ErrCrossChannelProposal
 		}
-		if err := a.verifyLiveBindingDB(tx, callerUserID, callerChatID, env.Binding, p.ActionKind); err != nil {
+		var txEnv proposalEnvelope
+		if err := json.Unmarshal([]byte(p.ArgsJSON), &txEnv); err != nil {
+			return ErrBindingChanged
+		}
+		if err := a.verifyTelegramCardEnvelopeDB(tx, callerUserID, callerChatID, p, txEnv, auth); err != nil {
 			return err
 		}
-		return validateProposalTx(tx, p, env.Payload, resolvedOption, targetTraderID)
+		if _, err := ordinaryReplyConfirmOption(p.Options, option, auth.OrdinaryReply); err != nil {
+			return err
+		}
+		return validateProposalTx(tx, p, txEnv.Payload, resolvedOption, targetTraderID)
 	}
 	exec := func(tx *gorm.DB, p *store.ActionProposal, opt string) (store.ProposalResult, error) {
 		return executeConfigProposalTx(tx, p, env.Payload, opt, targetTraderID, a.proposalNow())
@@ -1062,6 +1237,7 @@ func (a *Agent) confirmExternalProposal(
 	env proposalEnvelope,
 	option string,
 	effLang string,
+	auth TelegramCardAuth,
 ) (*ConfirmOutcome, error) {
 	var (
 		stopResp   *stopOperationResponse
@@ -1077,7 +1253,7 @@ func (a *Agent) confirmExternalProposal(
 		}
 	}
 	if row.ActionKind == nofxiagent.ProposalActionTradeExecute && row.Status == store.ProposalStatusPending {
-		preflight, already, err := a.preflightExternalTrade(ctx, callerUserID, callerChatID, row.ID, option)
+		preflight, already, err := a.preflightExternalTrade(ctx, callerUserID, callerChatID, row.ID, option, auth)
 		if err != nil {
 			return nil, err
 		}
@@ -1132,7 +1308,7 @@ func (a *Agent) confirmExternalProposal(
 	}
 	claimed, resolvedOption, already, err := a.st.ActionProposal().ClaimExecuting(
 		ctx, callerUserID, row.ID, option, a.proposalNow(),
-		a.validateExternalClaimTx(callerUserID, callerChatID), claimOpts...,
+		a.validateExternalClaimTx(callerUserID, callerChatID, auth, true), claimOpts...,
 	)
 	if err != nil {
 		return nil, err
@@ -1282,7 +1458,7 @@ func (a *Agent) confirmExternalProposal(
 	}, nil
 }
 
-func (a *Agent) preflightExternalTrade(ctx context.Context, callerUserID string, callerChatID int64, proposalID, option string) (*store.ActionProposal, bool, error) {
+func (a *Agent) preflightExternalTrade(ctx context.Context, callerUserID string, callerChatID int64, proposalID, option string, auth TelegramCardAuth) (*store.ActionProposal, bool, error) {
 	p, err := a.st.ActionProposal().GetForUser(ctx, callerUserID, proposalID)
 	if err != nil {
 		return nil, false, err
@@ -1294,7 +1470,10 @@ func (a *Agent) preflightExternalTrade(ctx context.Context, callerUserID string,
 	if err := json.Unmarshal([]byte(p.ArgsJSON), &env); err != nil {
 		return nil, false, ErrBindingChanged
 	}
-	if err := a.verifyLiveBinding(callerUserID, callerChatID, env.Binding, p.ActionKind); err != nil {
+	if err := a.verifyTelegramCardEnvelopeDB(a.st.GormDB(), callerUserID, callerChatID, p, env, auth); err != nil {
+		return nil, false, err
+	}
+	if _, err := ordinaryReplyConfirmOption(p.Options, option, auth.OrdinaryReply); err != nil {
 		return nil, false, err
 	}
 	switch p.Status {
@@ -1333,7 +1512,7 @@ func (a *Agent) preflightExternalTrade(ctx context.Context, callerUserID string,
 	return p, false, nil
 }
 
-func (a *Agent) validateExternalClaimTx(callerUserID string, callerChatID int64) store.ProposalValidator {
+func (a *Agent) validateExternalClaimTx(callerUserID string, callerChatID int64, auth TelegramCardAuth, isConfirm bool) store.ProposalValidator {
 	return func(tx *gorm.DB, p *store.ActionProposal) error {
 		if p.Channel != ChannelTelegram {
 			return ErrCrossChannelProposal
@@ -1342,7 +1521,10 @@ func (a *Agent) validateExternalClaimTx(callerUserID string, callerChatID int64)
 		if err := json.Unmarshal([]byte(p.ArgsJSON), &env); err != nil {
 			return ErrBindingChanged
 		}
-		if err := a.verifyLiveBindingDB(tx, callerUserID, callerChatID, env.Binding, p.ActionKind); err != nil {
+		if err := a.verifyTelegramCardEnvelopeDB(tx, callerUserID, callerChatID, p, env, auth); err != nil {
+			return err
+		}
+		if _, err := ordinaryReplyConfirmOption(p.Options, "", auth.OrdinaryReply); err != nil {
 			return err
 		}
 		switch p.ActionKind {
@@ -1381,21 +1563,27 @@ func (a *Agent) supersedeIfPending(ctx context.Context, callerUserID, proposalID
 
 // CancelProposal cancels a pending Telegram proposal with zero side effects and
 // rejects cross-channel, binding-mismatched, or already-executing requests.
-func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerChatID int64, proposalID, lang string) (*nofxiagent.ProposalExecutionResult, error) {
+func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerChatID int64, proposalID, lang string, auth TelegramCardAuth) (*nofxiagent.ProposalExecutionResult, error) {
 	if a.st == nil {
 		return nil, errors.New("store unavailable")
 	}
+	row, err := a.st.ActionProposal().GetForUser(ctx, callerUserID, proposalID)
+	if err != nil {
+		return nil, err
+	}
+	if row.Channel != ChannelTelegram {
+		return nil, ErrCrossChannelProposal
+	}
+	var env proposalEnvelope
+	if err := json.Unmarshal([]byte(row.ArgsJSON), &env); err != nil {
+		return nil, ErrBindingChanged
+	}
+	if err := a.verifyTelegramCardEnvelopeDB(a.st.GormDB(), callerUserID, callerChatID, row, env, auth); err != nil {
+		return nil, err
+	}
 	now := a.proposalNow()
-	cancelled, err := a.st.ActionProposal().Cancel(ctx, callerUserID, proposalID, now, store.WithProposalTxValidation(func(tx *gorm.DB, p *store.ActionProposal) error {
-		if p.Channel != ChannelTelegram {
-			return ErrCrossChannelProposal
-		}
-		var env proposalEnvelope
-		if err := json.Unmarshal([]byte(p.ArgsJSON), &env); err != nil {
-			return ErrBindingChanged
-		}
-		return a.verifyLiveBindingDB(tx, callerUserID, callerChatID, env.Binding, p.ActionKind)
-	}))
+	cancelled, err := a.st.ActionProposal().Cancel(ctx, callerUserID, proposalID, now,
+		store.WithProposalTxValidation(a.cardAuthTxValidator(callerUserID, callerChatID, auth, false)))
 	if err != nil {
 		return nil, err
 	}
@@ -1413,6 +1601,27 @@ func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerC
 		RefreshScopes: []string{"workspace_summary", "traders", "strategies"},
 		ProcessedAt:   cancelled.UpdatedAt,
 	}, nil
+}
+
+func (a *Agent) cardAuthTxValidator(callerUserID string, callerChatID int64, auth TelegramCardAuth, isConfirm bool) store.ProposalValidator {
+	return func(tx *gorm.DB, p *store.ActionProposal) error {
+		if p.Channel != ChannelTelegram {
+			return ErrCrossChannelProposal
+		}
+		var env proposalEnvelope
+		if err := json.Unmarshal([]byte(p.ArgsJSON), &env); err != nil {
+			return ErrBindingChanged
+		}
+		if err := a.verifyTelegramCardEnvelopeDB(tx, callerUserID, callerChatID, p, env, auth); err != nil {
+			return err
+		}
+		if isConfirm && auth.OrdinaryReply {
+			if _, err := ordinaryReplyConfirmOption(p.Options, nofxiagent.ProposalOptionConfirm, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 func (a *Agent) precheckObjectState(_ context.Context, row *store.ActionProposal, env proposalEnvelope, option, targetTraderID string) error {
@@ -1842,78 +2051,13 @@ func FormatProposalCard(card nofxiagent.ActionProposal, lang string) string {
 		fmt.Fprintf(&b, "\n⚠️ %s", w)
 	}
 	if en {
-		fmt.Fprintf(&b, "\n\nProposal ID: %s (channel: %s, expires %s UTC)\nTap a button below or reply \"confirm %s\" / \"cancel %s\".",
-			card.ProposalID, card.Channel, card.ExpiresAt.UTC().Format("15:04"), card.ProposalID, card.ProposalID)
+		fmt.Fprintf(&b, "\n\nExpires %s UTC\nTap a button on this card, or reply directly to this card with \"confirm\" / \"cancel\". Plain \"confirm\" text only lists pending cards.",
+			card.ExpiresAt.UTC().Format("15:04"))
 	} else {
-		fmt.Fprintf(&b, "\n\n提案编号：%s（渠道：%s，有效期至 %s UTC）\n请点击下方按钮，或回复「确认 %s」/「取消 %s」。",
-			card.ProposalID, card.Channel, card.ExpiresAt.UTC().Format("15:04"), card.ProposalID, card.ProposalID)
+		fmt.Fprintf(&b, "\n\n有效期至 %s UTC\n请点击本卡下方按钮，或直接回复本卡「确认」/「取消」。单独发送「确认」只列出待确认卡片，不会执行。",
+			card.ExpiresAt.UTC().Format("15:04"))
 	}
 	return b.String()
-}
-
-type textIntent struct {
-	cancel     bool
-	proposalID string
-	option     string
-}
-
-func parseTextIntent(text string) (textIntent, bool) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return textIntent{}, false
-	}
-	fields := strings.Fields(trimmed)
-	if len(fields) >= 2 && strings.HasPrefix(strings.ToLower(fields[1]), "prop_") {
-		cmd := strings.ToLower(fields[0])
-		id := fields[1]
-		switch cmd {
-		case "取消", "cancel":
-			return textIntent{cancel: true, proposalID: id}, true
-		case "确认", "confirm", "确认修改", "确认执行", "确认启动", "确认停止":
-			opt := ""
-			if len(fields) >= 3 {
-				opt = parseOptToken(fields[2])
-			}
-			return textIntent{proposalID: id, option: opt}, true
-		case "确认大额":
-			return textIntent{proposalID: id, option: nofxiagent.ProposalOptionConfirmLarge}, true
-		case "确认共用":
-			return textIntent{proposalID: id, option: nofxiagent.ProposalOptionApplyShared}, true
-		case "确认独立":
-			return textIntent{proposalID: id, option: nofxiagent.ProposalOptionForkForTrader}, true
-		}
-	}
-	if len(fields) >= 3 && strings.ToLower(fields[0]) == "confirm" && strings.ToLower(fields[1]) == "large" && strings.HasPrefix(strings.ToLower(fields[2]), "prop_") {
-		return textIntent{proposalID: fields[2], option: nofxiagent.ProposalOptionConfirmLarge}, true
-	}
-	norm := strings.ToLower(strings.Join(fields, " "))
-	switch norm {
-	case "取消", "取消修改", "取消操作", "cancel":
-		return textIntent{cancel: true}, true
-	case "确认", "确认修改", "确认执行", "确认删除", "确认启动", "确认停止", "confirm":
-		return textIntent{}, true
-	case "确认大额", "确认大额执行", "confirm large", "confirm large trade":
-		return textIntent{option: nofxiagent.ProposalOptionConfirmLarge}, true
-	case "确认共用", "确认全部修改", "confirm shared", nofxiagent.ProposalOptionApplyShared:
-		return textIntent{option: nofxiagent.ProposalOptionApplyShared}, true
-	case "确认独立", "确认复制独立", "confirm fork", nofxiagent.ProposalOptionForkForTrader:
-		return textIntent{option: nofxiagent.ProposalOptionForkForTrader}, true
-	default:
-		return textIntent{}, false
-	}
-}
-
-func parseOptToken(tok string) string {
-	switch strings.ToLower(strings.TrimSpace(tok)) {
-	case "共用", "全部", "shared", nofxiagent.ProposalOptionApplyShared:
-		return nofxiagent.ProposalOptionApplyShared
-	case "独立", "复制", "fork", nofxiagent.ProposalOptionForkForTrader:
-		return nofxiagent.ProposalOptionForkForTrader
-	case "大额", "large", nofxiagent.ProposalOptionConfirmLarge:
-		return nofxiagent.ProposalOptionConfirmLarge
-	default:
-		return ""
-	}
 }
 
 var chainedAutoStartPattern = regexp.MustCompile(`(?i)(?:auto_start|start_after_create|and_start)\s*[:=]\s*true`)

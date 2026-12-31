@@ -57,7 +57,7 @@ func TestT06TelegramLivePreparedSurvivesConfirmCancelAndReadStage(t *testing.T) 
 		}
 		firstCh := make(chan tgRes, 1)
 		go func() {
-			out, err := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			out, err := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			firstCh <- tgRes{out, err}
 		}()
 
@@ -87,12 +87,12 @@ func TestT06TelegramLivePreparedSurvivesConfirmCancelAndReadStage(t *testing.T) 
 		assert.Equal(t, store.IntentStagePrepared, intentAfterStage.Stage,
 			"reconciledTelegramTradeStage must not CAS live prepared intent to not_sent")
 
-		confOut, confErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+		confOut, confErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 		assert.ErrorIs(t, confErr, store.ErrProposalAlreadyResolved, "Telegram concurrent confirm on live executing must return ErrProposalAlreadyResolved")
 		assert.Nil(t, confOut)
 		assert.Equal(t, store.ProposalStatusExecuting, tgRawProposal(t, st, card.ProposalID).Status)
 
-		cancRes, cancErr := a.CancelProposal(context.Background(), "user-a", 1001, card.ProposalID, "zh")
+		cancRes, cancErr := a.CancelProposal(context.Background(), "user-a", 1001, card.ProposalID, "zh", tgTestAuth(st, 1001, card.ProposalID))
 		assert.ErrorIs(t, cancErr, store.ErrProposalAlreadyResolved, "Telegram cancel on live executing must return ErrProposalAlreadyResolved")
 		assert.Nil(t, cancRes)
 		assert.Equal(t, store.ProposalStatusExecuting, tgRawProposal(t, st, card.ProposalID).Status)
@@ -122,7 +122,7 @@ func TestT06TelegramLivePreparedSurvivesConfirmCancelAndReadStage(t *testing.T) 
 		require.NoError(t, err)
 		assert.Equal(t, store.IntentStageSent, intentFinal.Stage)
 
-		repeatOut, repeatErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+		repeatOut, repeatErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 		require.NoError(t, repeatErr)
 		require.NotNil(t, repeatOut)
 		assert.True(t, repeatOut.Result.AlreadyProcessed)
@@ -147,7 +147,7 @@ func TestT06TelegramCrashWindowsReconcileAndNeverRedispatch(t *testing.T) {
 			var recovered any
 			func() {
 				defer func() { recovered = recover() }()
-				_, _ = a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+				_, _ = a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			}()
 			require.NotNil(t, recovered)
 			assert.Equal(t, int32(1), calls.Load())
@@ -158,7 +158,7 @@ func TestT06TelegramCrashWindowsReconcileAndNeverRedispatch(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, store.IntentStagePrepared, intentAfterPanic.Stage)
 
-			out1, err1 := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			out1, err1 := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			assert.NoError(t, err1, "repeat confirm on unowned crash-reconciled failed card must be idempotent, not 409: err=%v", err1)
 			if assert.NotNil(t, out1) && assert.NotNil(t, out1.Result) {
 				assert.Equal(t, nofxiagent.ProposalStatusFailed, out1.Result.Status)
@@ -174,7 +174,7 @@ func TestT06TelegramCrashWindowsReconcileAndNeverRedispatch(t *testing.T) {
 			assert.Equal(t, store.IntentStageNotSent, intentAfter.Stage)
 
 			for i := 0; i < 2; i++ {
-				outN, errN := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+				outN, errN := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 				require.NoError(t, errN)
 				require.NotNil(t, outN)
 				assert.Equal(t, nofxiagent.ProposalStatusFailed, outN.Result.Status)
@@ -207,7 +207,7 @@ func TestT06TelegramCrashWindowsReconcileAndNeverRedispatch(t *testing.T) {
 			var recovered any
 			func() {
 				defer func() { recovered = recover() }()
-				_, _ = a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+				_, _ = a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			}()
 			require.NotNil(t, recovered)
 			opID := manualOperationIDForTest(card.ProposalID)
@@ -221,10 +221,10 @@ func TestT06TelegramCrashWindowsReconcileAndNeverRedispatch(t *testing.T) {
 			stage := a.reconciledTelegramTradeStage(rawRow, prev)
 			assert.NotEqual(t, store.IntentStageNotSent, stage, "dispatching intent must never be reported as not_sent")
 
-			out, confErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			out, confErr := a.ConfirmProposal(context.Background(), "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(st, 1001, card.ProposalID))
 			assert.ErrorIs(t, confErr, store.ErrProposalAlreadyResolved)
 			assert.Nil(t, out)
-			_, cancErr := a.CancelProposal(context.Background(), "user-a", 1001, card.ProposalID, "zh")
+			_, cancErr := a.CancelProposal(context.Background(), "user-a", 1001, card.ProposalID, "zh", tgTestAuth(st, 1001, card.ProposalID))
 			assert.ErrorIs(t, cancErr, store.ErrProposalAlreadyResolved)
 
 			assert.Equal(t, store.ProposalStatusExecuting, tgRawProposal(t, st, card.ProposalID).Status,

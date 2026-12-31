@@ -289,7 +289,7 @@ func TestTelegramFinalizeExecutingSucceedsWithCancelledContext(t *testing.T) {
 		cancel()
 		close(cancelSent)
 	}()
-	_, confirmErr := a.ConfirmProposal(ctx, "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "en")
+	_, confirmErr := a.ConfirmProposal(ctx, "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "en", tgTestAuth(st, 1001, card.ProposalID))
 	require.Error(t, confirmErr)
 
 	row, getErr := st.ActionProposal().GetForUser(context.Background(), "user-a", card.ProposalID)

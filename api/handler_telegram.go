@@ -2,8 +2,12 @@ package api
 
 import (
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"nofx/store"
 )
 
 // handleGetTelegramConfig returns current Telegram bot configuration and binding status
@@ -78,6 +82,27 @@ func (s *Server) handleUnbindTelegram(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Telegram binding removed"})
+}
+
+// handleIssueTelegramBindToken issues a short-lived single-use Telegram bind token
+// for the authenticated Web user. Raw token is returned once and never persisted.
+func (s *Server) handleIssueTelegramBindToken(c *gin.Context) {
+	userID := strings.TrimSpace(c.GetString("user_id"))
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	raw, expiresAt, err := s.store.TelegramConfig().IssueBindToken(userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to issue bind token"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"token":              raw,
+		"command":            "/start " + raw,
+		"expires_at":         expiresAt.UTC().Format(time.RFC3339),
+		"expires_in_seconds": store.BindTokenTTLSeconds,
+	})
 }
 
 // handleUpdateTelegramModel updates only the AI model used for Telegram replies (no token re-entry needed)
