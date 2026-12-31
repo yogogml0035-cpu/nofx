@@ -156,20 +156,33 @@ function legacyStepKind(label: string): string {
   return 'other'
 }
 
+function isBudgetPlaceholderStep(step: AgentStep | undefined): boolean {
+  if (!step) return false
+  const rawType = (step as { type?: unknown }).type
+  if (rawType === 'budget' || rawType === 'budget_exhausted') return true
+  const label = typeof step.label === 'string' ? step.label.toLowerCase() : ''
+  return (
+    label.includes('budget_exhausted') ||
+    /(^|[^a-z])budget([^a-z]|$)/.test(label)
+  )
+}
+
 function groupLegacySteps(
   steps: AgentStep[] | undefined,
   streaming: boolean | undefined
 ): ToolTraceGroup[] {
-  const mapped: AgentToolCallTrace[] = (steps ?? []).map((step, idx) => ({
-    call_id: `legacy-step-${idx}`,
-    kind: legacyStepKind(step?.label || ''),
-    state:
-      step?.status === 'completed'
-        ? 'completed'
-        : step?.status === 'running'
-          ? 'running'
-          : 'unknown',
-  }))
+  const mapped: AgentToolCallTrace[] = (steps ?? [])
+    .filter((step) => !isBudgetPlaceholderStep(step))
+    .map((step, idx) => ({
+      call_id: `legacy-step-${idx}`,
+      kind: legacyStepKind(step?.label || ''),
+      state:
+        step?.status === 'completed'
+          ? 'completed'
+          : step?.status === 'running'
+            ? 'running'
+            : 'unknown',
+    }))
   return groupToolTrace(mapped, streaming)
 }
 

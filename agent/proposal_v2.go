@@ -80,6 +80,52 @@ func ProjectProposalWire(st *store.Store, row *store.ActionProposal, viewerUserI
 			}
 		}
 	}
+	// Presentation-only account labels keyed by trader ID. Ownership is checked
+	// for both viewer and row owner so cross-user viewers never receive labels.
+	// Kept off ProposalAffectedTrader so AffectedSet/stale identity is unchanged.
+	var accountContexts map[string]ProposalAccountContext
+	if st != nil && viewerUserID != "" && row.UserID != "" {
+		var candidateIDs []string
+		seenCandidates := map[string]bool{}
+		addCandidate := func(id string) {
+			id = strings.TrimSpace(id)
+			if id == "" || seenCandidates[id] {
+				return
+			}
+			seenCandidates[id] = true
+			candidateIDs = append(candidateIDs, id)
+		}
+		for _, item := range affected {
+			addCandidate(item.TraderID)
+		}
+		if row.ObjectType == "trader" {
+			addCandidate(row.ObjectID)
+		}
+		for _, id := range candidateIDs {
+			tr, tErr := st.Trader().GetByID(id)
+			if tErr != nil || tr == nil || tr.UserID == "" || tr.UserID != viewerUserID || tr.UserID != row.UserID {
+				continue
+			}
+			exch, eErr := st.Exchange().GetByID(tr.UserID, tr.ExchangeID)
+			if eErr != nil || exch == nil {
+				continue
+			}
+			label := strings.TrimSpace(exch.DisplayName(""))
+			if label == "" {
+				continue
+			}
+			if r := []rune(label); len(r) > 120 {
+				label = strings.TrimSpace(string(r[:120]))
+			}
+			if label == "" {
+				continue
+			}
+			if accountContexts == nil {
+				accountContexts = map[string]ProposalAccountContext{}
+			}
+			accountContexts[id] = ProposalAccountContext{AccountLabel: label, Testnet: exch.Testnet}
+		}
+	}
 	card := ActionProposal{
 		ProposalID:        row.ID,
 		ActionKind:        row.ActionKind,
@@ -102,6 +148,7 @@ func ProjectProposalWire(st *store.Store, row *store.ActionProposal, viewerUserI
 		Params:            params,
 		Result:            store.ProjectSafeProposalResultMap(storedResult),
 	}
+	card.AccountContexts = accountContexts
 	return card, nil
 }
 

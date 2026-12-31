@@ -383,6 +383,11 @@ export interface AgentToolCallTrace {
   account_choices?: ManualAccountChoice[]
 }
 
+export interface ProposalAccountContext {
+  account_label?: string
+  testnet?: boolean
+}
+
 export interface ActionProposal {
   proposal_id: string
   action_kind:
@@ -414,6 +419,7 @@ export interface ActionProposal {
   code?: string
   params?: Record<string, unknown>
   result?: ProposalExecutionResultPayload
+  account_contexts?: Record<string, ProposalAccountContext>
 }
 
 export interface ProposalExecutionResult {

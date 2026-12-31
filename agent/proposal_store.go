@@ -91,6 +91,11 @@ type ProposalAffectedTrader struct {
 	RuntimeStatus string `json:"runtime_status,omitempty"`
 }
 
+type ProposalAccountContext struct {
+	AccountLabel string `json:"account_label,omitempty"`
+	Testnet      bool   `json:"testnet,omitempty"`
+}
+
 type ProposalOption struct {
 	Key              string `json:"key"`
 	Style            string `json:"style,omitempty"`
@@ -121,6 +126,9 @@ type ActionProposal struct {
 	Code              string                   `json:"code,omitempty"`
 	Params            map[string]any           `json:"params"`
 	Result            map[string]any           `json:"result,omitempty"`
+
+	// AccountContexts is presentation-only wire data; never persisted to AffectedSet.
+	AccountContexts map[string]ProposalAccountContext `json:"account_contexts,omitempty"`
 }
 
 type ProposalExecutionResult struct {

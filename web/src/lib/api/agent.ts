@@ -457,6 +457,18 @@ export function parseActionProposal(raw: unknown): ActionProposal | null {
   if (code) proposal.code = code
   const result = sanitizeProposalResult(raw.result)
   if (result && Object.keys(result).length > 0) proposal.result = result
+  if (isRecord(raw.account_contexts)) {
+    const out: Record<string, { account_label?: string; testnet?: boolean }> = {}
+    for (const [k, v] of Object.entries(raw.account_contexts)) {
+      if (!k || !isRecord(v)) continue
+      const entry: { account_label?: string; testnet?: boolean } = {}
+      const label = readString(v.account_label).trim()
+      if (label) entry.account_label = capRunes(label, 120)
+      if (typeof v.testnet === 'boolean') entry.testnet = v.testnet
+      if (Object.keys(entry).length > 0) out[k] = entry
+    }
+    if (Object.keys(out).length > 0) proposal.account_contexts = out
+  }
   return proposal
 }
 
