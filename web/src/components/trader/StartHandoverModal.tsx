@@ -10,6 +10,14 @@ import {
 } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
 import { isStateChangedError, newClientRequestId } from '../../lib/api/traders'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import type {
   HandoverChoice,
   StartConfirmDecision,
@@ -60,15 +68,34 @@ function buildInitialChoices(
 
 function protectionToneClass(pos: StartContextPosition): string {
   if (!pos.protection.readable || pos.protection.status === 'unreadable') {
-    return 'bg-nofx-danger/10 text-nofx-danger border-nofx-danger/25'
+    return 'bg-destructive/10 text-foreground border-destructive/25'
   }
   if (!pos.protection.coverage_valid) {
-    return 'bg-amber-500/12 text-amber-800 border-amber-500/30'
+    return 'bg-amber-500/12 text-foreground border-amber-500/30'
   }
   if (pos.protection.status === 'both_active') {
-    return 'bg-nofx-success/10 text-nofx-success border-nofx-success/25'
+    return 'bg-secondary text-secondary-foreground border-border'
   }
-  return 'bg-[#edf2ff] text-[#295be8] border-[#c8d7fc]'
+  return 'bg-accent text-accent-foreground border-primary/20'
+}
+
+function protectionStatusLabel(pos: StartContextPosition, language: Language): string {
+  switch (pos.protection.status) {
+    case 'both_active':
+      return t('currentPositionFields.bothActive', language)
+    case 'sl_only':
+      return t('currentPositionFields.slOnly', language)
+    case 'tp_only':
+      return t('currentPositionFields.tpOnly', language)
+    case 'missing':
+      return t('currentPositionFields.missing', language)
+    case 'unreadable':
+      return t('currentPositionFields.unreadable', language)
+    case 'not_captured':
+      return t('currentPositionFields.notCaptured', language)
+    default:
+      return t('currentPositionFields.unreadable', language)
+  }
 }
 
 function optionLabel(
@@ -126,6 +153,12 @@ export function StartHandoverModal({
   const [nowMs, setNowMs] = useState(() => Date.now())
   const submittingRef = useRef(false)
   const refreshingRef = useRef(false)
+  const [returnFocusEl] = useState<HTMLElement | null>(() =>
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null
+  )
 
   useEffect(() => {
     setContext(initialContext)
@@ -141,19 +174,6 @@ export function StartHandoverModal({
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [isOpen])
-
-  useEffect(() => {
-    if (!isOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isOpen, onClose])
 
   const secondsLeft = Math.max(
     0,
@@ -189,11 +209,7 @@ export function StartHandoverModal({
       setStopLosses({})
       setNowMs(Date.now())
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error && err.message
-          ? `${t('workspace.positions.refreshFailed', language)} (${err.message})`
-          : t('workspace.positions.refreshFailed', language)
-      )
+      setErrorMessage(t('workspace.positions.refreshFailed', language))
     } finally {
       refreshingRef.current = false
       setRefreshing(false)
@@ -247,11 +263,7 @@ export function StartHandoverModal({
         setStateChangedReason(stateChanged.reason)
         await handleRefresh()
       } else {
-        setErrorMessage(
-          err instanceof Error && err.message
-            ? err.message
-            : t('operationFailed', language)
-        )
+        setErrorMessage(t('operationFailed', language))
       }
     } finally {
       submittingRef.current = false
@@ -268,50 +280,61 @@ export function StartHandoverModal({
     validationError,
   ])
 
-  if (!isOpen) return null
-
   const bySymbolEntries = Object.entries(context.risk.by_symbol ?? {})
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#192434]/50 p-2 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="start-handover-modal-title"
-      data-testid="start-handover-modal"
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open && !submitting) onClose()
+      }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-white shadow-2xl">
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3 sm:px-5 sm:py-4">
+      <DialogContent
+        data-testid="start-handover-modal"
+        onEscapeKeyDown={(e) => {
+          if (submitting) e.preventDefault()
+        }}
+        onCloseAutoFocus={(e) => {
+          if (returnFocusEl && returnFocusEl.isConnected) {
+            e.preventDefault()
+            returnFocusEl.focus()
+          }
+        }}
+        className="flex max-h-[92vh] w-[calc(100vw-24px)] max-w-3xl flex-col overflow-hidden gap-0 border border-border bg-card p-0 text-card-foreground [&>button:last-of-type]:hidden"
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-4 py-3 sm:px-5 sm:py-4">
           <div className="min-w-0">
-            <h2
-              id="start-handover-modal-title"
-              className="text-base font-semibold text-nofx-text-main sm:text-lg"
-            >
+            <DialogTitle className="text-base font-semibold text-foreground sm:text-lg">
               {t('workspace.positions.modalTitle', language)}
-            </h2>
-            <p className="mt-1 text-xs text-nofx-text-muted">
+            </DialogTitle>
+            <DialogDescription className="mt-1 break-words text-xs text-muted-foreground">
               {t('workspace.positions.modalSubtitle', language, {
                 trader: traderName,
               })}
-            </p>
+            </DialogDescription>
           </div>
-          <button
+          <Button
             type="button"
-            onClick={onClose}
-            aria-label={t('workspace.positions.cancel', language)}
-            className="shrink-0 rounded-md p-1 text-nofx-text-muted hover:bg-[#f4f7fc] hover:text-nofx-text-main"
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              if (!submitting) onClose()
+            }}
+            disabled={submitting}
+            aria-label={t('traderConfigView.close', language)}
+            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
           >
-            <X className="h-4 w-4" />
-          </button>
+            <X className="h-4 w-4" aria-hidden="true" />
+          </Button>
         </div>
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3 sm:px-5 sm:py-4">
           {isRunning && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
             >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{t('workspace.positions.runningWarning', language)}</span>
             </div>
           )}
@@ -320,7 +343,7 @@ export function StartHandoverModal({
             <div
               role="alert"
               data-testid="handover-state-changed-banner"
-              className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-nofx-danger/35 bg-nofx-danger/10 px-3 py-2.5 text-xs text-nofx-danger"
+              className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2.5 text-xs text-foreground"
             >
               <div className="min-w-0 space-y-0.5">
                 <div className="font-semibold">
@@ -328,72 +351,75 @@ export function StartHandoverModal({
                 </div>
                 <div>{driftReasonLabel(stateChangedReason, language)}</div>
               </div>
-              <button
+              <Button
                 type="button"
+                size="sm"
+                variant="outline"
                 onClick={() => void handleRefresh()}
                 disabled={refreshing}
-                className="inline-flex shrink-0 items-center gap-1 rounded border border-nofx-danger/40 bg-white px-2.5 py-1 font-semibold text-nofx-danger hover:bg-nofx-danger/5 disabled:opacity-60"
+                className="h-auto shrink-0 border-border bg-card px-2.5 py-1 text-xs font-semibold text-foreground"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
                 />
                 {t('workspace.positions.refreshContext', language)}
-              </button>
+              </Button>
             </div>
           )}
 
           {isExpired && (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
             >
               <span>{t('workspace.positions.expiredBanner', language)}</span>
-              <button
+              <Button
                 type="button"
+                size="sm"
+                variant="outline"
                 onClick={() => void handleRefresh()}
                 disabled={refreshing}
-                className="inline-flex items-center gap-1 rounded border border-amber-600/30 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-50 disabled:opacity-60"
+                className="h-auto border-border bg-card px-2.5 py-1 text-xs font-semibold text-foreground"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
                 />
                 {t('workspace.positions.refreshContext', language)}
-              </button>
+              </Button>
             </div>
           )}
 
           {errorMessage && (
             <div
               role="alert"
-              className="rounded-lg border border-nofx-danger/35 bg-nofx-danger/10 px-3 py-2 text-xs text-nofx-danger"
+              className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs font-medium text-foreground"
             >
               {errorMessage}
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-2 rounded-lg border border-[var(--line)] bg-[#f8fafd] p-3 text-xs sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-muted p-3 text-xs sm:grid-cols-3">
             <div className="min-w-0">
-              <div className="text-[11px] text-nofx-text-muted">
+              <div className="text-[11px] text-muted-foreground">
                 {t('workspace.positions.strategyVersion', language)}
               </div>
-              <div className="mt-0.5 truncate font-mono font-semibold text-nofx-text-main">
+              <div className="mt-0.5 break-words font-mono font-semibold text-foreground">
                 {context.strategy.id} · v{context.strategy.version}
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[11px] text-nofx-text-muted">
+              <div className="text-[11px] text-muted-foreground">
                 {t('workspace.positions.contextId', language)}
               </div>
-              <div
-                className="mt-0.5 truncate font-mono text-nofx-text-main"
-                title={context.context_id}
-              >
+              <div className="mt-0.5 break-all font-mono text-foreground">
                 {context.context_id.slice(0, 12)}
               </div>
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1 text-[11px] text-nofx-text-muted">
-                <Clock className="h-3 w-3" />
+              <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                <Clock className="h-3 w-3" aria-hidden="true" />
                 <span>
                   {t('workspace.positions.expiresAt', language, {
                     time: formatMoment(context.expires_at, language),
@@ -401,9 +427,7 @@ export function StartHandoverModal({
                 </span>
               </div>
               <div
-                className={`mt-0.5 font-mono font-semibold ${
-                  isExpired ? 'text-nofx-danger' : 'text-nofx-text-main'
-                }`}
+                className="mt-0.5 font-mono font-semibold text-foreground"
               >
                 {t('workspace.positions.secondsLeft', language, {
                   seconds: secondsLeft,
@@ -412,17 +436,17 @@ export function StartHandoverModal({
             </div>
           </div>
 
-          <section className="rounded-lg border border-[var(--line)] bg-white p-3 text-xs">
+          <section className="rounded-lg border border-border bg-card p-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-nofx-text-main">
+              <span className="font-semibold text-foreground">
                 {t('workspace.positions.riskSummary', language)}
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
                   className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                     context.risk.exposure_known
-                      ? 'bg-nofx-success/10 text-nofx-success'
-                      : 'bg-nofx-danger/10 text-nofx-danger'
+                      ? 'bg-secondary text-secondary-foreground'
+                      : 'bg-destructive/10 text-foreground'
                   }`}
                 >
                   {context.risk.exposure_known
@@ -432,8 +456,8 @@ export function StartHandoverModal({
                 <span
                   className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                     context.risk.add_risk_allowed
-                      ? 'bg-nofx-success/10 text-nofx-success'
-                      : 'bg-nofx-danger/10 text-nofx-danger'
+                      ? 'bg-secondary text-secondary-foreground'
+                      : 'bg-destructive/10 text-foreground'
                   }`}
                 >
                   {context.risk.add_risk_allowed
@@ -444,7 +468,7 @@ export function StartHandoverModal({
             </div>
 
             {!context.risk.exposure_known && (
-              <p className="mt-1.5 text-nofx-danger">
+              <p className="mt-1.5 font-medium text-foreground">
                 {context.risk.blocked_reason ||
                   t('workspace.positions.exposureUnknownReason', language)}
               </p>
@@ -452,38 +476,38 @@ export function StartHandoverModal({
 
             <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div>
-                <span className="text-nofx-text-muted">
+                <span className="text-muted-foreground">
                   {t('workspace.positions.positionNotional', language)}:{' '}
                 </span>
-                <span className="font-mono font-semibold text-nofx-text-main">
+                <span className="font-mono font-semibold text-foreground">
                   {formatNotional(context.risk.position_notional)}
                 </span>
               </div>
               <div>
-                <span className="text-nofx-text-muted">
+                <span className="text-muted-foreground">
                   {t('workspace.positions.pendingNotional', language)}:{' '}
                 </span>
-                <span className="font-mono font-semibold text-nofx-text-main">
+                <span className="font-mono font-semibold text-foreground">
                   {formatNotional(context.risk.pending_worst_case_notional)}
                 </span>
               </div>
               <div>
-                <span className="text-nofx-text-muted">
+                <span className="text-muted-foreground">
                   {t('workspace.positions.totalNotional', language)}:{' '}
                 </span>
-                <span className="font-mono font-semibold text-nofx-text-main">
+                <span className="font-mono font-semibold text-foreground">
                   {formatNotional(context.risk.total_notional)}
                 </span>
               </div>
             </div>
 
             {bySymbolEntries.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-nofx-text-muted">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                 <span>{t('workspace.positions.bySymbol', language)}:</span>
                 {bySymbolEntries.map(([symbol, amount]) => (
                   <span
                     key={symbol}
-                    className="rounded bg-[#f4f7fc] px-1.5 py-0.5 font-mono text-nofx-text-main"
+                    className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground"
                   >
                     {symbol} {formatNotional(amount)}
                   </span>
@@ -493,7 +517,7 @@ export function StartHandoverModal({
           </section>
 
           <section className="space-y-2.5">
-            <h3 className="text-xs font-semibold text-nofx-text-main">
+            <h3 className="text-xs font-semibold text-foreground">
               {t('workspace.positions.allPositionsTitle', language, {
                 count: context.positions.length,
               })}
@@ -518,27 +542,27 @@ export function StartHandoverModal({
                 <div
                   key={pos.lifecycle_id}
                   data-testid={`handover-pos-${pos.lifecycle_id}`}
-                  className="space-y-2.5 rounded-lg border border-[var(--line)] bg-white p-3 text-xs"
+                  className="space-y-2.5 rounded-lg border border-border bg-card p-3 text-xs"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-sm font-semibold text-nofx-text-main">
+                      <span className="font-mono text-sm font-semibold text-foreground">
                         {pos.symbol}
                       </span>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                           isLong
-                            ? 'bg-nofx-success/10 text-nofx-success'
-                            : 'bg-nofx-danger/10 text-nofx-danger'
+                            ? 'bg-secondary text-secondary-foreground'
+                            : 'bg-muted text-foreground'
                         }`}
                       >
                         {t(isLong ? 'long' : 'short', language)}
                       </span>
-                      <span className="rounded bg-[#f4f7fc] px-1.5 py-0.5 text-[11px] text-nofx-text-muted">
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
                         {originLabel(pos, language)}
                       </span>
                       {manualOnly && (
-                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[11px] font-semibold text-slate-800">
+                        <span className="rounded bg-secondary px-1.5 py-0.5 text-[11px] font-semibold text-secondary-foreground">
                           {restrictionLabel(pos, language)}
                         </span>
                       )}
@@ -546,30 +570,30 @@ export function StartHandoverModal({
                         <span
                           className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
                             activeNoTouch
-                              ? 'bg-indigo-100 text-indigo-800'
-                              : 'bg-[#edf1f7] text-nofx-text-muted'
+                              ? 'bg-accent text-accent-foreground'
+                              : 'bg-muted text-muted-foreground'
                           }`}
                         >
                           {restrictionLabel(pos, language)}
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-nofx-text-muted">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
                       <span>
                         {t('workspace.positions.quantity', language)}:{' '}
-                        <strong className="text-nofx-text-main">
+                        <strong className="text-foreground">
                           {formatQuantity(pos.quantity)}
                         </strong>
                       </span>
                       <span>
                         {t('workspace.positions.entryPrice', language)}:{' '}
-                        <strong className="text-nofx-text-main">
+                        <strong className="text-foreground">
                           {formatPrice(pos.entry_price)}
                         </strong>
                       </span>
                       <span>
                         {t('workspace.positions.markPrice', language)}:{' '}
-                        <strong className="text-nofx-text-main">
+                        <strong className="text-foreground">
                           {formatPrice(pos.mark_price)}
                         </strong>
                       </span>
@@ -582,13 +606,13 @@ export function StartHandoverModal({
                     >
                       <div className="flex items-center gap-1 font-semibold">
                         {pos.protection.coverage_valid ? (
-                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         ) : (
-                          <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                          <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         )}
                         <span>
                           {t('workspace.positions.protectionLabel', language)}:{' '}
-                          {pos.protection.status}
+                          {protectionStatusLabel(pos, language)}
                         </span>
                       </div>
                       <div className="mt-0.5 font-mono">
@@ -605,21 +629,21 @@ export function StartHandoverModal({
                       )}
                     </div>
 
-                    <div className="rounded border border-[var(--line)] bg-[#f8fafd] px-2.5 py-1.5 text-[11px] text-nofx-text-muted">
-                      <div className="font-semibold text-nofx-text-main">
+                    <div className="rounded border border-border bg-muted px-2.5 py-1.5 text-[11px] text-foreground">
+                      <div className="font-semibold text-foreground">
                         {t('workspace.positions.permissionsLabel', language)}
                       </div>
                       <div className="mt-0.5 flex flex-wrap gap-1.5">
                         {pos.permissions.visible && (
-                          <span className="rounded bg-white px-1.5 py-0.5 text-nofx-text-main">
+                          <span className="rounded bg-card px-1.5 py-0.5 text-foreground">
                             {t('workspace.positions.permVisible', language)}
                           </span>
                         )}
                         <span
                           className={`rounded px-1.5 py-0.5 ${
                             pos.permissions.manage
-                              ? 'bg-nofx-success/10 text-nofx-success'
-                              : 'bg-amber-500/12 text-amber-800'
+                              ? 'bg-secondary text-secondary-foreground'
+                              : 'bg-amber-500/12 text-foreground'
                           }`}
                         >
                           {pos.permissions.manage
@@ -629,8 +653,8 @@ export function StartHandoverModal({
                         <span
                           className={`rounded px-1.5 py-0.5 ${
                             pos.permissions.add_risk
-                              ? 'bg-nofx-success/10 text-nofx-success'
-                              : 'bg-nofx-danger/10 text-nofx-danger'
+                              ? 'bg-secondary text-secondary-foreground'
+                              : 'bg-destructive/10 text-foreground'
                           }`}
                         >
                           {pos.permissions.add_risk
@@ -638,7 +662,7 @@ export function StartHandoverModal({
                             : t('workspace.positions.permAddRiskBlocked', language)}
                         </span>
                         {!pos.exposure_known && (
-                          <span className="rounded bg-nofx-danger/10 px-1.5 py-0.5 font-semibold text-nofx-danger">
+                          <span className="rounded bg-destructive/10 px-1.5 py-0.5 font-semibold text-foreground">
                             {t('workspace.positions.badgeExposureUnknown', language)}
                           </span>
                         )}
@@ -646,31 +670,31 @@ export function StartHandoverModal({
                     </div>
                   </div>
 
-                  <div className="rounded border border-[var(--line)] bg-[#f8fafd] px-2.5 py-1.5 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-2 font-semibold text-nofx-text-main">
+                  <div className="rounded border border-border bg-muted px-2.5 py-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
                       <span>
                         {t('workspace.positions.pendingOrdersLabel', language, {
                           count: pos.pending_orders.length,
                         })}
                       </span>
                       {pos.conflict_pending && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-800">
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-foreground">
                           {t('workspace.positions.conflictPending', language)}
                         </span>
                       )}
                     </div>
                     {pos.pending_orders.length === 0 ? (
-                      <div className="mt-0.5 text-nofx-text-muted">
+                      <div className="mt-0.5 text-muted-foreground">
                         {t('workspace.positions.noPendingOrders', language)}
                       </div>
                     ) : (
-                      <div className="mt-1 space-y-1 font-mono text-nofx-text-muted">
+                      <div className="mt-1 space-y-1 font-mono text-muted-foreground">
                         {pos.pending_orders.map((order) => (
                           <div
                             key={order.order_id}
                             className="flex flex-wrap items-center gap-x-2 gap-y-0.5 break-all"
                           >
-                            <span className="text-nofx-text-main">
+                            <span className="text-foreground">
                               {order.order_id}
                             </span>
                             <span>
@@ -683,7 +707,7 @@ export function StartHandoverModal({
                                 : formatPrice(order.stop_price)}
                             </span>
                             {order.reduce_only && (
-                              <span className="text-nofx-success">
+                              <span className="font-semibold text-foreground">
                                 {t('workspace.positions.reduceOnly', language)}
                               </span>
                             )}
@@ -698,13 +722,13 @@ export function StartHandoverModal({
                   </div>
 
                   {activeNoTouch && (
-                    <p className="text-[11px] text-indigo-800">
+                    <p className="text-[11px] text-accent-foreground">
                       {t('workspace.positions.restrictionKeepHint', language)}
                     </p>
                   )}
 
                   {needsAction && (
-                    <p className="font-semibold text-amber-800">
+                    <p className="font-semibold text-foreground">
                       {t('workspace.positions.pendingChoiceLabel', language)}
                     </p>
                   )}
@@ -715,8 +739,8 @@ export function StartHandoverModal({
                         key={choice}
                         className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
                           selected === choice
-                            ? 'border-[#295be8] bg-[#edf2ff] font-semibold text-[#295be8]'
-                            : 'border-[var(--line)] bg-white text-nofx-text-main hover:bg-[#f4f7fc]'
+                            ? 'border-primary bg-accent font-semibold text-accent-foreground'
+                            : 'border-border bg-card text-foreground hover:bg-muted'
                         }`}
                       >
                         <input
@@ -730,7 +754,7 @@ export function StartHandoverModal({
                               [pos.lifecycle_id]: choice,
                             }))
                           }
-                          className="accent-[#295be8]"
+                          className="accent-primary"
                         />
                         <span>{optionLabel(choice, pos, language)}</span>
                       </label>
@@ -741,11 +765,11 @@ export function StartHandoverModal({
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <label
                         htmlFor={`stop-loss-${pos.lifecycle_id}`}
-                        className="text-xs font-medium text-nofx-text-main"
+                        className="text-xs font-medium text-foreground"
                       >
                         {t('workspace.positions.stopLossInputLabel', language)}
                       </label>
-                      <input
+                      <Input
                         id={`stop-loss-${pos.lifecycle_id}`}
                         type="number"
                         min="0"
@@ -773,7 +797,7 @@ export function StartHandoverModal({
                           'workspace.positions.stopLossPlaceholder',
                           language
                         )}
-                        className="w-full max-w-[220px] rounded-md border border-[var(--line)] bg-white px-2.5 py-1.5 font-mono text-xs text-nofx-text-main focus:border-[#295be8] focus:outline-none"
+                        className="w-full max-w-[220px] border-input bg-card font-mono text-xs text-foreground"
                       />
                     </div>
                   )}
@@ -783,35 +807,39 @@ export function StartHandoverModal({
           </section>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[#f8fafd] px-4 py-3 sm:px-5">
-          <div className="text-[11px] text-amber-800">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/50 px-4 py-3 sm:px-5">
+          <div className="text-xs font-medium text-foreground">
             {validationError && !isExpired ? validationError : ''}
           </div>
-          <div className="flex items-center gap-2">
-            <button
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
               type="button"
+              size="sm"
+              variant="outline"
               onClick={onClose}
-              className="rounded-lg border border-[var(--line)] bg-white px-3.5 py-2 text-xs font-semibold text-nofx-text-main hover:bg-[#f4f7fc]"
+              disabled={submitting}
+              className="border-border text-xs font-semibold"
             >
               {t('workspace.positions.cancel', language)}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              size="sm"
               onClick={() => void handleSubmit()}
               disabled={
                 submitting || refreshing || isExpired || Boolean(validationError)
               }
               aria-busy={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#295be8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#204bc4] disabled:cursor-not-allowed disabled:opacity-50"
+              className="gap-1.5 text-xs font-semibold"
             >
-              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               {submitting
                 ? t('workspace.positions.submitting', language)
                 : t('workspace.positions.confirmStart', language)}
-            </button>
+            </Button>
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

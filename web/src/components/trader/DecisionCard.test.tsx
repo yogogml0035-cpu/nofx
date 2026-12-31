@@ -1,5 +1,6 @@
+import '@/components/ui/test-dom'
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DecisionCard } from './DecisionCard'
 import type { DecisionRecord } from '../../types'
 
@@ -312,5 +313,40 @@ describe('DecisionCard semantic status and details drawer', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /Ask NOFXi/i }))
     expect(onAskNofxi).toHaveBeenCalledWith(baseDecision)
+  })
+
+  it('shadcn Dialog keeps one dialog, returns focus to Details on Escape, and closes via Close details', async () => {
+    render(
+      <DecisionCard
+        language="en"
+        decision={{
+          ...baseDecision,
+          system_prompt: 'PROMPT_BODY_FOR_DIALOG',
+          input_prompt: 'COMPACT_INPUT_BODY',
+        }}
+      />
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const detailsBtn = screen.getByRole('button', { name: 'Details' })
+    detailsBtn.focus()
+    fireEvent.click(detailsBtn)
+
+    const dialog = await screen.findByRole('dialog')
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Close details' })).toHaveLength(1)
+    expect(screen.getByText('PROMPT_BODY_FOR_DIALOG')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(detailsBtn).toHaveFocus())
+
+    fireEvent.click(detailsBtn)
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Close details' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(detailsBtn).toHaveFocus())
   })
 })

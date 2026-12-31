@@ -12,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Button } from '@/components/ui/button'
 import {
   formatHoldingDuration,
   formatSmallAmount,
@@ -66,7 +67,6 @@ function StatCard({
   title,
   value,
   suffix,
-  color,
   icon,
   subtitle,
   metricKey,
@@ -75,27 +75,16 @@ function StatCard({
   title: string
   value: string | number
   suffix?: string
-  color?: string
   icon: string
   subtitle?: string
   metricKey?: string
   language?: string
 }) {
   return (
-    <div
-      className="rounded-xl p-4 transition-all duration-200 hover:scale-[1.02]"
-      style={{
-        background: 'var(--color-nofx-bg-lighter)',
-        border: '1px solid var(--line)',
-        boxShadow: '0 1px 3px rgba(25, 36, 52, 0.035)',
-      }}
-    >
-      <div className="flex items-center gap-2 mb-2">
-        <span className="text-lg">{icon}</span>
-        <span
-          className="text-xs"
-          style={{ color: 'var(--color-nofx-text-muted)' }}
-        >
+    <div className="rounded-lg border border-border bg-card p-4 text-card-foreground">
+      <div className="mb-2 flex items-center gap-2">
+        <span className="text-lg" aria-hidden="true">{icon}</span>
+        <span className="text-xs text-muted-foreground">
           {title}
         </span>
         {metricKey && (
@@ -103,28 +92,17 @@ function StatCard({
         )}
       </div>
       <div className="flex items-baseline gap-1">
-        <span
-          className="text-xl font-bold font-mono"
-          style={{ color: color || 'var(--color-nofx-text)' }}
-        >
+        <span className="font-mono text-xl font-bold text-foreground">
           {value}
         </span>
         {suffix && (
-          <span
-            className="text-sm"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+          <span className="text-sm text-muted-foreground">
             {suffix}
           </span>
         )}
       </div>
       {subtitle && (
-        <div
-          className="text-xs mt-1"
-          style={{ color: 'var(--color-nofx-text-muted)' }}
-        >
-          {subtitle}
-        </div>
+        <div className="mt-1 text-xs text-muted-foreground">{subtitle}</div>
       )}
     </div>
   )
@@ -140,31 +118,14 @@ function SymbolStatsRow({
 }) {
   const totalPnl = stat.total_pnl || 0
   const winRate = stat.win_rate || 0
-  const pnlColor =
-    totalPnl >= 0 ? 'var(--color-nofx-success)' : 'var(--color-nofx-danger)'
-  const winRateColor =
-    winRate >= 60
-      ? 'var(--color-nofx-success)'
-      : winRate >= 40
-        ? 'var(--color-nofx-accent)'
-        : 'var(--color-nofx-danger)'
 
   return (
-    <div
-      className="flex items-center justify-between p-3 rounded-xl transition-all duration-200 hover:bg-nofx-gold/10"
-      style={{ borderBottom: '1px solid var(--line)' }}
-    >
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-b border-border p-3 transition-colors hover:bg-muted/60">
       <div className="flex items-center gap-3">
-        <span
-          className="font-mono font-semibold"
-          style={{ color: 'var(--color-nofx-text)' }}
-        >
+        <span className="font-mono font-semibold text-foreground">
           {(stat.symbol || '').replace('USDT', '')}
         </span>
-        <span
-          className="text-xs"
-          style={{ color: 'var(--color-nofx-text-muted)' }}
-        >
+        <span className="text-xs text-muted-foreground">
           {t('positionHistoryPanel.tradesCount', language, {
             count: stat.total_trades || 0,
           })}
@@ -172,27 +133,18 @@ function SymbolStatsRow({
       </div>
       <div className="flex items-center gap-6">
         <div className="text-right">
-          <div
-            className="text-xs"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+          <div className="text-xs text-muted-foreground">
             {t('positionHistory.winRate', language)}
           </div>
-          <div
-            className="font-mono font-semibold"
-            style={{ color: winRateColor }}
-          >
+          <div className="font-mono font-semibold text-foreground">
             {winRate.toFixed(1)}%
           </div>
         </div>
-        <div className="text-right min-w-[80px]">
-          <div
-            className="text-xs"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+        <div className="min-w-[80px] text-right">
+          <div className="text-xs text-muted-foreground">
             {t('positionHistory.pnl', language)}
           </div>
-          <div className="font-mono font-semibold" style={{ color: pnlColor }}>
+          <div className="font-mono font-semibold text-foreground">
             {totalPnl >= 0 ? '+' : ''}
             {formatNumber(totalPnl)}
           </div>
@@ -211,94 +163,48 @@ function DirectionStatsCard({
   language: Language
 }) {
   const isLong = (stat.side || '').toLowerCase() === 'long'
-  const iconColor = isLong
-    ? 'var(--color-nofx-success)'
-    : 'var(--color-nofx-danger)'
   const totalPnl = stat.total_pnl || 0
   const winRate = stat.win_rate || 0
   const tradeCount = stat.trade_count || 0
   const avgPnl = stat.avg_pnl || 0
-  const pnlColor =
-    totalPnl >= 0 ? 'var(--color-nofx-success)' : 'var(--color-nofx-danger)'
 
   return (
-    <div
-      className="rounded-xl p-4"
-      style={{
-        background: 'var(--color-nofx-bg-lighter)',
-        border: `1px solid color-mix(in srgb, ${iconColor} 20%, transparent)`,
-      }}
-    >
-      <div className="flex items-center gap-2 mb-3">
-        <span className="text-xl">{isLong ? '📈' : '📉'}</span>
-        <span className="font-bold uppercase" style={{ color: iconColor }}>
+    <div className="rounded-lg border border-border bg-card p-4 text-card-foreground">
+      <div className="mb-3 flex items-center gap-2">
+        <span className="text-xl" aria-hidden="true">{isLong ? '📈' : '📉'}</span>
+        <span className="font-bold uppercase text-foreground">
           {stat.side || 'Unknown'}
         </span>
       </div>
       <div className="grid grid-cols-4 gap-4">
         <div>
-          <div
-            className="text-xs mb-1"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('positionHistory.trades', language)}
           </div>
-          <div
-            className="font-mono font-semibold"
-            style={{ color: 'var(--color-nofx-text)' }}
-          >
-            {tradeCount}
-          </div>
+          <div className="font-mono font-semibold text-foreground">{tradeCount}</div>
         </div>
         <div>
-          <div
-            className="text-xs mb-1"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('positionHistory.winRate', language)}
           </div>
-          <div
-            className="font-mono font-semibold"
-            style={{
-              color:
-                winRate >= 60
-                  ? 'var(--color-nofx-success)'
-                  : winRate >= 40
-                    ? 'var(--color-nofx-accent)'
-                    : 'var(--color-nofx-danger)',
-            }}
-          >
+          <div className="font-mono font-semibold text-foreground">
             {winRate.toFixed(1)}%
           </div>
         </div>
         <div>
-          <div
-            className="text-xs mb-1"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('positionHistory.totalPnL', language)}
           </div>
-          <div className="font-mono font-semibold" style={{ color: pnlColor }}>
+          <div className="font-mono font-semibold text-foreground">
             {totalPnl >= 0 ? '+' : ''}
             {formatNumber(totalPnl)}
           </div>
         </div>
         <div>
-          <div
-            className="text-xs mb-1"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('positionHistory.avgPnL', language)}
           </div>
-          <div
-            className="font-mono font-semibold"
-            style={{
-              color:
-                avgPnl >= 0
-                  ? 'var(--color-nofx-success)'
-                  : 'var(--color-nofx-danger)',
-            }}
-          >
+          <div className="font-mono font-semibold text-foreground">
             {avgPnl >= 0 ? '+' : ''}
             {formatNumber(avgPnl)}
           </div>
@@ -325,12 +231,6 @@ function PositionRow({
   const exitFee = position.exit_fee ?? 0
   const fundingFee = position.funding_fee ?? 0
   const isProfitable = netPnl >= 0
-  const sideColor = isLong
-    ? 'var(--color-nofx-success)'
-    : 'var(--color-nofx-danger)'
-  const pnlColor = isProfitable
-    ? 'var(--color-nofx-success)'
-    : 'var(--color-nofx-danger)'
   // 可见来源、开/平决策与订单/成交/条件单关联（Item #31 / C2.1 R5）。
   const association = historicalAssociationView(position, language)
 
@@ -361,26 +261,19 @@ function PositionRow({
   }
 
   return (
-    <tr
-      className="transition-colors duration-200"
-      style={{ borderBottom: '1px solid var(--line)' }}
-    >
+    <tr className="border-b border-border transition-colors hover:bg-muted/50">
       {/* Symbol */}
-      <td>
+      <td className="px-2.5 py-2 text-left">
         <div className="flex items-center gap-2">
-          <span
-            className="font-mono font-semibold"
-            style={{ color: 'var(--color-nofx-text)' }}
-          >
+          <span className="font-mono font-semibold text-foreground">
             {(position.symbol || '').replace('USDT', '')}
           </span>
           <span
-            className="px-2 py-0.5 rounded text-xs font-semibold uppercase"
-            style={{
-              background: `color-mix(in srgb, ${sideColor} 13%, transparent)`,
-              color: sideColor,
-              border: `1px solid color-mix(in srgb, ${sideColor} 27%, transparent)`,
-            }}
+            className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${
+              isLong
+                ? 'bg-secondary text-secondary-foreground'
+                : 'bg-muted text-foreground'
+            }`}
           >
             {side}
           </span>
@@ -388,42 +281,29 @@ function PositionRow({
       </td>
 
       {/* Entry Price */}
-      <td
-        className="text-right font-mono"
-        style={{ color: 'var(--color-nofx-text)' }}
-      >
+      <td className="px-2.5 py-2 text-right font-mono text-foreground">
         {formatPrice(entryPrice)}
       </td>
 
       {/* Exit Price */}
-      <td
-        className="text-right font-mono"
-        style={{ color: 'var(--color-nofx-text)' }}
-      >
+      <td className="px-2.5 py-2 text-right font-mono text-foreground">
         {formatPrice(exitPrice)}
       </td>
 
       {/* Quantity */}
-      <td
-        className="text-right font-mono"
-        style={{ color: 'var(--color-nofx-text-muted)' }}
-      >
+      <td className="px-2.5 py-2 text-right font-mono text-muted-foreground">
         {formatQuantity(displayQty)}
       </td>
 
       {/* Position Value (Entry Price * Quantity) */}
-      <td
-        className="text-right font-mono"
-        style={{ color: 'var(--color-nofx-text)' }}
-      >
+      <td className="px-2.5 py-2 text-right font-mono text-foreground">
         {formatNumber(entryPrice * displayQty)}
       </td>
 
       {/* P&L */}
-      <td className="text-right">
+      <td className="px-2.5 py-2 text-right text-foreground">
         <div
-          className="font-mono font-semibold"
-          style={{ color: pnlColor }}
+          className="font-mono font-semibold text-foreground"
           title={`net = gross − entry fee − exit fee + funding
 net ${formatAmount(netPnl)} = gross ${formatAmount(grossPnl)} − ${formatAmount(entryFee)} − ${formatAmount(exitFee)} + ${formatAmount(fundingFee)}
 source: ${position.pnl_source || 'unknown'}; exit: ${position.exit_source || 'unknown'}`}
@@ -431,36 +311,26 @@ source: ${position.pnl_source || 'unknown'}; exit: ${position.exit_source || 'un
           {isProfitable ? '+' : ''}
           {formatAmount(netPnl)}
           <span
-            className="ml-1 text-[10px] font-normal"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
+            className="ml-1 text-[10px] font-normal text-muted-foreground"
           >
             {t('positionHistoryPanel.netSuffix', language)}
           </span>
         </div>
-        <div
-          className="text-[10px] font-mono"
-          style={{ color: 'var(--color-nofx-text-muted)' }}
-        >
+        <div className="font-mono text-[10px] text-muted-foreground">
           {t('positionHistoryPanel.grossSuffix', language)}{' '}
           {formatSmallAmount(grossPnl)}
         </div>
-        <div className="text-xs" style={{ color: pnlColor }}>
+        <div className="text-xs text-foreground">
           {pnlPct >= 0 ? '+' : ''}
           {pnlPct.toFixed(2)}%
-          <span
-            className="ml-1"
-            style={{ color: 'var(--color-nofx-text-muted)' }}
-          >
+          <span className="ml-1 text-muted-foreground">
             {t('positionHistoryPanel.marginReturn', language)}
           </span>
         </div>
       </td>
 
       {/* Fees: 开/平/资金费逐项可见（R5） */}
-      <td
-        className="text-right font-mono text-[10px]"
-        style={{ color: 'var(--color-nofx-text-muted)' }}
-      >
+      <td className="px-2.5 py-2 text-right font-mono text-[10px] text-muted-foreground">
         <div title={t('positionHistory.fee', language)}>
           {t('currentPositionFields.entryFee', language)}{' '}
           {formatSmallAmount(entryFee)}
@@ -482,24 +352,14 @@ source: ${position.pnl_source || 'unknown'}; exit: ${position.exit_source || 'un
       </td>
 
       {/* Source + open/close decision IDs */}
-      <td
-        className="text-left text-[10px]"
-        style={{ color: 'var(--color-nofx-text)' }}
-      >
+      <td className="px-2.5 py-2 text-left text-[10px] text-foreground">
         <div className="font-semibold">{association.source}</div>
-        <div style={{ color: 'var(--color-nofx-text-muted)' }}>
-          {association.decisions}
-        </div>
-        <div style={{ color: 'var(--color-nofx-text-muted)' }}>
-          {position.entry_time_source || '—'}
-        </div>
+        <div className="text-muted-foreground">{association.decisions}</div>
+        <div className="text-muted-foreground">{position.entry_time_source || '—'}</div>
       </td>
 
       {/* Order / trade / conditional-order links */}
-      <td
-        className="text-left font-mono text-[9px]"
-        style={{ color: 'var(--color-nofx-text-muted)' }}
-      >
+      <td className="px-2.5 py-2 text-left font-mono text-[9px] text-muted-foreground">
         {association.links.length > 0 ? (
           association.links.map((line) => <div key={line}>{line}</div>)
         ) : (
@@ -508,18 +368,12 @@ source: ${position.pnl_source || 'unknown'}; exit: ${position.exit_source || 'un
       </td>
 
       {/* Duration */}
-      <td
-        className="text-center text-sm"
-        style={{ color: 'var(--color-nofx-text-muted)' }}
-      >
+      <td className="px-2.5 py-2 text-center text-sm text-muted-foreground">
         {formatHoldingDuration(holdingSeconds)}
       </td>
 
       {/* Exit Time */}
-      <td
-        className="text-right text-xs"
-        style={{ color: 'var(--color-nofx-text-muted)' }}
-      >
+      <td className="px-2.5 py-2 text-right text-xs text-muted-foreground">
         {formatDate(position.exit_time)}
       </td>
     </tr>
@@ -561,7 +415,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
         setSymbolStats(data.symbol_stats || [])
         setDirectionStats(data.direction_stats || [])
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load history')
+        setError(t('traderDashboard.positionsFetchFailed', language))
       } finally {
         setLoading(false)
       }
@@ -570,7 +424,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
     if (traderId) {
       fetchData()
     }
-  }, [traderId, pageSize])
+  }, [traderId, pageSize, language])
 
   // Get unique symbols for filter
   const uniqueSymbols = useMemo(() => {
@@ -650,12 +504,9 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
 
   if (loading) {
     return (
-      <div
-        className="flex items-center justify-center p-12"
-        style={{ color: 'var(--color-nofx-text-muted)' }}
-      >
-        <div className="animate-spin mr-3">
-          <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24">
+      <div className="flex items-center justify-center p-12 text-muted-foreground">
+        <div className="mr-3 animate-spin" aria-hidden="true">
+          <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24">
             <circle
               className="opacity-25"
               cx="12"
@@ -679,12 +530,8 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
   if (error) {
     return (
       <div
-        className="rounded-xl p-6 text-center"
-        style={{
-          background: 'rgba(214, 67, 58, 0.08)',
-          border: '1px solid rgba(214, 67, 58, 0.3)',
-          color: 'var(--color-nofx-danger)',
-        }}
+        role="alert"
+        className="rounded-lg border border-destructive/30 bg-destructive/10 p-6 text-center font-medium text-foreground"
       >
         {error}
       </div>
@@ -693,21 +540,12 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
 
   if (positions.length === 0) {
     return (
-      <div
-        className="rounded-xl p-12 text-center"
-        style={{
-          background: 'var(--color-nofx-bg-lighter)',
-          border: '1px solid var(--line)',
-        }}
-      >
-        <div className="text-4xl mb-4">📊</div>
-        <div
-          className="text-lg font-semibold mb-2"
-          style={{ color: 'var(--color-nofx-text)' }}
-        >
+      <div className="rounded-lg border border-border bg-card p-12 text-center text-foreground">
+        <div className="mb-4 text-4xl" aria-hidden="true">📊</div>
+        <div className="mb-2 text-lg font-semibold text-foreground">
           {t('positionHistory.noHistory', language)}
         </div>
-        <div style={{ color: 'var(--color-nofx-text-muted)' }}>
+        <div className="text-muted-foreground">
           {t('positionHistory.noHistoryDesc', language)}
         </div>
       </div>
@@ -718,14 +556,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
     <div className="space-y-6">
       {/* 统计范围：trader / 运行段 / 窗口起止 / 资金基线与资金费口径（R5） */}
       {stats && (
-        <div
-          className="rounded-xl p-3 text-xs flex flex-wrap items-center gap-x-4 gap-y-1"
-          style={{
-            background: 'var(--color-nofx-bg)',
-            border: '1px solid var(--line)',
-            color: 'var(--color-nofx-text-muted)',
-          }}
-        >
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-muted p-3 text-xs text-muted-foreground">
           <span className="font-mono" data-testid="stats-scope">
             {statsWindowLabel(stats.trader_id || traderId, stats, language)}
           </span>
@@ -756,13 +587,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             title={t('positionHistory.winRate', language)}
             value={(stats.win_rate || 0).toFixed(1)}
             suffix="%"
-            color={
-              (stats.win_rate || 0) >= 60
-                ? 'var(--color-nofx-success)'
-                : (stats.win_rate || 0) >= 40
-                  ? 'var(--color-nofx-accent)'
-                  : 'var(--color-nofx-danger)'
-            }
             metricKey="win_rate"
             language={language}
           />
@@ -773,11 +597,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
               ((stats.total_pnl || 0) >= 0 ? '+' : '') +
               formatNumber(stats.total_pnl || 0)
             }
-            color={
-              (stats.total_pnl || 0) >= 0
-                ? 'var(--color-nofx-success)'
-                : 'var(--color-nofx-danger)'
-            }
             subtitle={`${t('positionHistory.fee', language)}: -${formatNumber(stats.total_fee || 0)}`}
             metricKey="total_return"
             language={language}
@@ -786,13 +605,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             icon="📈"
             title={t('positionHistory.profitFactor', language)}
             value={(stats.profit_factor || 0).toFixed(2)}
-            color={
-              (stats.profit_factor || 0) >= 1.5
-                ? 'var(--color-nofx-success)'
-                : (stats.profit_factor || 0) >= 1
-                  ? 'var(--color-nofx-accent)'
-                  : 'var(--color-nofx-danger)'
-            }
             subtitle={t('positionHistory.profitFactorDesc', language)}
             metricKey="profit_factor"
             language={language}
@@ -802,13 +614,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             title={t('positionHistory.plRatio', language)}
             value={
               profitLossRatio === Infinity ? '∞' : profitLossRatio.toFixed(2)
-            }
-            color={
-              profitLossRatio >= 1.5
-                ? 'var(--color-nofx-success)'
-                : profitLossRatio >= 1
-                  ? 'var(--color-nofx-accent)'
-                  : 'var(--color-nofx-danger)'
             }
             subtitle={t('positionHistory.plRatioDesc', language)}
             metricKey="expectancy"
@@ -824,13 +629,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             icon="📉"
             title={t('positionHistory.sharpeRatio', language)}
             value={(stats.sharpe_ratio || 0).toFixed(2)}
-            color={
-              (stats.sharpe_ratio || 0) >= 1
-                ? 'var(--color-nofx-success)'
-                : (stats.sharpe_ratio || 0) >= 0
-                  ? 'var(--color-nofx-accent)'
-                  : 'var(--color-nofx-danger)'
-            }
             subtitle={t('positionHistory.sharpeRatioDesc', language)}
             metricKey="sharpe_ratio"
             language={language}
@@ -840,13 +638,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             title={t('positionHistory.maxDrawdown', language)}
             value={(stats.max_drawdown_pct || 0).toFixed(1)}
             suffix="%"
-            color={
-              (stats.max_drawdown_pct || 0) <= 10
-                ? 'var(--color-nofx-success)'
-                : (stats.max_drawdown_pct || 0) <= 20
-                  ? 'var(--color-nofx-accent)'
-                  : 'var(--color-nofx-danger)'
-            }
             metricKey="max_drawdown"
             language={language}
           />
@@ -854,7 +645,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             icon="🏆"
             title={t('positionHistory.avgWin', language)}
             value={'+' + formatNumber(stats.avg_win || 0)}
-            color="var(--color-nofx-success)"
             metricKey="avg_trade_pnl"
             language={language}
           />
@@ -862,7 +652,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             icon="💸"
             title={t('positionHistory.avgLoss', language)}
             value={'-' + formatNumber(stats.avg_loss || 0)}
-            color="var(--color-nofx-danger)"
             language={language}
           />
           <StatCard
@@ -871,11 +660,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             value={
               ((stats.total_pnl || 0) >= 0 ? '+' : '') +
               formatNumber(stats.total_pnl || 0)
-            }
-            color={
-              (stats.total_pnl || 0) >= 0
-                ? 'var(--color-nofx-success)'
-                : 'var(--color-nofx-danger)'
             }
             subtitle={t('positionHistory.netPnLDesc', language)}
             language={language}
@@ -886,11 +670,6 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             value={
               ((stats.total_gross || 0) >= 0 ? '+' : '') +
               formatNumber(stats.total_gross || 0)
-            }
-            color={
-              (stats.total_gross || 0) >= 0
-                ? 'var(--color-nofx-success)'
-                : 'var(--color-nofx-danger)'
             }
             subtitle={t('positionHistory.grossPnLDesc', language)}
             language={language}
@@ -913,19 +692,10 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
 
       {/* Symbol Performance */}
       {symbolStats.length > 0 && (
-        <div
-          className="rounded-xl p-4"
-          style={{
-            background: 'var(--color-nofx-bg-lighter)',
-            border: '1px solid var(--line)',
-          }}
-        >
-          <div className="flex items-center gap-2 mb-4">
-            <span className="text-lg">🏅</span>
-            <span
-              className="font-semibold"
-              style={{ color: 'var(--color-nofx-text)' }}
-            >
+        <div className="rounded-lg border border-border bg-card p-4 text-card-foreground">
+          <div className="mb-4 flex items-center gap-2">
+            <span className="text-lg" aria-hidden="true">🏅</span>
+            <span className="font-semibold text-foreground">
               {t('positionHistory.symbolPerformance', language)}
             </span>
           </div>
@@ -942,23 +712,11 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
       )}
 
       {/* Position List */}
-      <div
-        className="rounded-xl overflow-hidden"
-        style={{
-          background: 'var(--color-nofx-bg-lighter)',
-          border: '1px solid var(--line)',
-        }}
-      >
+      <div className="overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
         {/* Filters */}
-        <div
-          className="flex flex-wrap items-center gap-4 p-4"
-          style={{ borderBottom: '1px solid var(--line)' }}
-        >
+        <div className="flex flex-wrap items-center gap-4 border-b border-border p-4">
           <div className="flex items-center gap-2">
-            <span
-              className="text-sm"
-              style={{ color: 'var(--color-nofx-text-muted)' }}
-            >
+            <span className="text-sm text-muted-foreground">
               {t('positionHistory.symbol', language)}:
             </span>
             <Combobox
@@ -986,43 +744,32 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <span
-              className="text-sm"
-              style={{ color: 'var(--color-nofx-text-muted)' }}
-            >
+            <span className="text-sm text-muted-foreground">
               {t('positionHistory.side', language)}:
             </span>
-            <div
-              className="flex rounded overflow-hidden"
-              style={{ border: '1px solid var(--line)' }}
-            >
+            <div className="flex overflow-hidden rounded-md border border-border">
               {['all', 'LONG', 'SHORT'].map((side) => (
-                <button
+                <Button
                   key={side}
+                  type="button"
+                  size="sm"
+                  variant={filterSide === side ? 'default' : 'outline'}
+                  aria-pressed={filterSide === side}
                   onClick={() => setFilterSide(side)}
-                  className="px-3 py-1.5 text-sm capitalize transition-colors"
-                  style={{
-                    background:
-                      filterSide === side
-                        ? 'var(--color-nofx-bg-deeper)'
-                        : 'transparent',
-                    color:
-                      filterSide === side
-                        ? 'var(--color-nofx-text)'
-                        : 'var(--color-nofx-text-muted)',
-                  }}
+                  className={`h-8 rounded-none border-0 px-3 text-xs capitalize shadow-none ${
+                    filterSide === side
+                      ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                      : 'bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+                  }`}
                 >
                   {side === 'all' ? t('positionHistory.all', language) : side}
-                </button>
+                </Button>
               ))}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
-            <span
-              className="text-sm"
-              style={{ color: 'var(--color-nofx-text-muted)' }}
-            >
+          <div className="ml-auto flex items-center gap-2">
+            <span className="text-sm text-muted-foreground">
               {t('positionHistory.sort', language)}:
             </span>
             <Select
@@ -1061,75 +808,42 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
         </div>
 
         {/* Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full nofx-panel-table">
+        <div className="max-w-full overflow-x-auto">
+          <table className="w-full text-left text-xs text-foreground">
             <thead>
-              <tr style={{ background: 'var(--color-nofx-bg)' }}>
-                <th
-                  className="text-left font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+              <tr className="border-b border-border bg-muted text-muted-foreground">
+                <th className="px-2.5 py-2 text-left font-semibold uppercase tracking-wider">
                   {t('positionHistory.symbol', language)}
                 </th>
-                <th
-                  className="text-right font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-right font-semibold uppercase tracking-wider">
                   {t('positionHistory.entry', language)}
                 </th>
-                <th
-                  className="text-right font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-right font-semibold uppercase tracking-wider">
                   {t('positionHistory.exit', language)}
                 </th>
-                <th
-                  className="text-right font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-right font-semibold uppercase tracking-wider">
                   {t('positionHistory.qty', language)}
                 </th>
-                <th
-                  className="text-right font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-right font-semibold uppercase tracking-wider">
                   {t('positionHistory.value', language)}
                 </th>
-                <th
-                  className="text-right font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-right font-semibold uppercase tracking-wider">
                   {t('positionHistory.pnl', language)}
                 </th>
-                <th
-                  className="text-right font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-right font-semibold uppercase tracking-wider">
                   {t('positionHistory.fee', language)}
                 </th>
-                <th
-                  className="text-left font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-left font-semibold uppercase tracking-wider">
                   {t('currentPositionFields.source', language)} /{' '}
                   {t('currentPositionFields.decisionsShort', language)}
                 </th>
-                <th
-                  className="text-left font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-left font-semibold uppercase tracking-wider">
                   {t('currentPositionFields.ordersShort', language)}
                 </th>
-                <th
-                  className="text-center font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-center font-semibold uppercase tracking-wider">
                   {t('positionHistory.duration', language)}
                 </th>
-                <th
-                  className="text-right font-semibold uppercase tracking-wider"
-                  style={{ color: 'var(--color-nofx-text-muted)' }}
-                >
+                <th className="px-2.5 py-2 text-right font-semibold uppercase tracking-wider">
                   {t('positionHistory.closedAt', language)}
                 </th>
               </tr>
@@ -1147,15 +861,9 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
         </div>
 
         {/* Footer with Pagination */}
-        <div
-          className="flex flex-wrap items-center justify-between gap-4 p-4 text-sm"
-          style={{
-            borderTop: '1px solid var(--line)',
-            color: 'var(--color-nofx-text-muted)',
-          }}
-        >
+        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border p-4 text-sm text-muted-foreground">
           {/* Left: Count info */}
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
             <span>
               {t('positionHistory.showingPositions', language, {
                 count: totalFilteredCount,
@@ -1165,17 +873,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             {totalFilteredCount > 0 && (
               <span>
                 {t('positionHistory.totalPnL', language)}:{' '}
-                <span
-                  style={{
-                    color:
-                      filteredAndSortedPositions.reduce(
-                        (sum, p) => sum + (p.net_pnl ?? p.realized_pnl ?? 0),
-                        0
-                      ) >= 0
-                        ? 'var(--color-nofx-success)'
-                        : 'var(--color-nofx-danger)',
-                  }}
-                >
+                <span className="font-mono font-semibold text-foreground">
                   {filteredAndSortedPositions.reduce(
                     (sum, p) => sum + (p.net_pnl ?? p.realized_pnl ?? 0),
                     0
@@ -1194,13 +892,10 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
           </div>
 
           {/* Right: Pagination controls */}
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {/* Page size selector */}
             <div className="flex items-center gap-2">
-              <span
-                className="text-xs"
-                style={{ color: 'var(--color-nofx-text-muted)' }}
-              >
+              <span className="text-xs text-muted-foreground">
                 {language === 'zh' ? '每页' : 'Per page'}:
               </span>
               <Select
@@ -1227,70 +922,51 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             {/* Page navigation */}
             {totalPages > 1 && (
               <div className="flex items-center gap-1">
-                <button
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() => setCurrentPage(1)}
                   disabled={currentPage === 1}
-                  className="px-2 py-1 rounded text-xs transition-colors disabled:opacity-30"
-                  style={{
-                    background:
-                      currentPage === 1
-                        ? 'transparent'
-                        : 'var(--color-nofx-bg-deeper)',
-                    color: 'var(--color-nofx-text)',
-                  }}
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   «
-                </button>
-                <button
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                   disabled={currentPage === 1}
-                  className="px-2 py-1 rounded text-xs transition-colors disabled:opacity-30"
-                  style={{
-                    background:
-                      currentPage === 1
-                        ? 'transparent'
-                        : 'var(--color-nofx-bg-deeper)',
-                    color: 'var(--color-nofx-text)',
-                  }}
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   ‹
-                </button>
-                <span
-                  className="px-3 text-xs"
-                  style={{ color: 'var(--color-nofx-text)' }}
-                >
+                </Button>
+                <span className="px-2 text-xs text-foreground">
                   {currentPage} / {totalPages}
                 </span>
-                <button
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() =>
                     setCurrentPage((p) => Math.min(totalPages, p + 1))
                   }
                   disabled={currentPage === totalPages}
-                  className="px-2 py-1 rounded text-xs transition-colors disabled:opacity-30"
-                  style={{
-                    background:
-                      currentPage === totalPages
-                        ? 'transparent'
-                        : 'var(--color-nofx-bg-deeper)',
-                    color: 'var(--color-nofx-text)',
-                  }}
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   ›
-                </button>
-                <button
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() => setCurrentPage(totalPages)}
                   disabled={currentPage === totalPages}
-                  className="px-2 py-1 rounded text-xs transition-colors disabled:opacity-30"
-                  style={{
-                    background:
-                      currentPage === totalPages
-                        ? 'transparent'
-                        : 'var(--color-nofx-bg-deeper)',
-                    color: 'var(--color-nofx-text)',
-                  }}
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   »
-                </button>
+                </Button>
               </div>
             )}
           </div>

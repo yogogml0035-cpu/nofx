@@ -5,6 +5,7 @@ import {
   Loader2,
   LogOut,
   MessageSquareText,
+  MoreHorizontal,
   ShieldPlus,
   Unlock,
   X,
@@ -22,6 +23,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { formatPrice, formatQuantity } from '../../utils/format'
 import {
   entrySourceLabel,
@@ -30,7 +45,6 @@ import {
   formatHoldingDuration,
   formatMoment,
   marginBasisLabel,
-  protectionView,
 } from '../trader/positionDisplay'
 import {
   driftReasonLabel,
@@ -47,6 +61,110 @@ import type {
   StartContextPosition,
   StartContextResponse,
 } from '../../types'
+import {
+  buildPositionCoverageDisplay,
+  positionBaseUnit,
+  type SideCoverageState,
+} from './positionCoverageDisplay'
+
+function safePrice(value?: number): string {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? formatPrice(value)
+    : '—'
+}
+
+function safeQuantity(value?: number): string {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? formatQuantity(value)
+    : '—'
+}
+
+function coverageBadgeClass(state: SideCoverageState): string {
+  switch (state) {
+    case 'full':
+      return 'whitespace-nowrap rounded bg-secondary px-1 py-0.5 font-semibold text-secondary-foreground'
+    case 'short':
+    case 'missing':
+    case 'wrong_side':
+      return 'whitespace-nowrap rounded bg-destructive/10 px-1 py-0.5 font-semibold text-foreground'
+    case 'unreadable':
+    case 'stale':
+      return 'whitespace-nowrap rounded bg-amber-500/12 px-1 py-0.5 font-semibold text-foreground'
+    default:
+      return 'whitespace-nowrap rounded bg-muted px-1 py-0.5 font-medium text-muted-foreground'
+  }
+}
+
+function buildAskNofxiPayload(
+  pos: Position,
+  lifecyclePos: StartContextPosition | undefined,
+  traderId: string,
+  language: Language
+): AskNofxiPayload {
+  const side: 'long' | 'short' =
+    pos.side.trim().toLowerCase() === 'short' ? 'short' : 'long'
+  const hasLifecycleRef = Boolean(
+    lifecyclePos &&
+      typeof lifecyclePos.lifecycle_id === 'string' &&
+      lifecyclePos.lifecycle_id.trim() &&
+      Number.isFinite(lifecyclePos.revision) &&
+      lifecyclePos.revision > 0
+  )
+  return {
+    prompt: t('workspace.askPositionPrompt', language, {
+      symbol: pos.symbol,
+      side: pos.side.toUpperCase(),
+    }),
+    focus: { active_symbol: pos.symbol },
+    ...(hasLifecycleRef && lifecyclePos
+      ? {
+          target: {
+            traderId,
+            symbol: pos.symbol.trim().toUpperCase(),
+            side,
+            positionRef: {
+              position_side: side,
+              lifecycle_id: lifecyclePos.lifecycle_id,
+              revision: lifecyclePos.revision,
+            },
+            quantity: lifecyclePos.quantity ?? pos.quantity,
+          },
+        }
+      : {}),
+  }
+}
+
+interface CloseIncompleteShape {
+  stage?: string
+  remaining_quantity?: number
+  quantity_known?: boolean
+  remaining?: {
+    remaining_quantity?: number
+    quantity_known?: boolean
+  }
+}
+
+function readCloseIncompleteRemaining(
+  res: unknown
+): { qty: number } | null {
+  if (!res || typeof res !== 'object') return null
+  const r = res as CloseIncompleteShape
+  if (r.stage !== 'close_incomplete') return null
+  const rem =
+    r.remaining && typeof r.remaining === 'object'
+      ? r.remaining
+      : undefined
+  const qtyCandidate = rem?.remaining_quantity ?? r.remaining_quantity
+  const knownFlag = rem?.quantity_known ?? r.quantity_known
+  if (
+    typeof qtyCandidate === 'number' &&
+    Number.isFinite(qtyCandidate) &&
+    knownFlag !== false
+  ) {
+    return { qty: qtyCandidate }
+  }
+  return null
+}
 
 function formatUnrealizedPnl(value?: number): string {
   if (value === undefined || !Number.isFinite(value)) return '-'
@@ -102,11 +220,14 @@ export function WorkspacePositionsTab({
   >('1h')
   const [noTouchCustomMinutes, setNoTouchCustomMinutes] = useState('')
   const [noTouchError, setNoTouchError] = useState<string | null>(null)
+  const noTouchReturnFocusRef = useRef<HTMLElement | null>(null)
   const [pageSize, setPageSize] = useState<number>(20)
   const [currentPage, setCurrentPage] = useState<number>(1)
 
   const closingLockRef = useRef(new Set<string>())
   const managingLockRef = useRef(new Set<string>())
+  const menuTriggerRefs = useRef(new Map<string, HTMLButtonElement>())
+  const skipMenuCloseFocusRef = useRef(false)
 
   useEffect(() => {
     setCurrentPage(1)
@@ -119,20 +240,6 @@ export function WorkspacePositionsTab({
     closingLockRef.current.clear()
     managingLockRef.current.clear()
   }, [traderId])
-
-  useEffect(() => {
-    if (!noTouchTarget) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setNoTouchTarget(null)
-        setNoTouchError(null)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [noTouchTarget])
 
   const lifecycleIndex = useMemo(
     () => indexStartContextPositions(startContext),
@@ -195,18 +302,22 @@ export function WorkspacePositionsTab({
         symbol,
         side,
       })
-      if (res.stage && res.stage !== 'sent' && res.stage !== 'confirmed') {
+      const incompleteRemaining = readCloseIncompleteRemaining(res)
+      if (incompleteRemaining) {
+        notify.warning(
+          t('workspace.positions.coverage.remainingQty', language, {
+            qty: formatQuantity(incompleteRemaining.qty),
+            unit: positionBaseUnit(symbol),
+          })
+        )
+      } else if (res.stage && res.stage !== 'sent' && res.stage !== 'confirmed') {
         notify.warning(t('traderDashboard.closePending', language))
       } else {
         notify.success(t('traderDashboard.positionClosed', language))
       }
       await refreshAfterMutation()
     } catch (err: unknown) {
-      const errorMsg =
-        err instanceof Error
-          ? err.message
-          : t('traderDashboard.closeFailed', language)
-      notify.error(errorMsg)
+      notify.error(t('traderDashboard.closeFailed', language))
       if (isStateChangedError(err)) {
         void onRefreshStartContext?.()
       }
@@ -251,9 +362,7 @@ export function WorkspacePositionsTab({
         )
         await refreshAfterMutation()
       } else {
-        notify.error(
-          err instanceof Error ? err.message : t('operationFailed', language)
-        )
+        notify.error(t('operationFailed', language))
       }
       return false
     } finally {
@@ -291,6 +400,11 @@ export function WorkspacePositionsTab({
   }
 
   const openNoTouchDialog = (lp: StartContextPosition) => {
+    noTouchReturnFocusRef.current =
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+        ? document.activeElement
+        : null
     setNoTouchTarget({
       lifecycleId: lp.lifecycle_id,
       symbol: lp.symbol,
@@ -337,7 +451,7 @@ export function WorkspacePositionsTab({
 
   if (positionsFailed && (!positions || positions.length === 0)) {
     return (
-      <div className="py-10 text-center text-sm text-nofx-text-muted">
+      <div className="py-10 text-center text-sm text-muted-foreground">
         {t('traderDashboard.positionsFetchFailed', language)}
       </div>
     )
@@ -346,10 +460,10 @@ export function WorkspacePositionsTab({
   if (!positions || positions.length === 0) {
     return (
       <div className="py-10 text-center">
-        <div className="text-sm font-semibold text-nofx-text-main">
+        <div className="text-sm font-semibold text-foreground">
           {t('noPositions', language)}
         </div>
-        <div className="mt-1 text-xs text-nofx-text-muted">
+        <div className="mt-1 text-xs text-muted-foreground">
           {t('noActivePositions', language)}
         </div>
       </div>
@@ -357,11 +471,11 @@ export function WorkspacePositionsTab({
   }
 
   return (
-    <div>
-      <div className="overflow-x-auto">
+    <div className="min-w-0 max-w-full">
+      <div className="max-w-full overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-[var(--line)] text-nofx-text-muted">
+            <tr className="border-b border-border text-muted-foreground">
               <th className="py-2 pr-3 font-semibold whitespace-nowrap">
                 {t('symbol', language)}
               </th>
@@ -412,10 +526,16 @@ export function WorkspacePositionsTab({
           <tbody>
             {paginatedPositions.map((pos, index) => {
               const fees = feeView(pos, language)
-              const protection = protectionView(pos, language)
               const isLong = pos.side.toLowerCase() === 'long'
               const lifecyclePos = findLifecyclePosition(pos, lifecycleIndex)
+              const coverage = buildPositionCoverageDisplay(pos, {
+                language,
+                lp: lifecyclePos,
+                hasAddProtectionHandler:
+                  typeof onRequestAddProtection === 'function',
+              })
               const lockKey = `${pos.symbol}:${pos.side.toUpperCase()}`
+              const rowKey = `${pos.symbol}-${pos.side}-${index}`
               const activeNoTouch = lifecyclePos
                 ? isActiveNoTouch(lifecyclePos)
                 : false
@@ -431,25 +551,21 @@ export function WorkspacePositionsTab({
                 <tr
                   key={`${pos.symbol}-${pos.side}-${index}`}
                   onClick={() => onSelectSymbol(pos.symbol)}
-                  className="cursor-pointer border-b border-[var(--line)]/70 transition-colors hover:bg-[#f4f7ff]"
+                  className="cursor-pointer border-b border-border transition-colors hover:bg-accent/50"
                 >
-                  <td className="min-w-[148px] py-2.5 pr-3 align-top">
-                    <div className="font-mono font-semibold whitespace-nowrap text-nofx-text-main">
+                  <td className="min-w-[168px] py-2.5 pr-3 align-top">
+                    <div className="font-mono font-semibold whitespace-nowrap text-foreground">
                       {pos.symbol}
                     </div>
                     {lifecyclePos && (
-                      <div className="mt-1 flex max-w-[260px] flex-wrap items-center gap-1 text-[10px]">
-                        <span className="whitespace-nowrap rounded bg-[#f4f7fc] px-1.5 py-0.5 text-nofx-text-muted">
+                      <div className="mt-1 flex max-w-[240px] flex-wrap items-center gap-1 text-[10px]">
+                        <span className="max-w-full whitespace-normal break-words rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
                           {originLabel(lifecyclePos, language)}
                         </span>
                         {manualOnly && (
                           <span
                             data-testid={`badge-manual-${lifecyclePos.lifecycle_id}`}
-                            className="whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 font-semibold text-slate-800"
-                            title={t(
-                              'workspace.positions.restrictionManualOnly',
-                              language
-                            )}
+                            className="max-w-full whitespace-normal break-words rounded bg-secondary px-1.5 py-0.5 font-semibold text-secondary-foreground"
                           >
                             {t('workspace.positions.badgeManualOnly', language)}
                           </span>
@@ -457,10 +573,10 @@ export function WorkspacePositionsTab({
                         {lifecyclePos.restriction.type === 'no_touch' && (
                           <span
                             data-testid={`badge-notouch-${lifecyclePos.lifecycle_id}`}
-                            className={`whitespace-nowrap rounded px-1.5 py-0.5 font-semibold ${
+                            className={`max-w-full whitespace-normal break-words rounded px-1.5 py-0.5 font-semibold ${
                               activeNoTouch
-                                ? 'bg-indigo-100 text-indigo-800'
-                                : 'bg-[#edf1f7] text-nofx-text-muted'
+                                ? 'bg-accent text-accent-foreground'
+                                : 'bg-muted text-muted-foreground'
                             }`}
                           >
                             {activeNoTouch
@@ -484,12 +600,12 @@ export function WorkspacePositionsTab({
                           </span>
                         )}
                         {!lifecyclePos.permissions.add_risk && (
-                          <span className="whitespace-nowrap rounded bg-amber-500/12 px-1.5 py-0.5 font-semibold text-amber-800">
+                          <span className="max-w-full whitespace-normal break-words rounded bg-amber-500/12 px-1.5 py-0.5 font-semibold text-foreground">
                             {t('workspace.positions.badgeNoAddRisk', language)}
                           </span>
                         )}
                         {lifecyclePos.conflict_pending && (
-                          <span className="whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-800">
+                          <span className="max-w-full whitespace-normal break-words rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-foreground">
                             {t(
                               'workspace.positions.badgePendingConflict',
                               language,
@@ -500,25 +616,38 @@ export function WorkspacePositionsTab({
                           </span>
                         )}
                         {!lifecyclePos.exposure_known && (
-                          <span className="whitespace-nowrap rounded bg-nofx-danger/10 px-1.5 py-0.5 font-semibold text-nofx-danger">
+                          <span className="max-w-full whitespace-normal break-words rounded bg-destructive/10 px-1.5 py-0.5 font-semibold text-foreground">
                             {t(
                               'workspace.positions.badgeExposureUnknown',
                               language
                             )}
                           </span>
                         )}
-                        {!lifecyclePos.protection.coverage_valid && (
+                      </div>
+                    )}
+                    {(
+                      coverage.sl.state === 'short' ||
+                      coverage.sl.state === 'missing' ||
+                      coverage.sl.state === 'wrong_side' ||
+                      coverage.tp.state === 'short'
+                    ) && (
+                      <div className="mt-1 flex max-w-[240px] flex-wrap items-center gap-1 text-[10px]">
+                        {(coverage.sl.state === 'short' ||
+                          coverage.sl.state === 'missing' ||
+                          coverage.sl.state === 'wrong_side') && (
                           <span
-                            className="rounded bg-nofx-danger/10 px-1.5 py-0.5 font-semibold text-nofx-danger"
-                            title={lifecyclePos.protection.reason || undefined}
+                            data-testid="sl-gap-badge"
+                            className="max-w-full whitespace-normal break-words rounded bg-destructive/10 px-1.5 py-0.5 font-semibold text-foreground"
                           >
-                            {t(
-                              'workspace.positions.badgePendingProtection',
-                              language
-                            )}
-                            {lifecyclePos.protection.reason
-                              ? `: ${lifecyclePos.protection.reason}`
-                              : ''}
+                            {coverage.sl.label}
+                          </span>
+                        )}
+                        {coverage.tp.state === 'short' && (
+                          <span
+                            data-testid="tp-shortfall-badge"
+                            className="max-w-full whitespace-normal break-words rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-foreground"
+                          >
+                            {coverage.tp.label}
                           </span>
                         )}
                       </div>
@@ -528,180 +657,208 @@ export function WorkspacePositionsTab({
                     <span
                       className={`rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
                         isLong
-                          ? 'bg-nofx-success/10 text-nofx-success'
-                          : 'bg-nofx-danger/10 text-nofx-danger'
+                          ? 'bg-secondary text-secondary-foreground'
+                          : 'bg-muted text-foreground'
                       }`}
                     >
                       {t(isLong ? 'long' : 'short', language)}
                     </span>
                   </td>
-                  <td className="min-w-[152px] py-2.5 px-2 text-center align-top">
-                    <div className="inline-flex max-w-[220px] flex-wrap items-center justify-center gap-1">
-                      {lifecyclePos &&
-                        !lifecyclePos.protection.coverage_valid && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              onRequestAddProtection?.(
-                                lifecyclePos.lifecycle_id
-                              )
-                            }}
-                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-800 transition-colors hover:bg-amber-500/20"
-                          >
-                            <ShieldPlus className="h-3 w-3" />
-                            {t(
-                              'workspace.positions.actionAddProtection',
-                              language
-                            )}
-                          </button>
-                        )}
-
-                      <button
+                  <td className="min-w-[164px] py-2.5 px-2 text-center align-top">
+                    <div className="inline-flex max-w-[240px] flex-wrap items-center justify-center gap-1.5">
+                      <Button
                         type="button"
+                        size="sm"
+                        variant="outline"
                         onClick={(e) => {
                           e.stopPropagation()
                           void handleClosePosition(pos)
                         }}
                         disabled={closingPosition === lockKey}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-nofx-danger/30 bg-nofx-danger/10 px-2 py-1 text-[10px] font-semibold text-nofx-danger transition-colors hover:bg-nofx-danger/20 disabled:cursor-not-allowed disabled:opacity-50"
                         title={t('traderDashboard.closePosition', language)}
+                        className="h-7 gap-1 border-border bg-card px-2 text-[11px] font-semibold text-foreground hover:bg-accent hover:text-accent-foreground"
                       >
                         {closingPosition === lockKey ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                         ) : (
-                          <LogOut className="h-3 w-3" />
+                          <LogOut className="h-3 w-3" aria-hidden="true" />
                         )}
                         {t('traderDashboard.close', language)}
-                      </button>
+                      </Button>
 
-                      {lifecyclePos && !manualOnly && (
-                        <button
+                      {coverage.addProtectionAllowed && lifecyclePos && (
+                        <Button
                           type="button"
+                          size="sm"
+                          variant="outline"
                           onClick={(e) => {
                             e.stopPropagation()
-                            void handleSetManualOnly(lifecyclePos)
+                            onRequestAddProtection?.(
+                              lifecyclePos.lifecycle_id
+                            )
                           }}
-                          disabled={isBusyLifecycle}
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-slate-300 bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-800 transition-colors hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="h-7 gap-1 border-primary/30 bg-accent px-2 text-[11px] font-semibold text-accent-foreground hover:bg-accent/80"
                         >
-                          <Hand className="h-3 w-3" />
-                          {t('workspace.positions.actionManualOnly', language)}
-                        </button>
-                      )}
-
-                      {lifecyclePos && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            openNoTouchDialog(lifecyclePos)
-                          }}
-                          disabled={isBusyLifecycle}
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <Clock className="h-3 w-3" />
-                          {t('workspace.positions.actionNoTouch', language)}
-                        </button>
-                      )}
-
-                      {lifecyclePos && hasRestriction && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleLiftRestriction(lifecyclePos)
-                          }}
-                          disabled={isBusyLifecycle}
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-nofx-success/30 bg-nofx-success/10 px-2 py-1 text-[10px] font-semibold text-nofx-success transition-colors hover:bg-nofx-success/20 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <Unlock className="h-3 w-3" />
+                          <ShieldPlus className="h-3 w-3" aria-hidden="true" />
                           {t(
-                            'workspace.positions.actionLiftRestriction',
+                            'workspace.positions.actionAddProtection',
                             language
                           )}
-                        </button>
+                        </Button>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          const side: 'long' | 'short' =
-                            pos.side.trim().toLowerCase() === 'short'
-                              ? 'short'
-                              : 'long'
-                          const hasLifecycleRef = Boolean(
-                            lifecyclePos &&
-                              typeof lifecyclePos.lifecycle_id === 'string' &&
-                              lifecyclePos.lifecycle_id.trim() &&
-                              Number.isFinite(lifecyclePos.revision) &&
-                              lifecyclePos.revision > 0
-                          )
-                          onAskNofxi({
-                            prompt: t('workspace.askPositionPrompt', language, {
-                              symbol: pos.symbol,
-                              side: pos.side.toUpperCase(),
-                            }),
-                            focus: { active_symbol: pos.symbol },
-                            ...(hasLifecycleRef && lifecyclePos
-                              ? {
-                                  target: {
-                                    traderId,
-                                    symbol: pos.symbol.trim().toUpperCase(),
-                                    side,
-                                    positionRef: {
-                                      position_side: side,
-                                      lifecycle_id:
-                                        lifecyclePos.lifecycle_id,
-                                      revision: lifecyclePos.revision,
-                                    },
-                                    quantity:
-                                      lifecyclePos.quantity ?? pos.quantity,
-                                  },
-                                }
-                              : {}),
-                          })
+                      <DropdownMenu
+                        onOpenChange={(open) => {
+                          if (open) skipMenuCloseFocusRef.current = false
                         }}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-[#c8d7fc] bg-[#f4f7ff] px-2 py-1 text-[10px] font-semibold text-[#295be8] transition-colors hover:bg-[#e5eeff]"
                       >
-                        <MessageSquareText className="h-3 w-3" />
-                        {t('workspace.askNofxi', language)}
-                      </button>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            ref={(el) => {
+                              if (el) menuTriggerRefs.current.set(rowKey, el)
+                              else menuTriggerRefs.current.delete(rowKey)
+                            }}
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            aria-label={t(
+                              'workspace.positions.moreActions',
+                              language
+                            )}
+                            onClick={(e) => e.stopPropagation()}
+                            className="h-7 w-7 border-border bg-card text-foreground hover:bg-accent hover:text-accent-foreground"
+                          >
+                            <MoreHorizontal
+                              className="h-4 w-4"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                          align="end"
+                          className="w-44"
+                          onCloseAutoFocus={(e) => {
+                            if (skipMenuCloseFocusRef.current) {
+                              skipMenuCloseFocusRef.current = false
+                              e.preventDefault()
+                            }
+                          }}
+                        >
+                          {lifecyclePos && !manualOnly && (
+                            <DropdownMenuItem
+                              disabled={isBusyLifecycle}
+                              onClick={(e) => e.stopPropagation()}
+                              onSelect={() => {
+                                const target = lifecyclePos
+                                const rowTrigger = menuTriggerRefs.current.get(rowKey)
+                                skipMenuCloseFocusRef.current = true
+                                setTimeout(() => {
+                                  rowTrigger?.focus()
+                                  void handleSetManualOnly(target)
+                                }, 0)
+                              }}
+                            >
+                              <Hand aria-hidden="true" />
+                              {t(
+                                'workspace.positions.actionManualOnly',
+                                language
+                              )}
+                            </DropdownMenuItem>
+                          )}
+
+                          {lifecyclePos && (
+                            <DropdownMenuItem
+                              disabled={isBusyLifecycle}
+                              onClick={(e) => e.stopPropagation()}
+                              onSelect={() => {
+                                const target = lifecyclePos
+                                const rowTrigger = menuTriggerRefs.current.get(rowKey)
+                                skipMenuCloseFocusRef.current = true
+                                setTimeout(() => {
+                                  rowTrigger?.focus()
+                                  openNoTouchDialog(target)
+                                }, 0)
+                              }}
+                            >
+                              <Clock aria-hidden="true" />
+                              {t('workspace.positions.actionNoTouch', language)}
+                            </DropdownMenuItem>
+                          )}
+
+                          {lifecyclePos && hasRestriction && (
+                            <DropdownMenuItem
+                              disabled={isBusyLifecycle}
+                              onClick={(e) => e.stopPropagation()}
+                              onSelect={() => {
+                                const target = lifecyclePos
+                                const rowTrigger = menuTriggerRefs.current.get(rowKey)
+                                skipMenuCloseFocusRef.current = true
+                                setTimeout(() => {
+                                  rowTrigger?.focus()
+                                  void handleLiftRestriction(target)
+                                }, 0)
+                              }}
+                            >
+                              <Unlock aria-hidden="true" />
+                              {t(
+                                'workspace.positions.actionLiftRestriction',
+                                language
+                              )}
+                            </DropdownMenuItem>
+                          )}
+
+                          <DropdownMenuItem
+                            onClick={(e) => e.stopPropagation()}
+                            onSelect={() => {
+                              const payload = buildAskNofxiPayload(
+                                pos,
+                                lifecyclePos,
+                                traderId,
+                                language
+                              )
+                              const rowTrigger = menuTriggerRefs.current.get(rowKey)
+                              skipMenuCloseFocusRef.current = true
+                              setTimeout(() => {
+                                rowTrigger?.focus()
+                                onAskNofxi(payload)
+                              }, 0)
+                            }}
+                          >
+                            <MessageSquareText aria-hidden="true" />
+                            {t('workspace.askNofxi', language)}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono whitespace-nowrap text-nofx-text-main md:table-cell">
-                    {formatPrice(pos.entry_price)}
+                  <td className="hidden py-2.5 px-2 text-right font-mono whitespace-nowrap text-foreground md:table-cell">
+                    {safePrice(pos.entry_price)}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono whitespace-nowrap text-nofx-text-main md:table-cell">
-                    {formatPrice(pos.mark_price)}
+                  <td className="hidden py-2.5 px-2 text-right font-mono whitespace-nowrap text-foreground md:table-cell">
+                    {safePrice(pos.mark_price)}
                     {pos.snapshot_time_ms ? (
-                      <div className="text-[9px] font-normal text-nofx-text-muted">
+                      <div className="text-[9px] font-normal text-muted-foreground">
                         @ {formatMoment(pos.snapshot_time_ms, language)}
                       </div>
                     ) : null}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap text-nofx-text-main">
-                    {formatQuantity(pos.quantity)}
+                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap text-foreground">
+                    {safeQuantity(pos.quantity)}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono font-semibold whitespace-nowrap text-nofx-text-main md:table-cell">
-                    {(pos.quantity * pos.mark_price).toFixed(2)}
+                  <td className="hidden py-2.5 px-2 text-right font-mono font-semibold whitespace-nowrap text-foreground md:table-cell">
+                    {Number.isFinite(pos.quantity) && Number.isFinite(pos.mark_price)
+                      ? (pos.quantity * pos.mark_price).toFixed(2)
+                      : '—'}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-center font-mono whitespace-nowrap text-[#295be8] md:table-cell">
-                    {pos.leverage}x
+                  <td className="hidden py-2.5 px-2 text-center font-mono whitespace-nowrap text-primary md:table-cell">
+                    {Number.isFinite(pos.leverage) ? `${pos.leverage}x` : '—'}
                   </td>
                   <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap">
-                    <span
-                      className={`font-semibold ${
-                        pos.unrealized_pnl >= 0
-                          ? 'text-nofx-success'
-                          : 'text-nofx-danger'
-                      }`}
-                    >
+                    <span className="font-semibold text-foreground">
                       {formatUnrealizedPnl(pos.unrealized_pnl)}
                     </span>
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono text-[10px] whitespace-nowrap text-nofx-text-muted lg:table-cell">
+                  <td className="hidden py-2.5 px-2 text-right font-mono text-[10px] whitespace-nowrap text-muted-foreground lg:table-cell">
                     <div>{fees.entry}</div>
                     <div>{fees.exit}</div>
                     <div title={pos.funding_note || ''}>{fees.funding}</div>
@@ -710,44 +867,56 @@ export function WorkspacePositionsTab({
                         t('modelUsage.unavailable', language)}
                     </div>
                   </td>
-                  <td className="hidden py-2.5 px-2 text-center font-mono text-[10px] whitespace-nowrap text-nofx-text-muted md:table-cell">
-                    <div>
+                  <td className="hidden py-2.5 px-2 text-center font-mono text-[10px] text-foreground md:table-cell">
+                    <div className="whitespace-nowrap">
                       {t('currentPositionFields.stopLoss', language)}{' '}
-                      {protection.stopLoss}
+                      {coverage.slEffectivePrice}
                     </div>
-                    <div>
+                    <div className="whitespace-nowrap">
                       {t('currentPositionFields.takeProfit', language)}{' '}
-                      {protection.takeProfit}
+                      {coverage.tpEffectivePrice}
                     </div>
-                    <div
-                      className={
-                        protection.tone === 'ok'
-                          ? 'font-semibold text-nofx-success'
-                          : protection.tone === 'danger'
-                            ? 'font-semibold text-nofx-danger'
-                            : protection.tone === 'warn'
-                              ? 'font-semibold text-amber-700'
-                              : 'text-nofx-text-muted'
-                      }
-                      title={pos.protection_reason || ''}
-                    >
-                      {protection.status}
+                    <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                      <span className="text-muted-foreground">
+                        SL
+                      </span>
+                      <span className={coverageBadgeClass(coverage.sl.state)}>
+                        {coverage.sl.label}
+                      </span>
                     </div>
+                    <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1">
+                      <span className="text-muted-foreground">
+                        TP
+                      </span>
+                      <span className={coverageBadgeClass(coverage.tp.state)}>
+                        {coverage.tp.label}
+                      </span>
+                    </div>
+                    {coverage.sl.state === 'short' && coverage.sl.priceText ? (
+                      <div className="mt-0.5 text-muted-foreground">
+                        {coverage.sl.priceText}
+                      </div>
+                    ) : null}
+                    {coverage.tp.state === 'short' && coverage.tp.priceText ? (
+                      <div className="mt-0.5 text-muted-foreground">
+                        {coverage.tp.priceText}
+                      </div>
+                    ) : null}
                     {pos.protection_captured_at_ms ? (
-                      <div className="text-[8px]">
+                      <div className="mt-0.5 text-[9px] text-muted-foreground">
                         {t('currentPositionFields.capturedAt', language)}{' '}
-                        {protection.capturedAt}
+                        {formatMoment(pos.protection_captured_at_ms, language)}
                       </div>
                     ) : null}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono text-[10px] whitespace-nowrap text-nofx-text-muted xl:table-cell">
+                  <td className="hidden py-2.5 px-2 text-right font-mono text-[10px] whitespace-nowrap text-muted-foreground xl:table-cell">
                     {marginBasisLabel(pos, language)}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono text-[9px] whitespace-nowrap text-nofx-text-muted xl:table-cell">
+                  <td className="hidden py-2.5 px-2 text-right font-mono text-[9px] whitespace-nowrap text-muted-foreground xl:table-cell">
                     {firstSeenLabel(pos, language)}
                   </td>
                   <td
-                    className="hidden py-2.5 px-2 text-center font-mono whitespace-nowrap text-nofx-text-muted lg:table-cell"
+                    className="hidden py-2.5 px-2 text-center font-mono whitespace-nowrap text-muted-foreground lg:table-cell"
                     title={
                       pos.entry_time_ms
                         ? t('dashboardPage.entryOpened', language, {
@@ -767,8 +936,8 @@ export function WorkspacePositionsTab({
                       {entrySourceLabel(pos)}
                     </div>
                   </td>
-                  <td className="hidden py-2.5 pl-2 text-right font-mono whitespace-nowrap text-nofx-text-muted lg:table-cell">
-                    {formatPrice(pos.liquidation_price)}
+                  <td className="hidden py-2.5 pl-2 text-right font-mono whitespace-nowrap text-muted-foreground lg:table-cell">
+                    {safePrice(pos.liquidation_price)}
                   </td>
                 </tr>
               )
@@ -778,7 +947,7 @@ export function WorkspacePositionsTab({
       </div>
 
       {totalPositions > 10 && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-3 text-xs text-nofx-text-muted">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-xs text-muted-foreground">
           <span>
             {t('traderDashboard.showingPositions', language, {
               shown: paginatedPositions.length,
@@ -810,84 +979,109 @@ export function WorkspacePositionsTab({
             </div>
             {totalPages > 1 && (
               <div className="flex items-center gap-1">
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() => setCurrentPage(1)}
                   disabled={currentPage === 1}
-                  className="rounded bg-[#f4f7fc] px-2 py-1 text-nofx-text-main hover:bg-[#e8eef8] disabled:opacity-30"
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   «
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                   disabled={currentPage === 1}
-                  className="rounded bg-[#f4f7fc] px-2 py-1 text-nofx-text-main hover:bg-[#e8eef8] disabled:opacity-30"
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   ‹
-                </button>
-                <span className="px-2 text-nofx-text-main">
+                </Button>
+                <span className="px-2 text-foreground">
                   {currentPage} / {totalPages}
                 </span>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() =>
                     setCurrentPage((p) => Math.min(totalPages, p + 1))
                   }
                   disabled={currentPage === totalPages}
-                  className="rounded bg-[#f4f7fc] px-2 py-1 text-nofx-text-main hover:bg-[#e8eef8] disabled:opacity-30"
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   ›
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon"
                   onClick={() => setCurrentPage(totalPages)}
                   disabled={currentPage === totalPages}
-                  className="rounded bg-[#f4f7fc] px-2 py-1 text-nofx-text-main hover:bg-[#e8eef8] disabled:opacity-30"
+                  className="h-7 w-7 border-border bg-card text-foreground"
                 >
                   »
-                </button>
+                </Button>
               </div>
             )}
           </div>
         </div>
       )}
 
-      {noTouchTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#192434]/50 p-3"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="notouch-dialog-title"
+      <Dialog
+        open={noTouchTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !managingLifecycle) {
+            setNoTouchTarget(null)
+            setNoTouchError(null)
+          }
+        }}
+      >
+        <DialogContent
           data-testid="notouch-dialog"
+          onEscapeKeyDown={(e) => {
+            if (managingLifecycle) e.preventDefault()
+          }}
+          onCloseAutoFocus={(e) => {
+            const el = noTouchReturnFocusRef.current
+            if (el && el.isConnected) {
+              e.preventDefault()
+              el.focus()
+            }
+            noTouchReturnFocusRef.current = null
+          }}
+          className="max-h-[90vh] w-[calc(100vw-24px)] max-w-md overflow-y-auto gap-3 border border-border bg-card p-4 text-card-foreground sm:p-5 [&>button:last-of-type]:hidden"
         >
-          <div className="w-full max-w-md rounded-xl border border-[var(--line)] bg-white p-4 shadow-2xl sm:p-5">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <h3
-                  id="notouch-dialog-title"
-                  className="text-sm font-semibold text-nofx-text-main sm:text-base"
+                <DialogTitle className="text-sm font-semibold text-foreground sm:text-base"
                 >
                   {t('workspace.positions.noTouchDialogTitle', language, {
-                    symbol: noTouchTarget.symbol,
-                    side: noTouchTarget.side,
+                    symbol: noTouchTarget?.symbol ?? '',
+                    side: noTouchTarget?.side ?? '',
                   })}
-                </h3>
-                <p className="mt-1 text-xs text-nofx-text-muted">
+                </DialogTitle>
+                <DialogDescription className="mt-1 text-xs text-muted-foreground">
                   {t('workspace.positions.noTouchDialogDesc', language)}
-                </p>
+                </DialogDescription>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
+                disabled={Boolean(managingLifecycle)}
                 onClick={() => {
+                  if (managingLifecycle) return
                   setNoTouchTarget(null)
                   setNoTouchError(null)
                 }}
-                aria-label={t('workspace.positions.cancel', language)}
-                className="rounded p-1 text-nofx-text-muted hover:bg-[#f4f7fc]"
+                aria-label={t('traderConfigView.close', language)}
+                className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
               >
-                <X className="h-4 w-4" />
-              </button>
+                <X className="h-4 w-4" aria-hidden="true" />
+              </Button>
             </div>
 
             <div className="mt-3 flex flex-wrap gap-2">
@@ -907,37 +1101,38 @@ export function WorkspacePositionsTab({
                   },
                 ] as const
               ).map((preset) => (
-                <button
+                <Button
                   key={preset.id}
                   type="button"
+                  size="sm"
+                  variant={
+                    noTouchPreset === preset.id ? 'default' : 'outline'
+                  }
+                  aria-pressed={noTouchPreset === preset.id}
                   onClick={() => {
                     setNoTouchPreset(preset.id)
                     setNoTouchError(null)
                   }}
-                  className={`rounded-md border px-2.5 py-1.5 text-xs font-medium ${
-                    noTouchPreset === preset.id
-                      ? 'border-[#295be8] bg-[#edf2ff] text-[#295be8]'
-                      : 'border-[var(--line)] bg-white text-nofx-text-main hover:bg-[#f4f7fc]'
-                  }`}
+                  className="text-xs"
                 >
                   {preset.label}
-                </button>
+                </Button>
               ))}
             </div>
 
             <div className="mt-3">
               <label
                 htmlFor="notouch-custom-minutes"
-                className="block text-xs font-medium text-nofx-text-main"
+                className="block text-xs font-medium text-foreground"
               >
                 {t('workspace.positions.noTouchCustomLabel', language)}
               </label>
-              <input
+              <Input
                 id="notouch-custom-minutes"
                 type="number"
-                min="1"
-                max="10080"
-                step="1"
+                min={1}
+                max={10080}
+                step={1}
                 value={noTouchCustomMinutes}
                 onFocus={() => setNoTouchPreset('custom')}
                 onChange={(e) => {
@@ -956,42 +1151,47 @@ export function WorkspacePositionsTab({
                   'workspace.positions.noTouchCustomPlaceholder',
                   language
                 )}
-                className="mt-1 w-full rounded-md border border-[var(--line)] bg-white px-2.5 py-1.5 font-mono text-xs text-nofx-text-main focus:border-[#295be8] focus:outline-none"
+                className="mt-1 w-full border-input bg-card font-mono text-xs text-foreground"
               />
             </div>
 
             {noTouchError && (
-              <p role="alert" className="mt-2 text-xs text-nofx-danger">
+              <p role="alert" className="mt-2 text-xs font-medium text-foreground">
                 {noTouchError}
               </p>
             )}
 
             <div className="mt-4 flex items-center justify-end gap-2">
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                disabled={managingLifecycle === noTouchTarget?.lifecycleId}
                 onClick={() => {
+                  if (managingLifecycle) return
                   setNoTouchTarget(null)
                   setNoTouchError(null)
                 }}
-                className="rounded-lg border border-[var(--line)] bg-white px-3.5 py-1.5 text-xs font-semibold text-nofx-text-main hover:bg-[#f4f7fc]"
+                className="border-border text-xs"
               >
                 {t('workspace.positions.cancel', language)}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 onClick={() => void handleSubmitNoTouch()}
-                disabled={managingLifecycle === noTouchTarget.lifecycleId}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#295be8] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#204bc4] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={managingLifecycle === noTouchTarget?.lifecycleId}
+                aria-busy={
+                  managingLifecycle === noTouchTarget?.lifecycleId
+                }
+                className="gap-1.5 text-xs"
               >
-                {managingLifecycle === noTouchTarget.lifecycleId && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {managingLifecycle === noTouchTarget?.lifecycleId && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 )}
                 {t('workspace.positions.noTouchConfirm', language)}
-              </button>
+              </Button>
             </div>
-          </div>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

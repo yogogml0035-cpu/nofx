@@ -167,6 +167,14 @@ describe('WorkspaceOverviewView aggregated position protection & management', ()
             protection_stale_after_ms: 90_000,
             stop_loss: 93000,
             take_profit: 100000,
+            position_quantity: 0.1,
+            stop_loss_covered_quantity: 0.1,
+            take_profit_covered_quantity: 0.1,
+            observed_stop_loss_price: 93000,
+            observed_take_profit_price: 100000,
+            observed_stop_loss_quantity: 0.1,
+            observed_take_profit_quantity: 0.1,
+            issues: [],
           },
           {
             lifecycle_id: 'lc-2',
@@ -185,6 +193,14 @@ describe('WorkspaceOverviewView aggregated position protection & management', ()
             protection_stale_after_ms: 90_000,
             stop_loss: 3200,
             take_profit: 3800,
+            position_quantity: 1,
+            stop_loss_covered_quantity: 1,
+            take_profit_covered_quantity: 1,
+            observed_stop_loss_price: 3200,
+            observed_take_profit_price: 3800,
+            observed_stop_loss_quantity: 1,
+            observed_take_profit_quantity: 1,
+            issues: [],
           },
           {
             lifecycle_id: 'lc-3',
@@ -197,13 +213,20 @@ describe('WorkspaceOverviewView aggregated position protection & management', ()
             entry_price: 200,
             leverage: 5,
             entry_time: now - 60_000,
-            protection_status: 'both_active',
+            protection_status: 'sl_only',
             protection_coverage_valid: false,
             protection_captured_at_ms: now - 5_000,
             protection_stale_after_ms: 90_000,
-            protection_reason: 'qty mismatch',
             stop_loss: 210,
-            take_profit: 180,
+            take_profit: 0,
+            position_quantity: 10,
+            stop_loss_covered_quantity: 10,
+            take_profit_covered_quantity: 4.5,
+            observed_stop_loss_price: 210,
+            observed_take_profit_price: 180,
+            observed_stop_loss_quantity: 10,
+            observed_take_profit_quantity: 4.5,
+            issues: [{ code: 'coverage_short', params: { kind: 'take_profit' } }],
           },
           {
             lifecycle_id: 'lc-4',
@@ -216,10 +239,18 @@ describe('WorkspaceOverviewView aggregated position protection & management', ()
             entry_price: 0.3,
             leverage: 3,
             entry_time: now - 60_000,
-            protection_status: 'both_active',
-            protection_coverage_valid: true,
+            protection_status: 'not_captured',
+            protection_coverage_valid: false,
             stop_loss: 0.25,
             take_profit: 0.4,
+            position_quantity: 1000,
+            stop_loss_covered_quantity: 0,
+            take_profit_covered_quantity: 0,
+            observed_stop_loss_price: 0,
+            observed_take_profit_price: 0,
+            observed_stop_loss_quantity: 0,
+            observed_take_profit_quantity: 0,
+            issues: [{ code: 'not_captured', params: {} }],
           },
         ],
       }
@@ -237,20 +268,20 @@ describe('WorkspaceOverviewView aggregated position protection & management', ()
     const rows = within(table).getAllByRole('row').slice(1)
     expect(rows).toHaveLength(4)
 
-    const freshBadge = within(rows[0]).getByText('both active')
-    expect(freshBadge.className).toContain('text-nofx-success')
+    expect(within(rows[0]).getByText('SL covered')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('TP covered')).toBeInTheDocument()
 
-    expect(within(rows[1]).queryByText('both active')).toBeNull()
+    expect(within(rows[1]).queryByText('SL covered')).toBeNull()
     const staleBadge = within(rows[1]).getByText('stale snapshot')
-    expect(staleBadge.className).toContain('text-amber-700')
-    expect(staleBadge.className).not.toContain('text-nofx-success')
+    expect(staleBadge).toBeInTheDocument()
 
-    expect(within(rows[2]).queryByText('both active')).toBeNull()
-    const invalidBadge = within(rows[2]).getByText(/unreadable/i)
-    expect(invalidBadge.className).toContain('text-nofx-danger')
-    expect(invalidBadge.className).not.toContain('text-nofx-success')
+    expect(within(rows[2]).queryByText('TP covered')).toBeNull()
+    expect(
+      within(rows[2]).getByText('TP coverage shortfall 4.50 / 10.00 SOL')
+    ).toBeInTheDocument()
+    expect(within(rows[2]).getByText('Partial TP price 180.00')).toBeInTheDocument()
 
-    expect(within(rows[3]).queryByText('both active')).toBeNull()
+    expect(within(rows[3]).queryByText('SL covered')).toBeNull()
     expect(within(rows[3]).getByText('not captured yet')).toBeInTheDocument()
   })
 
@@ -578,7 +609,7 @@ describe('WorkspaceOverviewView cards, coverage, columns, and personal metric bo
 })
 
 describe('WorkspaceOverviewView risk reminders, runtime states, and zero green normal', () => {
-  it('shows all concrete risk reasons per trader, keeps stopped trader alerts visible, and counts attention per trader', () => {
+  it('shows localized risk labels from alert codes, keeps stopped trader alerts visible, and never leaks raw reasons', () => {
     const summary = overviewSummary(
       [
         overviewTrader({
@@ -590,14 +621,23 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
           safe_mode_reason: 'exchange read timeout',
           open_blocked: true,
           open_block_reason: 'SL coverage broken',
+          protection_monitor_state: 'running',
+          alert_reasons: [{ code: 'protection_read_failed', params: {} }],
         }),
         overviewTrader({
           trader_id: 'tr-stopped',
           trader_name: 'StoppedAlert',
           is_running: false,
           runtime_status: 'stopped',
+          position_count: 1,
+          quiet_stopped: false,
+          position_snapshot_known: true,
+          keeper_state: 'active',
           protection_alert_level: 'critical',
-          protection_alert_message: 'stop order disappeared',
+          protection_alert_message: 'position_count_nonzero; keeper_unknown',
+          alert_reasons: [
+            { code: 'position_count_nonzero', params: { count: '1' } },
+          ],
         }),
       ],
       { alert_count: 2 }
@@ -620,12 +660,16 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
     const table = screen.getByTestId('overview-traders-table')
     const rows = within(table).getAllByRole('row').slice(1)
     expect(rows[0]).toHaveTextContent('安全模式')
-    expect(rows[0]).toHaveTextContent('exchange read timeout')
     expect(rows[0]).toHaveTextContent('禁开仓')
-    expect(rows[0]).toHaveTextContent('SL coverage broken')
+    expect(rows[0]).toHaveTextContent('保护读取失败')
+    expect(rows[0]).not.toHaveTextContent('exchange read timeout')
+    expect(rows[0]).not.toHaveTextContent('SL coverage broken')
 
     expect(rows[1]).toHaveTextContent('已停止')
-    expect(rows[1]).toHaveTextContent('stop order disappeared')
+    expect(rows[1]).toHaveTextContent('持仓未平 1')
+    expect(rows[1]).not.toHaveTextContent('position_count_nonzero')
+    expect(rows[1]).not.toHaveTextContent('keeper_unknown')
+    expect(rows[1].textContent).not.toContain('stop order disappeared')
   })
 
   it('distinguishes no reminders, unmonitored, and unknown without ever rendering green 正常/Normal/OK', () => {
@@ -698,7 +742,7 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
     expect(within(enTable).getByText('Status unknown')).toBeInTheDocument()
   })
 
-  it('displays recovering, restricted with impacted object, and failed statuses with concrete reasons', () => {
+  it('displays recovering, restricted with impacted object, and failed statuses without raw internal reasons', () => {
     const summary = overviewSummary([
       overviewTrader({
         trader_id: 'tr-rec',
@@ -737,14 +781,14 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
 
     expect(rows[0]).toHaveTextContent('恢复中')
     expect(rows[0]).not.toHaveTextContent('运行中')
-    expect(rows[0]).toHaveTextContent('reconciling_fills')
+    expect(rows[0]).not.toHaveTextContent('reconciling_fills')
 
     expect(rows[1]).toHaveTextContent('受限')
-    expect(rows[1]).toHaveTextContent('multiple_desired_running')
+    expect(rows[1]).not.toHaveTextContent('multiple_desired_running')
     expect(rows[1]).toHaveTextContent('acct-a:new_risk')
 
     expect(rows[2]).toHaveTextContent('异常失败')
-    expect(rows[2]).toHaveTextContent('identity_unverified')
+    expect(rows[2]).not.toHaveTextContent('identity_unverified')
   })
 
   it('uses singular and plural account/trader wording in English coverage subtitles', () => {
@@ -883,5 +927,168 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
     expect(badge).toHaveAttribute('title', `受限影响：${impact}`)
     expect(badge.className).toContain('max-w-[14rem]')
     expect(badge.className).toContain('truncate')
+  })
+})
+
+describe('WorkspaceOverviewView & Strip T11 AC-01/AC-02 clean runtime display', () => {
+  it('quiet_stopped stopped row renders neutral no-reminder / 已停止 without 未监测 or green normal', () => {
+    render(
+      <WorkspaceOverviewView
+        summary={overviewSummary(
+          [
+            overviewTrader({
+              trader_id: 'tr-quiet',
+              trader_name: 'QuietBot',
+              is_running: false,
+              runtime_status: 'stopped',
+              protection_monitor_state: 'stopped',
+              quiet_stopped: true,
+              position_snapshot_known: true,
+              position_count: 0,
+              alert_reasons: [],
+            } as Partial<WorkspaceTraderSummary>),
+          ],
+          { alert_count: 0 }
+        )}
+        language="zh"
+        onSelectTrader={vi.fn()}
+      />
+    )
+    const table = screen.getByTestId('overview-traders-table')
+    const row = within(table).getAllByRole('row')[1]
+    expect(row).toHaveTextContent('已停止')
+    const cell = within(row).getByTestId('trader-risk-cell')
+    expect(cell).toHaveTextContent('无提醒')
+    expect(cell).not.toHaveTextContent('未监测')
+    expect(cell.innerHTML).not.toMatch(/success/)
+  })
+
+  it('never renders raw trader.reason, agent_stop, or pixel avatar on trader rows', () => {
+    const { container } = render(
+      <WorkspaceOverviewView
+        summary={overviewSummary([
+          overviewTrader({
+            reason: 'agent_stop',
+            keeper_state: 'interrupted',
+            position_count: 1,
+            quiet_stopped: false,
+            protection_monitor_state: 'degraded',
+          } as Partial<WorkspaceTraderSummary>),
+        ])}
+        language="zh"
+        onSelectTrader={vi.fn()}
+      />
+    )
+    const table = screen.getByTestId('overview-traders-table')
+    expect(table.textContent).not.toContain('agent_stop')
+    const pixelSvgs = Array.from(container.querySelectorAll('svg')).filter(
+      (s) => s.style.imageRendering === 'pixelated'
+    )
+    expect(pixelSvgs).toHaveLength(0)
+  })
+
+  it('strip tooltip and title attributes never leak raw open_block_reason, safe_mode_reason, or semicolon codes', () => {
+    render(
+      <WorkspaceOverviewStrip
+        traders={[
+          overviewTrader({
+            trader_id: 'tr-risky',
+            trader_name: 'Risky',
+            open_blocked: true,
+            open_block_reason: 'SL coverage broken raw',
+            safe_mode_reason: 'exchange read timeout raw',
+            protection_alert_message: 'position_count_nonzero; keeper_unknown',
+            alert_reasons: [
+              { code: 'position_count_nonzero', params: { count: '1' } },
+            ],
+          } as Partial<WorkspaceTraderSummary>),
+          overviewTrader({
+            trader_id: 'tr-clean',
+            trader_name: 'Clean',
+            protection_monitor_state: 'running',
+            alert_reasons: [],
+          } as Partial<WorkspaceTraderSummary>),
+        ]}
+        runningCount={1}
+        viewMode="overview"
+        copilotOpen={false}
+        language="zh"
+        onSelectOverview={vi.fn()}
+        onSelectTrader={vi.fn()}
+        onQuickCreateTrader={vi.fn()}
+        onToggleCopilot={vi.fn()}
+      />
+    )
+    const strip = screen.getByTestId('workspace-overview-strip')
+    const titled = Array.from(strip.querySelectorAll('[title]'))
+    expect(titled.length).toBeGreaterThan(0)
+    for (const el of titled) {
+      const title = el.getAttribute('title') ?? ''
+      for (const forbidden of [
+        'SL coverage broken raw',
+        'exchange read timeout raw',
+        'position_count_nonzero',
+        'keeper_unknown',
+        '; ',
+        'WS:',
+      ]) {
+        expect(title).not.toContain(forbidden)
+      }
+    }
+    const riskyCapsule = screen
+      .getAllByTestId('workspace-trader-capsule')
+      .find((el) => el.textContent?.includes('Risky'))!
+    expect(riskyCapsule.getAttribute('title') ?? '').toContain('禁开仓')
+    expect(riskyCapsule.getAttribute('title') ?? '').toContain('持仓未平 1')
+  })
+
+  it('overview aggregated positions table shows partial TP 0.64 / 1.285 with unit and partial price, not SL-only or 待补止损', () => {
+    const now = Date.now()
+    render(
+      <WorkspaceOverviewView
+        summary={overviewSummary(
+          [overviewTrader({ position_count: 1 })],
+          {
+            total_positions: 1,
+            managed_position_count: 1,
+            positions: [
+              {
+                lifecycle_id: 'lc-eth-partial',
+                trader_id: 'tr-1',
+                trader_name: 'Alpha',
+                management_status: 'trader',
+                symbol: 'ETHUSDT',
+                side: 'short',
+                quantity: 1.285,
+                position_quantity: 1.285,
+                stop_loss_covered_quantity: 1.285,
+                take_profit_covered_quantity: 0.64,
+                observed_stop_loss_price: 3300,
+                observed_take_profit_price: 2900,
+                observed_stop_loss_quantity: 1.285,
+                observed_take_profit_quantity: 0.64,
+                issues: [{ code: 'coverage_short', params: { kind: 'take_profit' } }],
+                entry_price: 3100,
+                leverage: 5,
+                entry_time: now - 60_000,
+                protection_status: 'sl_only',
+                protection_coverage_valid: false,
+                protection_captured_at_ms: now - 2_000,
+                stop_loss: 3300,
+                take_profit: 0,
+              },
+            ],
+          }
+        )}
+        language="zh"
+        onSelectTrader={vi.fn()}
+      />
+    )
+    const table = screen.getByTestId('overview-positions-table')
+    const row = within(table).getAllByRole('row')[1]
+    expect(row).toHaveTextContent('止盈覆盖不足 0.64 / 1.285 ETH')
+    expect(row).toHaveTextContent('2900')
+    expect(row).not.toHaveTextContent('待补止损')
+    expect(row).not.toHaveTextContent('仅止损')
   })
 })
