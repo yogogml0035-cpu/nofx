@@ -621,7 +621,6 @@ describe('WorkspaceCopilotPanel', () => {
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
-      params: {},
     }
     const expiredProposal: ActionProposal = {
       ...cancelProposal,
