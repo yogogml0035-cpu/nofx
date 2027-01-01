@@ -28,8 +28,8 @@
 
 ## 4. 其余页面与删除
 
-- [ ] 4.1 迁移配置、设置各标签、账户与凭证表单，覆盖保存失败与强制模型能力受限告警（无原始错误拼接）、停机影响、密钥不回显、Telegram 绑定及设置页直达 `/faq` “关于与声明”。用 `npm --prefix web run test -- SettingsPage src/components/trader`、`go test ./api` 验证 U1–U3、U7、M1。
-- [ ] 4.2 迁移策略编辑、参考、导入、只读模板、共享保存和待生效展示，确保干净与已修改状态下切换界面语言均保留脏标志、已编辑字段及未改动的 `config.language`。用 `npm --prefix web run test -- StrategyStudioPage src/components/strategy`、`go test ./api ./store` 验证 U3、C1、C8 的双语和版本冲突。
+- [x] 4.1 迁移配置、设置各标签、账户与凭证表单，覆盖保存失败与强制模型能力受限告警（无原始错误拼接）、停机影响、密钥不回显、Telegram 绑定及设置页直达 `/faq` “关于与声明”。用 `npm --prefix web run test -- SettingsPage src/components/trader`、`go test ./api` 验证 U1–U3、U7、M1。
+- [x] 4.2 迁移策略编辑、参考、导入、只读模板、共享保存和待生效展示，确保干净与已修改状态下切换界面语言均保留脏标志、已编辑字段及未改动的 `config.language`。用 `npm --prefix web run test -- StrategyStudioPage src/components/strategy`、`go test ./api ./store` 验证 U3、C1、C8 的双语和版本冲突。
 - [ ] 4.3 迁移首页、帮助与声明、认证、初始化、恢复和 404，落实已初始化时 `FlowLanding`/`LoginRequiredOverlay` 隐藏注册入口及 `useSystemConfig` 失败可重试；清理旧哈希、路径、名称和前缀匹配，更新 `web/scripts/shots/capture.mjs` 路由断言与负例并新增未初始化夹具覆盖 `/setup` 与 `/register`。用 `npm --prefix web run test -- src/router src/components/auth src/components/landing FAQPage PageNotFound`、`go test ./api` 验证 U4–U7，检查署名及链接。
 - [ ] 4.4 核对 D1、D3、D4 的旧实现、术语、指引、接口文档、测试、脚本、样式、图标与依赖。删除无调用项、`agent/proposal_text.go`、`AskNofxiPayload.autoSend` 和历史分支，保留运行所需的内部字段及负例。用 `npm --prefix web run build`、`make test` 和逐项引用检索，证明 V1–V6 没有旧语义回流。
 
