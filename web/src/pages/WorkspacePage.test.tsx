@@ -2325,11 +2325,15 @@ describe('WorkspacePage T13 exact-id deep links', () => {
     const rawParam = decodeURIComponent(
       initialPath.split('trader=')[1].split('&')[0]
     )
-    for (const mock of [api.getStatus, api.getAccount, api.getPositions]) {
-      expect(
-        mock.mock.calls.some((c) => String(c[0]).includes(rawParam))
-      ).toBe(false)
-    }
+    expect(
+      vi.mocked(api.getStatus).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+    expect(
+      vi.mocked(api.getAccount).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+    expect(
+      vi.mocked(api.getPositions).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
   })
 
   it('resets trader deep link when loaded summary has zero owned traders', async () => {
