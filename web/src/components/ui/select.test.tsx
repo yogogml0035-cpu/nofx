@@ -430,4 +430,30 @@ describe('Combobox (searchable shadcn pattern)', () => {
     fireEvent.keyDown(trigger, { key: 'ArrowDown' })
     expect(screen.queryByRole('listbox')).toBeNull()
   })
+
+  it('ignores IME composition Enter without selecting or closing and selects on normal Enter', async () => {
+    const onValueChange = vi.fn()
+    render(<ControlledCombobox onValueChange={onValueChange} />)
+    const trigger = screen.getByTestId('asset-combobox')
+    fireEvent.click(trigger)
+    const input = screen.getByLabelText('Search assets')
+    await screen.findAllByRole('option')
+    fireEvent.change(input, { target: { value: 'sol' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true, keyCode: 229 })
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    expect(trigger).toHaveTextContent('Bitcoin (BTC)')
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: false, keyCode: 229 })
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: false, keyCode: 13 })
+    expect(onValueChange).toHaveBeenCalledTimes(1)
+    expect(onValueChange).toHaveBeenCalledWith('sol')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(trigger).toHaveTextContent('Solana (SOL)')
+  })
 })
