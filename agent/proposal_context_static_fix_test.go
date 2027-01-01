@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"log/slog"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"nofx/manager"
 	"nofx/store"
 )
 
@@ -31,8 +34,27 @@ func (f *g04TradeExec) DispatchTradeProposal(ctx context.Context, uid string, ro
 	return f.t06FakeTradeExec.DispatchTradeProposal(ctx, uid, row)
 }
 
+func newG04IsolatedStoreAndAgent(t *testing.T) (*store.Store, *Agent) {
+	t.Helper()
+	st, err := store.New(filepath.Join(t.TempDir(), "g04.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.GormDB().Create(&store.User{
+		ID: "user-a", Email: "user-a@g04.local", PasswordHash: "x",
+	}).Error)
+	tm := manager.NewTraderManager()
+	t.Cleanup(tm.StopAll)
+	ag := New(tm, st, DefaultConfig(), slog.Default())
+	t.Cleanup(ag.Stop)
+	return st, ag
+}
+
 func TestStaticFixG04PostTX2ReadContextHasBoundedDeadline(t *testing.T) {
-	env := newProposalTestEnv(t)
+	st, ag := newG04IsolatedStoreAndAgent(t)
+	env := struct {
+		store *store.Store
+		agent *Agent
+	}{st, ag}
 	var afterFinalize atomic.Bool
 	var mu sync.Mutex
 	samples := []g04DeadlineSample{}
@@ -87,10 +109,13 @@ func TestStaticFixG04PostTX2ReadContextHasBoundedDeadline(t *testing.T) {
 			assert.Greater(t, s.remaining, time.Duration(0), "deadline must not already be expired")
 		}
 	}
+	_ = db.Callback().Query().Remove("test:g04_qctx")
+	_ = db.Callback().Update().Remove("test:g04_after_tx2")
 }
 
 func TestStaticFixG04BuildStartCardMutexWarningsRespectsCallerCancel(t *testing.T) {
-	env := newProposalTestEnv(t)
+	st, _ := newG04IsolatedStoreAndAgent(t)
+	env := struct{ store *store.Store }{st}
 	require.NoError(t, env.store.GormDB().Create(&store.Exchange{
 		ID: "ex-g04-mx", UserID: "user-a", Name: "Gate G04", ExchangeType: "gate",
 		Type: "cex", Enabled: true, AccountKey: "acct-g04-mx", APIKey: "k", SecretKey: "s",
@@ -122,4 +147,5 @@ func TestStaticFixG04BuildStartCardMutexWarningsRespectsCallerCancel(t *testing.
 	for i, err := range ctxErrs {
 		assert.ErrorIs(t, err, context.Canceled, "query #%d context must inherit caller cancellation", i)
 	}
+	_ = env.store.GormDB().Callback().Query().Remove("test:g04_mxctx")
 }
