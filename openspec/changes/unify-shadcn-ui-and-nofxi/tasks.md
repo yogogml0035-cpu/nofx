@@ -35,6 +35,6 @@
 
 ## 5. 同一候选的跨层验收
 
-- [ ] 5.1 在隔离环境贯穿 V1–V6。运行 `go test -race -count=1 ./agent ./api ./manager ./store ./telegram/... ./trader/...`，核对双库、并发锁序与屏障竞争、权限、订阅重建、崩溃/断连恢复、原操作终态与零多余出站。核实命中和未测项，外部替身不能代替实盘结论。
-- [ ] 5.2 按 V1 多视口矩阵（`--viewport 390x844`、`1023x900`、`1024x900`、`1506x1580`）与 125%–200% 缩放运行 `npm --prefix web run shots -- --base-url "$ISOLATED_WEB_URL" --out "$EVIDENCE_DIR" --lang zh --mock scripts/shots/fixtures --email "$FIXTURE_EMAIL" --password "$FIXTURE_PASSWORD"`（英文与未初始化 `/setup`、`/register` 夹具另跑）；对照 Q6 改版前后同数据基线截图、独立真实后端浏览器回归、四处批注及原卡样例，核对 U1–U7、P1–P7、N3–N7、S1–S6 和 C1–C13。
-- [ ] 5.3 在同一完整候选执行 `openspec validate unify-shadcn-ui-and-nofxi --strict`、`make test`、`npm --prefix web run build`、`make ci-local`。逐项回查 V1–V6 的正反例、日志、缺口和代码版本，区分模拟、自测、独立复验及待送测项目。
+- [x] 5.1 在隔离环境贯穿 V1–V6。运行 `go test -race -count=1 ./agent ./api ./manager ./store ./telegram/... ./trader/...`，核对双库、并发锁序与屏障竞争、权限、订阅重建、崩溃/断连恢复、原操作终态与零多余出站。核实命中和未测项，外部替身不能代替实盘结论。
+- [x] 5.2 按 V1 多视口矩阵（`--viewport 390x844`、`1023x900`、`1024x900`、`1506x1580`）与 125%–200% 缩放运行 `npm --prefix web run shots -- --base-url "$ISOLATED_WEB_URL" --out "$EVIDENCE_DIR" --lang zh --mock scripts/shots/fixtures --email "$FIXTURE_EMAIL" --password "$FIXTURE_PASSWORD"`（英文与未初始化 `/setup`、`/register` 夹具另跑）；对照 Q6 改版前后同数据基线截图、独立真实后端浏览器回归、四处批注及原卡样例，核对 U1–U7、P1–P7、N3–N7、S1–S6 和 C1–C13。
+- [x] 5.3 在同一完整候选执行 `openspec validate unify-shadcn-ui-and-nofxi --strict`、`make test`、`npm --prefix web run build`、`make ci-local`。逐项回查 V1–V6 的正反例、日志、缺口和代码版本，区分模拟、自测、独立复验及待送测项目。
