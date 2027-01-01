@@ -1037,3 +1037,303 @@ describe('WorkspacePositionsTab R2 SL/TP layout and shortfall dedup contract', (
     expect(priceDiv!.classList.contains('hidden')).toBe(false)
   })
 })
+
+describe('R2B mobile non-full protection summary', () => {
+  type NonFull = 'short' | 'missing' | 'wrong_side' | 'unreadable' | 'not_captured' | 'stale'
+  type Lang = 'zh' | 'en'
+  const NON_FULL: NonFull[] = ['short', 'missing', 'wrong_side', 'unreadable', 'not_captured', 'stale']
+  const visTokens = (el: Element) =>
+    (el.getAttribute('class') || '')
+      .split(/\s+/)
+      .filter((c) => /(^|:)(hidden|table-cell|block|inline-block|inline)$/.test(c))
+      .sort()
+
+  const loadHelpers = async () => {
+    const [{ t }, { buildPositionCoverageDisplay }] = await Promise.all([
+      import('../../i18n/translations'),
+      import('./positionCoverageDisplay'),
+    ])
+    return { t, buildPositionCoverageDisplay }
+  }
+
+  const healthyPos = (): Position => ({
+    ...positions[1],
+    symbol: 'ETHUSDT',
+    side: 'short',
+    entry_price: 3100,
+    mark_price: 3050,
+    quantity: 1.285,
+    position_quantity: 1.285,
+    stop_loss: 3200,
+    take_profit: 2900,
+    stop_loss_covered_quantity: 1.285,
+    take_profit_covered_quantity: 1.285,
+    observed_stop_loss_price: 3200,
+    observed_take_profit_price: 2900,
+    observed_stop_loss_quantity: 1.285,
+    observed_take_profit_quantity: 1.285,
+    protection_status: 'both_active',
+    protection_coverage_valid: true,
+    protection_captured_at_ms: Date.now() - 5000,
+    protection_stale_after_ms: 90_000,
+    issues: [],
+  })
+
+  const ctxFor = (
+    pos: Position,
+    patchLp: Partial<StartContextResponse['positions'][number]> = {}
+  ): StartContextResponse => {
+    const base = startContext.positions[0]
+    const lp: StartContextResponse['positions'][number] = {
+      ...base,
+      lifecycle_id: 'lc-r2b-' + pos.symbol,
+      symbol: pos.symbol,
+      contract: pos.symbol,
+      side: pos.side,
+      quantity: pos.quantity,
+      protection: {
+        ...base.protection,
+        status: pos.protection_status || 'both_active',
+        stop_loss: pos.stop_loss ?? 0,
+        take_profit: pos.take_profit ?? 0,
+        coverage_valid: pos.protection_coverage_valid !== false,
+        readable: true,
+        position_quantity: pos.position_quantity,
+        stop_loss_covered_quantity: pos.stop_loss_covered_quantity,
+        take_profit_covered_quantity: pos.take_profit_covered_quantity,
+        observed_stop_loss_price: pos.observed_stop_loss_price,
+        observed_take_profit_price: pos.observed_take_profit_price,
+        issues: pos.issues,
+      },
+      handover: { candidate: true, default: 'take_over', choices: ['take_over', 'add_protection', 'close'] },
+      ...patchLp,
+    }
+    return { ...startContext, positions: [lp] }
+  }
+
+  const fixture = (side: 'sl' | 'tp', state: NonFull) => {
+    const kind = side === 'sl' ? 'stop_loss' : 'take_profit'
+    let pos = healthyPos()
+    if (state === 'short') {
+      pos = side === 'sl'
+        ? { ...pos, stop_loss_covered_quantity: 0.64, observed_stop_loss_price: 3150, protection_coverage_valid: false }
+        : { ...pos, take_profit_covered_quantity: 0.64, observed_take_profit_price: 2900, protection_coverage_valid: false }
+      pos.issues = [{ code: 'coverage_short', params: { kind } }]
+    } else if (state === 'stale') {
+      pos = { ...pos, protection_captured_at_ms: Date.now() - 600_000, protection_stale_after_ms: 90_000 }
+    } else {
+      const code = state === 'unreadable' ? 'unreadable_quantity' : state
+      pos = { ...pos, protection_coverage_valid: false, issues: [{ code, params: { kind } }] }
+    }
+    return { pos, ctx: ctxFor(pos) }
+  }
+
+  const slExpected = (t: Awaited<ReturnType<typeof loadHelpers>>['t'], state: NonFull, lang: Lang) => {
+    if (state === 'short') return t('workspace.positions.coverage.slShort', lang, { covered: '0.64', qty: '1.285', unit: 'ETH' })
+    if (state === 'missing') return t('workspace.positions.coverage.slMissing', lang)
+    if (state === 'wrong_side') return t('workspace.positions.coverage.slWrongSide', lang)
+    if (state === 'unreadable') return t('workspace.positions.coverage.slUnreadable', lang)
+    if (state === 'stale') return t('currentPositionFields.stale', lang)
+    return t('currentPositionFields.notCaptured', lang)
+  }
+
+  const tpExpected = (t: Awaited<ReturnType<typeof loadHelpers>>['t'], state: NonFull, lang: Lang) => {
+    if (state === 'short') return t('workspace.positions.coverage.tpShort', lang, { covered: '0.64', qty: '1.285', unit: 'ETH' })
+    if (state === 'missing') return t('workspace.positions.coverage.tpMissing', lang)
+    if (state === 'wrong_side') return t('workspace.positions.coverage.tpWrongSide', lang)
+    if (state === 'unreadable') return t('workspace.positions.coverage.tpUnreadable', lang)
+    if (state === 'stale') return t('currentPositionFields.stale', lang)
+    return t('currentPositionFields.notCaptured', lang)
+  }
+
+  const assertBadge = (badge: HTMLElement, text: string) => {
+    expect(badge.textContent).toBe(text)
+    expect(badge.classList.contains('max-w-full')).toBe(true)
+    expect(badge.classList.contains('whitespace-normal')).toBe(true)
+    expect(badge.classList.contains('whitespace-nowrap')).toBe(false)
+  }
+
+  const assertBoxShell = (box: HTMLElement) => {
+    const row = box.closest('tr') as HTMLElement
+    expect(row).toBeTruthy()
+    expect(box.closest('td')).toBe(row.querySelector('td'))
+    expect(visTokens(box)).toEqual(['@[510px]:hidden'])
+    expect(visTokens(row.children[10] as HTMLElement)).toEqual(['@[510px]:table-cell', 'hidden'])
+  }
+
+  const hasExactSpan = (root: HTMLElement, text: string) =>
+    Array.from(root.querySelectorAll('span')).some((s) => s.textContent === text)
+
+  for (const lang of ['zh', 'en'] as const) {
+    for (const state of NON_FULL) {
+      it(`SL ${lang} ${state} shows exact label and partial evidence in mobile symbol cell`, async () => {
+        const { t, buildPositionCoverageDisplay } = await loadHelpers()
+        const { pos, ctx } = fixture('sl', state)
+        const view = buildPositionCoverageDisplay(pos, { language: lang, lp: ctx.positions[0] })
+        expect(view.sl.state).toBe(state)
+        expect(view.tp.state).toBe(state === 'stale' ? 'stale' : 'full')
+        renderTab({ positions: [pos], startContext: ctx, language: lang })
+        const box = screen.getByTestId('mobile-shortfall-box')
+        assertBoxShell(box)
+        assertBadge(within(box).getByTestId('sl-gap-mobile'), slExpected(t, state, lang))
+        if (state === 'stale') {
+          assertBadge(within(box).getByTestId('tp-shortfall-mobile'), tpExpected(t, state, lang))
+        } else {
+          expect(within(box).queryByTestId('tp-shortfall-mobile')).toBeNull()
+        }
+        if (state === 'short') {
+          expect(hasExactSpan(box, t('workspace.positions.coverage.partialSlPrice', lang, { price: '3150.00' }))).toBe(true)
+        }
+        if (state === 'unreadable' || state === 'not_captured' || state === 'stale') {
+          expect(screen.queryByRole('button', { name: t('workspace.positions.actionAddProtection', lang) })).toBeNull()
+        }
+      })
+    }
+  }
+
+  for (const lang of ['zh', 'en'] as const) {
+    for (const state of NON_FULL) {
+      it(`TP ${lang} ${state} shows exact label and partial price in mobile symbol cell`, async () => {
+        const { t, buildPositionCoverageDisplay } = await loadHelpers()
+        const { pos, ctx } = fixture('tp', state)
+        const view = buildPositionCoverageDisplay(pos, { language: lang, lp: ctx.positions[0] })
+        expect(view.tp.state).toBe(state)
+        expect(view.sl.state).toBe(state === 'stale' ? 'stale' : 'full')
+        renderTab({ positions: [pos], startContext: ctx, language: lang })
+        const box = screen.getByTestId('mobile-shortfall-box')
+        assertBoxShell(box)
+        const expected = tpExpected(t, state, lang)
+        assertBadge(within(box).getByTestId('tp-shortfall-mobile'), expected)
+        if (state === 'stale') {
+          assertBadge(within(box).getByTestId('sl-gap-mobile'), slExpected(t, state, lang))
+        } else {
+          expect(within(box).queryByTestId('sl-gap-mobile')).toBeNull()
+        }
+        if (state === 'short') {
+          expect(expected).toContain('0.64 / 1.285')
+          expect(expected).toContain('ETH')
+          expect(hasExactSpan(box, t('workspace.positions.coverage.partialTpPrice', lang, { price: '2900.00' }))).toBe(true)
+        }
+      })
+    }
+  }
+
+  for (const lang of ['zh', 'en'] as const) {
+    it(`healthy double-full ${lang} keeps mobile summary absent and row clean`, async () => {
+      const { t, buildPositionCoverageDisplay } = await loadHelpers()
+      const pos = healthyPos()
+      const ctx = ctxFor(pos)
+      const view = buildPositionCoverageDisplay(pos, { language: lang, lp: ctx.positions[0] })
+      expect(view.sl.state).toBe('full')
+      expect(view.tp.state).toBe('full')
+      expect(view.sl.priceText).toBeNull()
+      expect(view.tp.priceText).toBeNull()
+      renderTab({ positions: [pos], startContext: ctx, language: lang })
+      expect(screen.queryByTestId('mobile-shortfall-box')).toBeNull()
+      expect(screen.queryByTestId('sl-gap-mobile')).toBeNull()
+      expect(screen.queryByTestId('tp-shortfall-mobile')).toBeNull()
+      expect(screen.getByRole('button', { name: t('traderDashboard.close', lang) })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: t('workspace.positions.actionAddProtection', lang) })).toBeNull()
+    })
+
+    it(`partial TP ${lang} renders mobile TP evidence without SL noise or add-protection`, async () => {
+      const { t, buildPositionCoverageDisplay } = await loadHelpers()
+      const { pos, ctx } = fixture('tp', 'short')
+      const view = buildPositionCoverageDisplay(pos, { language: lang, lp: ctx.positions[0] })
+      expect(view.sl.state).toBe('full')
+      expect(view.tp.state).toBe('short')
+      renderTab({ positions: [pos], startContext: ctx, language: lang })
+      const box = screen.getByTestId('mobile-shortfall-box')
+      assertBoxShell(box)
+      assertBadge(within(box).getByTestId('tp-shortfall-mobile'), tpExpected(t, 'short', lang))
+      expect(within(box).queryByTestId('sl-gap-mobile')).toBeNull()
+      expect(hasExactSpan(box, t('workspace.positions.coverage.partialTpPrice', lang, { price: '2900.00' }))).toBe(true)
+      expect(rowHasText(box, t('workspace.positions.coverage.slMissing', lang))).toBe(false)
+      expect(screen.queryByRole('button', { name: t('workspace.positions.actionAddProtection', lang) })).toBeNull()
+      expect(screen.queryByText(/待补止损|Missing stop-loss/)).toBeNull()
+    })
+  }
+
+  const rowHasText = (box: HTMLElement, text: string) =>
+    ((box.closest('tr') as HTMLElement).textContent || '').includes(text)
+
+  for (const lang of ['zh', 'en'] as const) {
+    it(`SL ${lang} unreadable, stale and not_captured render distinct exact labels`, async () => {
+      const { t } = await loadHelpers()
+      const states: NonFull[] = ['unreadable', 'stale', 'not_captured']
+      const expected = states.map((s) => slExpected(t, s, lang))
+      expect(expected.every((x) => x.trim().length > 0)).toBe(true)
+      expect(new Set(expected).size).toBe(3)
+      const actual: string[] = []
+      for (const s of states) {
+        const { pos, ctx } = fixture('sl', s)
+        const { unmount } = renderTab({ positions: [pos], startContext: ctx, language: lang })
+        const box = screen.getByTestId('mobile-shortfall-box')
+        const badge = within(box).getByTestId('sl-gap-mobile')
+        expect(badge.textContent).toBe(slExpected(t, s, lang))
+        actual.push(badge.textContent || '')
+        unmount()
+      }
+      expect(actual).toEqual(expected)
+      expect(new Set(actual).size).toBe(3)
+    })
+
+    it(`TP ${lang} unreadable, stale and not_captured render distinct exact labels`, async () => {
+      const { t } = await loadHelpers()
+      const states: NonFull[] = ['unreadable', 'stale', 'not_captured']
+      const expected = states.map((s) => tpExpected(t, s, lang))
+      expect(expected.every((x) => x.trim().length > 0)).toBe(true)
+      expect(new Set(expected).size).toBe(3)
+      const actual: string[] = []
+      for (const s of states) {
+        const { pos, ctx } = fixture('tp', s)
+        const { unmount } = renderTab({ positions: [pos], startContext: ctx, language: lang })
+        const badge = within(screen.getByTestId('mobile-shortfall-box')).getByTestId('tp-shortfall-mobile')
+        expect(badge.textContent).toBe(tpExpected(t, s, lang))
+        actual.push(badge.textContent || '')
+        unmount()
+      }
+      expect(actual).toEqual(expected)
+      expect(new Set(actual).size).toBe(3)
+    })
+
+    it(`both non-full ${lang} shows SL missing and TP wrong_side together`, async () => {
+      const { t, buildPositionCoverageDisplay } = await loadHelpers()
+      const { pos } = fixture('sl', 'missing')
+      pos.issues = [
+        { code: 'missing', params: { kind: 'stop_loss' } },
+        { code: 'wrong_side', params: { kind: 'take_profit' } },
+      ]
+      const ctx = ctxFor(pos)
+      const view = buildPositionCoverageDisplay(pos, { language: lang, lp: ctx.positions[0] })
+      expect(view.sl.state).toBe('missing')
+      expect(view.tp.state).toBe('wrong_side')
+      renderTab({ positions: [pos], startContext: ctx, language: lang })
+      const box = screen.getByTestId('mobile-shortfall-box')
+      assertBadge(within(box).getByTestId('sl-gap-mobile'), slExpected(t, 'missing', lang))
+      assertBadge(within(box).getByTestId('tp-shortfall-mobile'), tpExpected(t, 'wrong_side', lang))
+    })
+  }
+
+  for (const lang of ['zh', 'en'] as const) {
+    it(`global and lifecycle unreadable sources ${lang} both render in mobile summary`, async () => {
+      const { t, buildPositionCoverageDisplay } = await loadHelpers()
+      const pos = { ...healthyPos(), protection_status: 'unreadable' as const, protection_coverage_valid: false }
+      const ctx = ctxFor(pos)
+      const { unmount } = renderTab({ positions: [pos], startContext: ctx, language: lang })
+      let box = screen.getByTestId('mobile-shortfall-box')
+      assertBadge(within(box).getByTestId('sl-gap-mobile'), t('workspace.positions.coverage.slUnreadable', lang))
+      assertBadge(within(box).getByTestId('tp-shortfall-mobile'), t('workspace.positions.coverage.tpUnreadable', lang))
+      unmount()
+      const lpBase = healthyPos()
+      const ctx2 = ctxFor(lpBase)
+      const lp0 = ctx2.positions[0]
+      ctx2.positions = [{ ...lp0, protection: { ...lp0.protection, readable: false, status: 'unreadable' } }]
+      expect(buildPositionCoverageDisplay(lpBase, { language: lang, lp: ctx2.positions[0] }).sl.state).toBe('unreadable')
+      renderTab({ positions: [lpBase], startContext: ctx2, language: lang })
+      box = screen.getByTestId('mobile-shortfall-box')
+      assertBadge(within(box).getByTestId('sl-gap-mobile'), t('workspace.positions.coverage.slUnreadable', lang))
+      assertBadge(within(box).getByTestId('tp-shortfall-mobile'), t('workspace.positions.coverage.tpUnreadable', lang))
+    })
+  }
+})

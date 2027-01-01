@@ -644,41 +644,37 @@ export function WorkspacePositionsTab({
                         )}
                       </div>
                     )}
-                    {(
-                      coverage.sl.state === 'short' ||
-                      coverage.sl.state === 'missing' ||
-                      coverage.sl.state === 'wrong_side' ||
-                      coverage.tp.state === 'short'
-                    ) && (
+                    {(coverage.sl.state !== 'full' ||
+                      coverage.tp.state !== 'full') && (
                       <div
                         data-testid="mobile-shortfall-box"
                         className="mt-1 flex flex-col items-start gap-0.5 text-[10px] @[510px]:hidden"
                       >
-                        {(coverage.sl.state === 'short' ||
-                          coverage.sl.state === 'missing' ||
-                          coverage.sl.state === 'wrong_side') && (
-                          <span
-                            data-testid="sl-gap-mobile"
-                            className={cn(
-                              coverageBadgeClass(coverage.sl.state),
-                              'max-w-full whitespace-normal break-words'
-                            )}
-                          >
-                            {coverage.sl.label}
-                          </span>
+                        {coverage.sl.state !== 'full' && (
+                          <>
+                            <span
+                              data-testid="sl-gap-mobile"
+                              className={cn(
+                                coverageBadgeClass(coverage.sl.state),
+                                'max-w-full whitespace-normal break-words'
+                              )}
+                            >
+                              {coverage.sl.label}
+                            </span>
+                            {coverage.sl.priceText ? (
+                              <span className="max-w-full whitespace-nowrap text-muted-foreground">
+                                {coverage.sl.priceText}
+                              </span>
+                            ) : null}
+                          </>
                         )}
-                        {coverage.sl.state === 'short' && coverage.sl.priceText ? (
-                          <span className="max-w-full whitespace-nowrap text-muted-foreground">
-                            {coverage.sl.priceText}
-                          </span>
-                        ) : null}
-                        {coverage.tp.state === 'short' && (
+                        {coverage.tp.state !== 'full' && (
                           <>
                             <span
                               data-testid="tp-shortfall-mobile"
                               className={cn(
                                 coverageBadgeClass(coverage.tp.state),
-                                'max-w-full whitespace-normal'
+                                'max-w-full whitespace-normal break-words'
                               )}
                             >
                               {coverage.tp.label}
