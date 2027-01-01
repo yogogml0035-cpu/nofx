@@ -417,3 +417,32 @@ describe('buildProtectionRuntimeDisplay P3 running states and runtime labels', (
     }
   })
 })
+
+describe('W-04 risk reason symbol preservation', () => {
+  for (const code of [
+    'protection_read_failed',
+    'position_read_failed',
+    'not_captured',
+  ]) {
+    it(`keeps distinct symbols and dedupes same symbol for ${code} in zh and en`, () => {
+      const alertReasons = [
+        { code, params: { symbol: 'BTCUSDT' } },
+        { code, params: { symbol: 'ETHUSDT' } },
+        { code, params: { symbol: 'BTCUSDT' } },
+      ]
+      for (const lang of ['zh', 'en'] as const) {
+        const view = buildProtectionRuntimeDisplay(
+          baseInput({ quietStopped: false, alertReasons }),
+          lang
+        )
+        expect(view.riskItems).toHaveLength(2)
+        const texts = view.riskItems.map((r) => r.text)
+        expect(texts.some((t) => t.includes('BTCUSDT'))).toBe(true)
+        expect(texts.some((t) => t.includes('ETHUSDT'))).toBe(true)
+        for (const item of view.riskItems) {
+          expect(item.text).not.toBe(code)
+        }
+      }
+    })
+  }
+})

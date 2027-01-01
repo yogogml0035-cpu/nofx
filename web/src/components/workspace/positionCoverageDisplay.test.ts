@@ -402,3 +402,63 @@ describe('buildPositionCoverageDisplay side states and legacy fixtures', () => {
     }
   })
 })
+
+describe('W-04 per-side unreadable with global protection_status', () => {
+  it('keeps full SL proof when global unreadable comes from TP unreadable_quantity', () => {
+    const pos: CoverageDisplayPosition = {
+      symbol: 'ETHUSDT',
+      side: 'short',
+      quantity: 1.285,
+      position_quantity: 1.285,
+      stop_loss: 3500,
+      stop_loss_covered_quantity: 1.285,
+      take_profit_covered_quantity: 0,
+      protection_status: 'unreadable',
+      protection_coverage_valid: false,
+      protection_captured_at_ms: NOW - 1000,
+      issues: [
+        { code: 'unreadable_quantity', params: { kind: 'take_profit' } },
+      ],
+    }
+    const zh = buildPositionCoverageDisplay(pos, { language: 'zh', nowMs: NOW })
+    expect(zh.sl.state).toBe('full')
+    expect(zh.sl.label).toBe('止损足额')
+    expect(zh.sl.coveredText).toBe('1.285 / 1.285 ETH')
+    expect(zh.tp.state).toBe('unreadable')
+    expect(zh.tp.label).toBe('止盈不可读')
+    const en = buildPositionCoverageDisplay(pos, { language: 'en', nowMs: NOW })
+    expect(en.sl.state).toBe('full')
+    expect(en.tp.state).toBe('unreadable')
+  })
+
+  it('falls back to side unreadable without side proof and honors side coverage_short', () => {
+    const noProof = buildPositionCoverageDisplay(
+      {
+        symbol: 'ETHUSDT',
+        position_quantity: 1.285,
+        protection_status: 'unreadable',
+        issues: [
+          { code: 'unreadable_quantity', params: { kind: 'take_profit' } },
+        ],
+      },
+      { language: 'zh', nowMs: NOW }
+    )
+    expect(noProof.sl.state).toBe('unreadable')
+    const partialSl = buildPositionCoverageDisplay(
+      {
+        symbol: 'ETHUSDT',
+        position_quantity: 1.285,
+        stop_loss: 3500,
+        stop_loss_covered_quantity: 0.5,
+        protection_status: 'unreadable',
+        issues: [
+          { code: 'coverage_short', params: { kind: 'stop_loss' } },
+          { code: 'unreadable_quantity', params: { kind: 'take_profit' } },
+        ],
+      },
+      { language: 'zh', nowMs: NOW }
+    )
+    expect(partialSl.sl.state).toBe('short')
+    expect(partialSl.tp.state).toBe('unreadable')
+  })
+})
