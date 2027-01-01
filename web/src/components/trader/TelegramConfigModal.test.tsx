@@ -275,7 +275,7 @@ describe('TelegramConfigModal binding command guidance', () => {
     await screen.findByRole('button', { name: /Check Status/i })
     expect(codeTexts()).not.toContain('/start')
     expect(
-      screen.getByText('Generate a bind token below and copy the command')
+      screen.getByText(/Generate a bind token below and copy the command/)
     ).toBeInTheDocument()
     const banner = screen.getByText(/Waiting for/)
     expect(banner.textContent).toContain('/start <token>')
@@ -286,7 +286,7 @@ describe('TelegramConfigModal binding command guidance', () => {
     await screen.findByRole('button', { name: /检查绑定状态/ })
     expect(codeTexts()).not.toContain('/start')
     expect(
-      screen.getByText('点击下方生成绑定令牌并复制命令')
+      screen.getByText(/点击下方生成绑定令牌并复制命令/)
     ).toBeInTheDocument()
     const zhBanner = screen.getByText(/等待发送绑定命令/)
     expect(zhBanner.textContent).toContain('/start <token>')
