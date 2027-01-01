@@ -1091,3 +1091,268 @@ describe('W-03 strategy diff labels and values', () => {
     expect(card.textContent).not.toContain('gaussian')
   })
 })
+
+describe('market_reference label localization (AC-02)', () => {
+  const labelCases: Array<[string, string, string]> = [
+    ['gainers', '涨幅榜', 'Top gainers'],
+    ['losers', '跌幅榜', 'Top losers'],
+    ['turnover', '成交额', 'Turnover'],
+    ['funding_positive', '正资金费率', 'Positive funding'],
+    ['funding_negative', '负资金费率', 'Negative funding'],
+    ['liquidations', '爆仓数据', 'Liquidations'],
+    ['overview', '市场概览', 'Market overview'],
+    ['fear_greed', '恐惧贪婪指数', 'Fear and greed index'],
+    ['btc_social', 'BTC 社交热度', 'BTC social activity'],
+    ['btc_news', 'BTC 新闻', 'BTC news'],
+    ['market_announcements', '市场公告', 'Market announcements'],
+    ['gate_announcements', 'Gate 平台公告', 'Gate announcements'],
+  ]
+
+  for (const [token, zhLabel, enLabel] of labelCases) {
+    it(`localizes market_reference token ${token} in zh and en`, () => {
+      const zh = formatCardDiffValue('market_reference', token, undefined, 'zh')
+      const en = formatCardDiffValue('market_reference', token, undefined, 'en')
+      expect(zh).toBe(zhLabel)
+      expect(en).toBe(enLabel)
+      expect(zh).not.toBe(token)
+      expect(zh).not.toBe('已更新')
+      expect(en).not.toBe('Updated')
+    })
+  }
+
+  it('labels the market_reference field in zh and en', () => {
+    expect(formatCardDiffFieldLabel('market_reference', 'zh')).toBe(
+      '市场参考项'
+    )
+    expect(formatCardDiffFieldLabel('market_reference', 'en')).toBe(
+      'Market reference items'
+    )
+  })
+
+  it('formats market_reference comma multi-values in zh and en', () => {
+    const zh = formatCardDiffValue(
+      'market_reference',
+      'turnover, funding_positive',
+      undefined,
+      'zh'
+    )
+    const en = formatCardDiffValue(
+      'market_reference',
+      'turnover, funding_positive',
+      undefined,
+      'en'
+    )
+    expect(zh).toBe('成交额 · 正资金费率')
+    expect(en).toBe('Turnover · Positive funding')
+  })
+
+  it('formats three-token market_reference lists and hides raw tokens', () => {
+    const raw = 'gainers, losers, fear_greed'
+    const zh = formatCardDiffValue('market_reference', raw, undefined, 'zh')
+    const en = formatCardDiffValue('market_reference', raw, undefined, 'en')
+    expect(zh).toBe('涨幅榜 · 跌幅榜 · 恐惧贪婪指数')
+    expect(en).toBe('Top gainers · Top losers · Fear and greed index')
+    for (const out of [zh, en]) {
+      expect(out).not.toContain(',')
+    }
+    for (const [token] of labelCases) {
+      expect(zh).not.toContain(token)
+    }
+    expect(en).not.toContain('fear_greed')
+  })
+
+  it('keeps two-token multi output free of commas and raw tokens', () => {
+    const raw = 'turnover, funding_positive'
+    const zh = formatCardDiffValue('market_reference', raw, undefined, 'zh')
+    const en = formatCardDiffValue('market_reference', raw, undefined, 'en')
+    expect(zh).not.toContain(',')
+    expect(en).not.toContain(',')
+    for (const [token] of labelCases) {
+      expect(zh).not.toContain(token)
+    }
+    expect(en).not.toContain('turnover')
+    expect(en).not.toContain('funding_positive')
+  })
+
+  it('localizes single unknown market_reference tokens to unknownValue', () => {
+    const zh = formatCardDiffValue(
+      'market_reference',
+      'mysteryindex',
+      undefined,
+      'zh'
+    )
+    const en = formatCardDiffValue(
+      'market_reference',
+      'mysteryindex',
+      undefined,
+      'en'
+    )
+    expect(zh).toBe('未知值')
+    expect(en).toBe('Unknown value')
+    expect(zh).not.toBe('已更新')
+    expect(en).not.toBe('Updated')
+    expect(zh).not.toBe('mysteryindex')
+    expect(en).not.toBe('mysteryindex')
+  })
+
+  it('localizes snake_case unknown and mixed unknown market_reference tokens', () => {
+    expect(
+      formatCardDiffValue('market_reference', 'mystery_index', undefined, 'zh')
+    ).toBe('未知值')
+    expect(
+      formatCardDiffValue('market_reference', 'mystery_index', undefined, 'en')
+    ).toBe('Unknown value')
+    const mixZh = formatCardDiffValue(
+      'market_reference',
+      'gainers, mysteryindex',
+      undefined,
+      'zh'
+    )
+    const mixEn = formatCardDiffValue(
+      'market_reference',
+      'gainers, mysteryindex',
+      undefined,
+      'en'
+    )
+    expect(mixZh).toBe('涨幅榜 · 未知值')
+    expect(mixEn).toBe('Top gainers · Unknown value')
+  })
+
+  it('trims list tokens and falls back comma-only input to unknownValue', () => {
+    const padded = formatCardDiffValue(
+      'market_reference',
+      ' turnover ,  funding_positive , ',
+      undefined,
+      'zh'
+    )
+    expect(padded).toBe('成交额 · 正资金费率')
+    for (const raw of [',', ' , ']) {
+      expect(
+        formatCardDiffValue('market_reference', raw, undefined, 'zh')
+      ).toBe('未知值')
+      expect(
+        formatCardDiffValue('market_reference', raw, undefined, 'en')
+      ).toBe('Unknown value')
+    }
+  })
+
+  it('keeps empty market_reference as notCaptured and other fields intact', () => {
+    expect(formatCardDiffValue('market_reference', '', undefined, 'zh')).toBe(
+      '未采集'
+    )
+    expect(formatCardDiffValue('market_reference', '', undefined, 'en')).toBe(
+      'Not captured'
+    )
+    expect(
+      formatCardDiffValue('distribution', 'uniform', undefined, 'zh')
+    ).toBe('均匀分布')
+    expect(
+      formatCardDiffValue('distribution', 'gaussian', undefined, 'en')
+    ).toBe('Normal distribution')
+    expect(
+      formatCardDiffValue('distribution', 'pyramid', undefined, 'zh')
+    ).toBe('金字塔分布')
+  })
+
+  it('keeps numeric comma lists and free-text names unchanged', () => {
+    expect(
+      formatCardDiffValue(
+        'ai_config.indicators.ema_periods',
+        '20, 50',
+        undefined,
+        'zh'
+      )
+    ).toBe('20, 50')
+    expect(
+      formatCardDiffValue('name', 'Momentum Strategy', undefined, 'zh')
+    ).toBe('Momentum Strategy')
+  })
+
+  it('does not leak market_reference labels into other fields', () => {
+    expect(
+      formatCardDiffValue('custom_field', 'overview', undefined, 'zh')
+    ).toBe('overview')
+    expect(
+      formatCardDiffValue('custom_field', 'gainers', undefined, 'zh')
+    ).toBe('gainers')
+    expect(
+      formatCardDiffValue('strategy_type', 'overview', undefined, 'zh')
+    ).not.toBe('市场概览')
+  })
+
+  it('renders localized market_reference diff on ActionProposalCard in zh', () => {
+    const proposal = cardV2({
+      action_kind: 'strategy.update',
+      target_name: '稳健策略',
+      diff: [
+        {
+          field: 'market_reference',
+          before: 'gainers',
+          after: 'turnover, funding_positive',
+        },
+      ],
+    })
+    const { container } = render(
+      <ActionProposalCard
+        proposal={proposal}
+        focusContext={focus}
+        language="zh"
+        onResolve={vi.fn()}
+      />
+    )
+    const card = container.querySelector(
+      '[data-testid^="action-proposal-card-"]'
+    ) as HTMLElement
+    expect(card).not.toBeNull()
+    for (const text of [
+      '市场参考项',
+      '涨幅榜',
+      '成交额',
+      '正资金费率',
+      '成交额 · 正资金费率',
+    ]) {
+      expect(card.textContent).toContain(text)
+    }
+    for (const raw of ['gainers', 'turnover', 'funding_positive', '已更新']) {
+      expect(card.textContent).not.toContain(raw)
+    }
+  })
+
+  it('renders localized market_reference diff on ActionProposalCard in en', () => {
+    const proposal = cardV2({
+      action_kind: 'strategy.update',
+      target_name: 'Steady Grid',
+      diff: [
+        {
+          field: 'market_reference',
+          before: 'gainers',
+          after: 'turnover, funding_positive',
+        },
+      ],
+    })
+    const { container } = render(
+      <ActionProposalCard
+        proposal={proposal}
+        focusContext={focus}
+        language="en"
+        onResolve={vi.fn()}
+      />
+    )
+    const card = container.querySelector(
+      '[data-testid^="action-proposal-card-"]'
+    ) as HTMLElement
+    expect(card).not.toBeNull()
+    for (const text of [
+      'Market reference items',
+      'Top gainers',
+      'Turnover',
+      'Positive funding',
+      'Turnover · Positive funding',
+    ]) {
+      expect(card.textContent).toContain(text)
+    }
+    for (const raw of ['funding_positive', 'turnover', '已更新', 'Updated']) {
+      expect(card.textContent).not.toContain(raw)
+    }
+  })
+})
