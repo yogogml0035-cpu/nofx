@@ -34,7 +34,10 @@ function lookupOptionText(
   return typeof v === 'string' ? v : undefined
 }
 
-function fill(template: string, params?: Record<string, string | number>): string {
+function fill(
+  template: string,
+  params?: Record<string, string | number>
+): string {
   if (!params) return template
   let out = template
   for (const [k, v] of Object.entries(params)) {
@@ -65,7 +68,13 @@ function labelParam(v: unknown, language: Language): string | number {
   if (typeof v === 'string') return v
   if (typeof v === 'number' && Number.isFinite(v)) return v
   if (typeof v === 'boolean') {
-    return v ? (language === 'zh' ? '是' : 'Yes') : (language === 'zh' ? '否' : 'No')
+    return v
+      ? language === 'zh'
+        ? '是'
+        : 'Yes'
+      : language === 'zh'
+        ? '否'
+        : 'No'
   }
   return ''
 }
@@ -99,7 +108,10 @@ export function formatProposalTitle(
   return fill(tpl, { name })
 }
 
-export function formatDiffFieldLabel(field: string, language: Language): string {
+export function formatDiffFieldLabel(
+  field: string,
+  language: Language
+): string {
   const raw = (field || '').trim()
   const groups = p2Root(language).diffFields as P2
   const m = (groups.manual as Record<string, unknown>)[raw]
@@ -194,7 +206,9 @@ export function formatProposalWarning(
       const rawIds = params.order_ids
       const ids = Array.isArray(rawIds)
         ? rawIds
-            .filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+            .filter(
+              (x): x is string => typeof x === 'string' && x.trim() !== ''
+            )
             .map((x) => x.trim())
             .join(', ')
         : ''
@@ -282,9 +296,7 @@ function isTradeStage(actionKind: string, stage: string): boolean {
   return TRADE_STAGE_KEYS.has(stage)
 }
 
-function remainingQtyText(
-  result: Record<string, unknown> | undefined
-): string {
+function remainingQtyText(result: Record<string, unknown> | undefined): string {
   if (!result) return ''
   const top = result.remaining_quantity
   if (typeof top === 'string' && top.trim()) return top.trim()
@@ -352,8 +364,7 @@ export function formatProposalCardReason(
     (proposal.errorCode && proposal.reasonParams) || proposal.params || {}
   const payload = proposal.resultPayload ?? proposal.result
   const stage =
-    proposal.stage ||
-    (typeof payload?.stage === 'string' ? payload.stage : '')
+    proposal.stage || (typeof payload?.stage === 'string' ? payload.stage : '')
 
   let text: string
   if (code === 'delivery_unconfirmed') {
@@ -362,12 +373,7 @@ export function formatProposalCardReason(
     isTradeStage(proposal.action_kind, stage) &&
     !['ACCOUNT_BUSY', 'HANDOVER_REQUIRED'].includes(code)
   ) {
-    text = formatTradeStageMessage(
-      stage || 'failed',
-      params,
-      payload,
-      language
-    )
+    text = formatTradeStageMessage(stage || 'failed', params, payload, language)
   } else {
     text = formatProposalReason(
       code || 'PROPOSAL_EXECUTION_FAILED',
@@ -382,10 +388,7 @@ export function formatProposalCardReason(
   return text
 }
 
-function protectionStatusLabel(
-  status: string,
-  language: Language
-): string {
+function protectionStatusLabel(status: string, language: Language): string {
   if (!status) return ''
   if (status === 'verified' || status === 'protected') {
     return language === 'zh' ? '保护已核实' : 'Protection verified'
@@ -450,10 +453,11 @@ function buildStopOutcomeText(
   const payload = proposal.resultPayload ?? proposal.result
   const params = proposal.params || proposal.reasonParams || {}
   const rawStage =
-    proposal.stage ||
-    (typeof payload?.stage === 'string' ? payload.stage : '')
+    proposal.stage || (typeof payload?.stage === 'string' ? payload.stage : '')
   const rawStatus = typeof payload?.status === 'string' ? payload.status : ''
-  const stopStatus = ['succeeded', 'failed', 'pending', 'severe'].includes(rawStage)
+  const stopStatus = ['succeeded', 'failed', 'pending', 'severe'].includes(
+    rawStage
+  )
     ? rawStage
     : ['succeeded', 'failed', 'pending', 'severe'].includes(rawStatus)
       ? rawStatus
@@ -462,9 +466,13 @@ function buildStopOutcomeText(
   const counts = countCancelItems(payload)
   const hasInFlightWarning =
     payload?.in_flight_cancel_risk === true ||
-    Boolean(proposal.warnings?.some((w) => w.code === 'in_flight_order_stop')) ||
     Boolean(
-      proposal.resolutionWarnings?.some((w) => w.code === 'in_flight_order_stop')
+      proposal.warnings?.some((w) => w.code === 'in_flight_order_stop')
+    ) ||
+    Boolean(
+      proposal.resolutionWarnings?.some(
+        (w) => w.code === 'in_flight_order_stop'
+      )
     )
 
   let base = ''
@@ -541,8 +549,7 @@ export function buildProposalOutcome(
   const params =
     (proposal.errorCode && proposal.reasonParams) || proposal.params || {}
   const stage =
-    proposal.stage ||
-    (typeof payload?.stage === 'string' ? payload.stage : '')
+    proposal.stage || (typeof payload?.stage === 'string' ? payload.stage : '')
   const code = proposal.code || proposal.errorCode || ''
 
   if (
@@ -655,7 +662,9 @@ export function formatProposalOptionLabel(
     return lookupOptionText(language, 'labels', key)!
   }
   if (key === 'apply_shared') {
-    return fill(lookupOptionText(language, 'labels', 'apply_shared')!, { count })
+    return fill(lookupOptionText(language, 'labels', 'apply_shared')!, {
+      count,
+    })
   }
   if (key === 'fork_for_trader') {
     const name = (option.target_trader_name || targetName || '').trim()
@@ -684,17 +693,21 @@ export function formatProposalOptionDescription(
     return lookupOptionText(language, 'descriptions', option.key) || ''
   }
   if (option.key === 'apply_shared') {
-    return fill(lookupOptionText(language, 'descriptions', 'apply_shared') || '', {
-      count,
-    })
+    return fill(
+      lookupOptionText(language, 'descriptions', 'apply_shared') || '',
+      {
+        count,
+      }
+    )
   }
   return ''
 }
 
 const TOOL_KINDS_FROM_DICT = (
-  (translations.en as unknown as { workspace: { proposalV2: { toolKinds: Record<string, string> } } })
-    .workspace.proposalV2.toolKinds
-)
+  translations.en as unknown as {
+    workspace: { proposalV2: { toolKinds: Record<string, string> } }
+  }
+).workspace.proposalV2.toolKinds
 
 export const TOOL_KIND_KEYS: ReadonlySet<string> = new Set(
   Object.keys(TOOL_KINDS_FROM_DICT)
@@ -702,7 +715,10 @@ export const TOOL_KIND_KEYS: ReadonlySet<string> = new Set(
 
 export function formatToolKindLabel(kind: string, language: Language): string {
   const k = (kind || '').trim()
-  return lookupGroup(language, 'toolKinds', k) || lookupGroup(language, 'toolKinds', 'other')!
+  return (
+    lookupGroup(language, 'toolKinds', k) ||
+    lookupGroup(language, 'toolKinds', 'other')!
+  )
 }
 
 export const KNOWN_CARD_ACTION_KINDS: ReadonlySet<string> = new Set([
@@ -736,7 +752,8 @@ export function formatCardTitle(
   large: boolean,
   language: Language
 ): string {
-  const name = (p.target_name || '').trim() || t('copilotUi.card.notCaptured', language)
+  const name =
+    (p.target_name || '').trim() || t('copilotUi.card.notCaptured', language)
   const key =
     p.action_kind === 'trade.execute' && large
       ? CARD_TITLE_KEYS['trade.execute.large']
@@ -824,7 +841,8 @@ export const FIELD_LABEL_KEYS: Record<string, string> = {
   'coin_source.excluded_coins': 'copilotUi.card.fields.coinExcludedCoins',
   'indicators.klines.primary_timeframe':
     'copilotUi.card.fields.indicatorsPrimaryTimeframe',
-  'indicators.klines.primary_count': 'copilotUi.card.fields.indicatorsPrimaryCount',
+  'indicators.klines.primary_count':
+    'copilotUi.card.fields.indicatorsPrimaryCount',
   'indicators.klines.selected_timeframes':
     'copilotUi.card.fields.indicatorsSelectedTimeframes',
   custom_prompt: 'copilotUi.card.fields.customPrompt',
@@ -834,6 +852,98 @@ export const FIELD_LABEL_KEYS: Record<string, string> = {
   lower_price: 'copilotUi.card.fields.lowerPrice',
   stop_loss_pct: 'copilotUi.card.fields.stopLossPct',
   max_drawdown_pct: 'copilotUi.card.fields.maxDrawdownPct',
+  schema_version: 'copilotUi.card.fields.schemaVersion',
+  language: 'copilotUi.card.fields.language',
+  market_reference: 'copilotUi.card.fields.marketReference',
+  'indicators.klines.longer_timeframe':
+    'copilotUi.card.fields.indicatorsLongerTimeframe',
+  'ai_config.indicators.klines.longer_timeframe':
+    'copilotUi.card.fields.indicatorsLongerTimeframe',
+  'indicators.klines.longer_count':
+    'copilotUi.card.fields.indicatorsLongerCount',
+  'ai_config.indicators.klines.longer_count':
+    'copilotUi.card.fields.indicatorsLongerCount',
+  'indicators.klines.enable_multi_timeframe':
+    'copilotUi.card.fields.indicatorsEnableMultiTimeframe',
+  'ai_config.indicators.klines.enable_multi_timeframe':
+    'copilotUi.card.fields.indicatorsEnableMultiTimeframe',
+  'indicators.enable_raw_klines':
+    'copilotUi.card.fields.indicatorsEnableRawKlines',
+  'ai_config.indicators.enable_raw_klines':
+    'copilotUi.card.fields.indicatorsEnableRawKlines',
+  'indicators.enable_ema': 'copilotUi.card.fields.indicatorsEnableEma',
+  'ai_config.indicators.enable_ema':
+    'copilotUi.card.fields.indicatorsEnableEma',
+  'indicators.enable_macd': 'copilotUi.card.fields.indicatorsEnableMacd',
+  'ai_config.indicators.enable_macd':
+    'copilotUi.card.fields.indicatorsEnableMacd',
+  'indicators.enable_rsi': 'copilotUi.card.fields.indicatorsEnableRsi',
+  'ai_config.indicators.enable_rsi':
+    'copilotUi.card.fields.indicatorsEnableRsi',
+  'indicators.enable_atr': 'copilotUi.card.fields.indicatorsEnableAtr',
+  'ai_config.indicators.enable_atr':
+    'copilotUi.card.fields.indicatorsEnableAtr',
+  'indicators.enable_boll': 'copilotUi.card.fields.indicatorsEnableBoll',
+  'ai_config.indicators.enable_boll':
+    'copilotUi.card.fields.indicatorsEnableBoll',
+  'indicators.enable_volume': 'copilotUi.card.fields.indicatorsEnableVolume',
+  'ai_config.indicators.enable_volume':
+    'copilotUi.card.fields.indicatorsEnableVolume',
+  'indicators.enable_oi': 'copilotUi.card.fields.indicatorsEnableOi',
+  'ai_config.indicators.enable_oi': 'copilotUi.card.fields.indicatorsEnableOi',
+  'indicators.enable_funding_rate':
+    'copilotUi.card.fields.indicatorsEnableFundingRate',
+  'ai_config.indicators.enable_funding_rate':
+    'copilotUi.card.fields.indicatorsEnableFundingRate',
+  'indicators.ema_periods': 'copilotUi.card.fields.indicatorsEmaPeriods',
+  'ai_config.indicators.ema_periods':
+    'copilotUi.card.fields.indicatorsEmaPeriods',
+  'indicators.rsi_periods': 'copilotUi.card.fields.indicatorsRsiPeriods',
+  'ai_config.indicators.rsi_periods':
+    'copilotUi.card.fields.indicatorsRsiPeriods',
+  'indicators.atr_periods': 'copilotUi.card.fields.indicatorsAtrPeriods',
+  'ai_config.indicators.atr_periods':
+    'copilotUi.card.fields.indicatorsAtrPeriods',
+  'indicators.boll_periods': 'copilotUi.card.fields.indicatorsBollPeriods',
+  'ai_config.indicators.boll_periods':
+    'copilotUi.card.fields.indicatorsBollPeriods',
+  'indicators.external_data_sources':
+    'copilotUi.card.fields.indicatorsExternalDataSources',
+  'ai_config.indicators.external_data_sources':
+    'copilotUi.card.fields.indicatorsExternalDataSources',
+  'prompt_sections.role_definition':
+    'copilotUi.card.fields.promptRoleDefinition',
+  'ai_config.prompt_sections.role_definition':
+    'copilotUi.card.fields.promptRoleDefinition',
+  'prompt_sections.trading_frequency':
+    'copilotUi.card.fields.promptTradingFrequency',
+  'ai_config.prompt_sections.trading_frequency':
+    'copilotUi.card.fields.promptTradingFrequency',
+  'prompt_sections.entry_standards':
+    'copilotUi.card.fields.promptEntryStandards',
+  'ai_config.prompt_sections.entry_standards':
+    'copilotUi.card.fields.promptEntryStandards',
+  'prompt_sections.decision_process':
+    'copilotUi.card.fields.promptDecisionProcess',
+  'ai_config.prompt_sections.decision_process':
+    'copilotUi.card.fields.promptDecisionProcess',
+  use_atr_bounds: 'copilotUi.card.fields.gridUseAtrBounds',
+  'grid_config.use_atr_bounds': 'copilotUi.card.fields.gridUseAtrBounds',
+  atr_multiplier: 'copilotUi.card.fields.gridAtrMultiplier',
+  'grid_config.atr_multiplier': 'copilotUi.card.fields.gridAtrMultiplier',
+  distribution: 'copilotUi.card.fields.gridDistribution',
+  'grid_config.distribution': 'copilotUi.card.fields.gridDistribution',
+  daily_loss_limit_pct: 'copilotUi.card.fields.gridDailyLossLimitPct',
+  'grid_config.daily_loss_limit_pct':
+    'copilotUi.card.fields.gridDailyLossLimitPct',
+  use_maker_only: 'copilotUi.card.fields.gridUseMakerOnly',
+  'grid_config.use_maker_only': 'copilotUi.card.fields.gridUseMakerOnly',
+  enable_direction_adjust: 'copilotUi.card.fields.gridEnableDirectionAdjust',
+  'grid_config.enable_direction_adjust':
+    'copilotUi.card.fields.gridEnableDirectionAdjust',
+  direction_bias_ratio: 'copilotUi.card.fields.gridDirectionBiasRatio',
+  'grid_config.direction_bias_ratio':
+    'copilotUi.card.fields.gridDirectionBiasRatio',
 }
 
 export function formatCardDiffFieldLabel(
@@ -841,9 +951,7 @@ export function formatCardDiffFieldLabel(
   language: Language
 ): string {
   const raw = (field || '').trim()
-  const stripped = raw
-    .replace(/^ai_config\./, '')
-    .replace(/^grid_config\./, '')
+  const stripped = raw.replace(/^ai_config\./, '').replace(/^grid_config\./, '')
   const key =
     FIELD_LABEL_KEYS[raw] ||
     FIELD_LABEL_KEYS[stripped] ||
@@ -881,7 +989,18 @@ export const VALUE_LABEL_KEYS: Record<string, string> = {
   update_take_profit: 'copilotUi.card.values.updateTakeProfit',
   set_trailing_stop: 'copilotUi.card.values.setTrailingStop',
   cancel_trailing_stop: 'copilotUi.card.values.cancelTrailingStop',
+  uniform: 'copilotUi.card.values.uniform',
+  gaussian: 'copilotUi.card.values.gaussian',
+  pyramid: 'copilotUi.card.values.pyramid',
+  zh: 'copilotUi.card.values.langZh',
+  en: 'copilotUi.card.values.langEn',
 }
+
+export const ENUM_VALUE_FIELDS: ReadonlySet<string> = new Set([
+  'strategy_type',
+  'language',
+  'distribution',
+])
 
 function safeBusinessToken(text: string, language: Language): string {
   if (/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(text)) {
@@ -913,6 +1032,12 @@ export function formatCardDiffValue(
     else if (raw === 'false') lookup = 'isolated'
   }
   const mappedKey = VALUE_LABEL_KEYS[lookup]
+  const normalizedField = field
+    .replace(/^ai_config\./, '')
+    .replace(/^grid_config\./, '')
+  if (!mappedKey && ENUM_VALUE_FIELDS.has(normalizedField)) {
+    return t('copilotUi.card.values.unknownValue', language)
+  }
   let out: string
   if (mappedKey) {
     out = t(mappedKey, language)
@@ -980,7 +1105,8 @@ export const WARNING_LABEL_KEYS: Record<string, string> = {
   create_does_not_start: 'copilotUi.card.warnings.createDoesNotStart',
   trader_update_start_blocked:
     'copilotUi.card.warnings.traderUpdateStartBlocked',
-  irreversible_delete_trader: 'copilotUi.card.warnings.irreversibleDeleteTrader',
+  irreversible_delete_trader:
+    'copilotUi.card.warnings.irreversibleDeleteTrader',
   irreversible_delete_strategy:
     'copilotUi.card.warnings.irreversibleDeleteStrategy',
 }
@@ -1072,7 +1198,10 @@ export function formatCardWarning(
   }
   if (code === 'strategy_clamp_field') {
     return t(WARNING_LABEL_KEYS.strategy_clamp_field, language, {
-      field: formatCardDiffFieldLabel(paramText(params, 'field', 120), language),
+      field: formatCardDiffFieldLabel(
+        paramText(params, 'field', 120),
+        language
+      ),
       before: formatCardDiffValue(
         '',
         paramText(params, 'before', 40),
@@ -1106,8 +1235,7 @@ export const OPTION_LABEL_KEYS: Record<string, string> = {
   confirm_large: 'copilotUi.card.options.labels.confirmLarge',
   apply_shared: 'copilotUi.card.options.labels.applyShared',
   fork_for_trader: 'copilotUi.card.options.labels.forkForTrader',
-  fork_for_trader_generic:
-    'copilotUi.card.options.labels.forkForTraderGeneric',
+  fork_for_trader_generic: 'copilotUi.card.options.labels.forkForTraderGeneric',
   cancel: 'copilotUi.card.options.labels.cancel',
 }
 
@@ -1137,9 +1265,7 @@ export function formatCardOptionLabel(
     })
   }
   const key = OPTION_LABEL_KEYS[option.key]
-  return key && isKnownProposalOptionKey(option.key)
-    ? t(key, language)
-    : ''
+  return key && isKnownProposalOptionKey(option.key) ? t(key, language) : ''
 }
 
 export function formatCardOptionDescription(
@@ -1160,7 +1286,8 @@ export const ERROR_LABEL_KEYS: Record<string, string> = {
   delivery_unconfirmed: 'copilotUi.card.errors.deliveryUnconfirmed',
   HANDOVER_REQUIRED: 'copilotUi.card.errors.handoverRequired',
   ACCOUNT_HANDOFF_REQUIRED: 'copilotUi.card.errors.accountHandoffRequired',
-  ACCOUNT_IDENTITY_UNVERIFIED: 'copilotUi.card.errors.accountIdentityUnverified',
+  ACCOUNT_IDENTITY_UNVERIFIED:
+    'copilotUi.card.errors.accountIdentityUnverified',
   ACCOUNT_IDENTITY_UNSUPPORTED:
     'copilotUi.card.errors.accountIdentityUnsupported',
   ACCOUNT_LOCK_UNAVAILABLE: 'copilotUi.card.errors.accountLockUnavailable',
@@ -1205,8 +1332,7 @@ export const REASON_KEY_LABELS: Record<string, string> = {
   trade_cancelled: 'copilotUi.card.reasonKeys.tradeCancelled',
   start_failed: 'copilotUi.card.reasonKeys.startFailed',
   handover_required: 'copilotUi.card.reasonKeys.handoverRequired',
-  account_handoff_required:
-    'copilotUi.card.reasonKeys.accountHandoffRequired',
+  account_handoff_required: 'copilotUi.card.reasonKeys.accountHandoffRequired',
   identity_unverified: 'copilotUi.card.reasonKeys.identityUnverified',
   identity_unsupported: 'copilotUi.card.reasonKeys.identityUnsupported',
   lock_unavailable: 'copilotUi.card.reasonKeys.lockUnavailable',
@@ -1258,15 +1384,21 @@ export function formatCardErrorReason(
       ? describeModelErrorCode(
           code,
           language,
-          stoppedTraders !== undefined ? { stopped_traders: stoppedTraders } : undefined
+          stoppedTraders !== undefined
+            ? { stopped_traders: stoppedTraders }
+            : undefined
         )
       : null
     if (modelReason) {
       text = modelReason
     } else if (reasonKey && REASON_KEY_LABELS[reasonKey]) {
       text = t(REASON_KEY_LABELS[reasonKey], language)
-    } else if (code === 'PROPOSAL_EXECUTION_FAILED' && proposal.reconcileRequired) {
-      text = safeReason || t('copilotUi.card.errors.lockedUnconfirmed', language)
+    } else if (
+      code === 'PROPOSAL_EXECUTION_FAILED' &&
+      proposal.reconcileRequired
+    ) {
+      text =
+        safeReason || t('copilotUi.card.errors.lockedUnconfirmed', language)
     } else if (safeReason) {
       text = safeReason
     } else if (code && ERROR_LABEL_KEYS[code]) {
@@ -1388,7 +1520,8 @@ function symbolFact(
   payload: Record<string, unknown> | undefined,
   language: Language
 ): CardOutcomeFact | undefined {
-  const symbol = typeof payload?.symbol === 'string' ? payload.symbol.trim() : ''
+  const symbol =
+    typeof payload?.symbol === 'string' ? payload.symbol.trim() : ''
   if (!symbol || symbol.length > 40) return undefined
   return {
     label: t('copilotUi.card.outcome.symbolLabel', language),
@@ -1404,7 +1537,9 @@ function buildStopOutcomeView(
   const counts = countCancelItems(payload)
   const rawStage = typeof payload?.stage === 'string' ? payload.stage : ''
   const rawStatus = typeof payload?.status === 'string' ? payload.status : ''
-  const stopStatus = ['succeeded', 'failed', 'pending', 'severe'].includes(rawStage)
+  const stopStatus = ['succeeded', 'failed', 'pending', 'severe'].includes(
+    rawStage
+  )
     ? rawStage
     : ['succeeded', 'failed', 'pending', 'severe'].includes(rawStatus)
       ? rawStatus
@@ -1517,8 +1652,7 @@ export function buildCardOutcomeView(
   const rawPayload = proposal.resultPayload ?? proposal.result
   const payload = isPlainRecord(rawPayload) ? rawPayload : undefined
   const stage =
-    proposal.stage ||
-    (typeof payload?.stage === 'string' ? payload.stage : '')
+    proposal.stage || (typeof payload?.stage === 'string' ? payload.stage : '')
   const st = (stage || '').trim()
 
   if (proposal.invalidated) {
@@ -1532,7 +1666,10 @@ export function buildCardOutcomeView(
       isProtectionOrVerifyPending: false,
     }
   }
-  if (st === 'not_sent' || (st === 'prepared' && proposal.status !== 'executing')) {
+  if (
+    st === 'not_sent' ||
+    (st === 'prepared' && proposal.status !== 'executing')
+  ) {
     const facts: CardOutcomeFact[] = []
     const sf = symbolFact(payload, language)
     if (sf) facts.push(sf)
@@ -1602,7 +1739,9 @@ export function buildCardOutcomeView(
     }
   }
   if (st === 'close_incomplete') {
-    const rem = isPlainRecord(payload?.remaining) ? payload.remaining : undefined
+    const rem = isPlainRecord(payload?.remaining)
+      ? payload.remaining
+      : undefined
     const filled =
       finiteNumber(rem?.filled_quantity) ??
       finiteNumber(payload?.filled_quantity)

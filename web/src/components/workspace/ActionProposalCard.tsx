@@ -125,8 +125,11 @@ function hasMissingTradeInfo(
   if (actionKind !== 'trade.execute') return false
   const actionRow = diff.find((d) => d.field === 'action')
   const actionCode = (actionRow?.after || '').trim()
-  if (actionRow && !KNOWN_TRADE_ACTIONS.has(actionCode)) return true
-  if (actionCode === 'update_stop_loss' || actionCode === 'update_take_profit') {
+  if (!actionRow || !KNOWN_TRADE_ACTIONS.has(actionCode)) return true
+  if (
+    actionCode === 'update_stop_loss' ||
+    actionCode === 'update_take_profit'
+  ) {
     return !isPositiveFiniteText(
       diff.find((d) => d.field === 'target_price')?.after
     )
@@ -138,8 +141,7 @@ function hasMissingTradeInfo(
     )
   }
   return !diff.some(
-    (d) =>
-      !TRADE_META_FIELDS.has(d.field) && isPositiveFiniteText(d.after)
+    (d) => !TRADE_META_FIELDS.has(d.field) && isPositiveFiniteText(d.after)
   )
 }
 
@@ -271,8 +273,7 @@ export function ActionProposalCard({
       ? Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000))
       : 0
   const isExpiredNow = expiresAtMs !== undefined && nowMs >= expiresAtMs
-  const canSubmit =
-    showActiveCountdown && !isExpiredNow && remainingSec > 0
+  const canSubmit = showActiveCountdown && !isExpiredNow && remainingSec > 0
 
   const forkOption = actionableOptions.find(
     (opt) => opt.key === 'fork_for_trader'
@@ -308,7 +309,11 @@ export function ActionProposalCard({
       return mountedFocusId
     }
     return ''
-  }, [forkOption?.target_trader_id, uniqueAffected, proposal.boundTargetTraderId])
+  }, [
+    forkOption?.target_trader_id,
+    uniqueAffected,
+    proposal.boundTargetTraderId,
+  ])
 
   const [selectedForkTraderId, setSelectedForkTraderId] =
     useState(pinnedForkTraderId)
@@ -401,9 +406,7 @@ export function ActionProposalCard({
   const forkTraderOptions = useMemo<SelectOption[]>(
     () =>
       uniqueAffected.map((tr) => {
-        const isDup = duplicateTraderNames.has(
-          (tr.trader_name || '').trim()
-        )
+        const isDup = duplicateTraderNames.has((tr.trader_name || '').trim())
         return {
           value: tr.trader_id,
           label: formatTraderLabel(tr),
@@ -462,13 +465,14 @@ export function ActionProposalCard({
       ) {
         continue
       }
-      if (showReasonAlert && errorCodeForReason && code === errorCodeForReason) {
+      if (
+        showReasonAlert &&
+        errorCodeForReason &&
+        code === errorCodeForReason
+      ) {
         continue
       }
-      if (
-        proposal.status !== 'pending' &&
-        DRAFT_OCCUPANCY_CODES.has(code)
-      ) {
+      if (proposal.status !== 'pending' && DRAFT_OCCUPANCY_CODES.has(code)) {
         continue
       }
       const key = warningKey(w)
@@ -546,9 +550,7 @@ export function ActionProposalCard({
       opt.style !== 'danger'
   )
 
-  const hasLargeOrderOption = options.some(
-    (opt) => opt.key === 'confirm_large'
-  )
+  const hasLargeOrderOption = options.some((opt) => opt.key === 'confirm_large')
 
   const statusKey = proposal.invalidated
     ? 'invalidated'
@@ -690,7 +692,8 @@ export function ActionProposalCard({
         <Badge
           data-testid="proposal-status-badge"
           variant={
-            proposal.status === 'confirmed' && outcome.isProtectionOrVerifyPending
+            proposal.status === 'confirmed' &&
+            outcome.isProtectionOrVerifyPending
               ? 'outline'
               : 'secondary'
           }
@@ -751,10 +754,7 @@ export function ActionProposalCard({
       )}
 
       {showAffected && (
-        <div
-          data-testid="proposal-affected-traders"
-          className="mt-2.5 min-w-0"
-        >
+        <div data-testid="proposal-affected-traders" className="mt-2.5 min-w-0">
           <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
             {t('copilotUi.card.affectedTraders', language)}
           </div>
@@ -904,9 +904,7 @@ export function ActionProposalCard({
                         ? 'default'
                         : 'secondary'
                 const forkTarget =
-                  option.target_trader_id ||
-                  selectedForkTraderId ||
-                  undefined
+                  option.target_trader_id || selectedForkTraderId || undefined
                 const disabled =
                   submittingKey !== null ||
                   (option.key === 'fork_for_trader' &&
@@ -946,10 +944,7 @@ export function ActionProposalCard({
                 data-testid="proposal-countdown"
                 className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
               >
-                <Clock
-                  className="h-3 w-3 shrink-0"
-                  aria-hidden="true"
-                />
+                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="break-words">
                   {t('copilotUi.card.expiresIn', language, {
                     m: countdownMinutes,
@@ -1109,9 +1104,7 @@ export function AccountClarificationCard({
             t('copilotUi.card.unnamedAccount', language)
           const secondary = [acc.name, acc.exchange]
             .map((s) => (s || '').trim())
-            .filter(
-              (s, i, arr) => s && s !== primary && arr.indexOf(s) === i
-            )
+            .filter((s, i, arr) => s && s !== primary && arr.indexOf(s) === i)
             .join(' · ')
           return (
             <li
