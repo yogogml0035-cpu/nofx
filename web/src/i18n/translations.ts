@@ -1191,19 +1191,11 @@ export const translations = {
 
     // Login Required Overlay
     loginRequired: {
-      title: 'SYSTEM ACCESS DENIED',
-      accessDenied: 'ACCESS DENIED',
-      subtitleWithFeature:
-        'Module "{featureName}" requires elevated privileges',
-      subtitleDefault: 'Authorization required for this module',
-      description:
-        'Initialize authentication protocol to unlock full system capabilities: AI Trader configuration and Strategy Market data streams.',
-      benefit1: 'AI Trader Control',
-      benefit2: 'HFT Strategy Market',
-      benefit4: 'Full System Visualization',
-      loginButton: 'EXECUTE LOGIN',
-      registerButton: 'REGISTER NEW ID',
-      abort: 'ABORT',
+      title: 'Sign in required',
+      subtitleWithFeature: 'Sign in to use {featureName}',
+      subtitleDefault: 'Sign in to continue',
+      loginButton: 'Sign in',
+      registerButton: 'Create account',
     },
 
     // Advanced Chart
@@ -1636,6 +1628,24 @@ export const translations = {
     faqCommunityPrompt:
       'Ask in the community or open an issue — both are answered by the people building NOFX.',
     faqTelegramCommunity: 'Telegram community',
+    setupConfigUnavailable:
+      'Unable to verify system status. Registration is closed until verified.',
+    setupConfigRetry: 'Retry',
+    faqAboutChartLabel: 'Chart attribution and license',
+    faqAboutCreatorText: 'Product creator: TradingView',
+    faqAboutApacheText: 'Licensed under Apache License 2.0:',
+    faqAboutTslibText:
+      'Incorporates parts of tslib (Microsoft Corporation) under BSD Zero Clause License.',
+    faqAboutCommunityTitle: 'Community links',
+    faqAboutCommunityNote:
+      'Community links point to external channels and do not by themselves identify this deployment source version.',
+    faqAboutLicenseTitle: 'Project license and source',
+    faqAboutLicenseText:
+      'Project source is licensed under AGPL-3.0 (see LICENSE in the repository). Before offering a modified version as a public network service, the operator must verify applicable license terms and corresponding source availability.',
+    faqAboutRiskTitle: 'Trading risk notice',
+    faqAboutRiskText:
+      'Digital asset and derivatives trading carries risk of principal loss. AI decisions and past performance do not guarantee returns. Check positions, protection orders, and open orders before trading.',
+    faqClearInput: 'Clear input',
     leadPnL: 'Lead P&L',
     decisionCard: {
       copyToClipboard: 'Copy to clipboard',
@@ -4176,18 +4186,11 @@ export const translations = {
 
     // Login Required Overlay
     loginRequired: {
-      title: '系统访问受限',
-      accessDenied: '访问被拒绝',
-      subtitleWithFeature: '访问「{featureName}」需要更高权限',
-      subtitleDefault: '此模块需要授权访问',
-      description:
-        '初始化身份验证协议以解锁完整系统功能：AI 交易员配置、策略市场数据流。',
-      benefit1: 'AI 交易员控制权',
-      benefit2: '高频策略核心市场',
-      benefit4: '全系统数据可视化',
-      loginButton: '执行登录指令',
-      registerButton: '注册新用户 ID',
-      abort: '中止操作',
+      title: '需要登录',
+      subtitleWithFeature: '登录后使用 {featureName}',
+      subtitleDefault: '登录后继续',
+      loginButton: '登录',
+      registerButton: '注册',
     },
 
     // Advanced Chart
@@ -4595,6 +4598,23 @@ export const translations = {
     faqEntries: '条',
     faqCommunityPrompt: '在社区提问或提交 issue，都会由 NOFX 的开发者回复。',
     faqTelegramCommunity: 'Telegram 社区',
+    setupConfigUnavailable: '无法核实系统状态，核实前不开放注册。',
+    setupConfigRetry: '重试',
+    faqAboutChartLabel: '图表归属与许可',
+    faqAboutCreatorText: '产品创作者：TradingView',
+    faqAboutApacheText: '基于 Apache License 2.0 许可：',
+    faqAboutTslibText:
+      '包含部分 tslib（Microsoft Corporation）代码，遵循 BSD Zero Clause License。',
+    faqAboutCommunityTitle: '社区入口',
+    faqAboutCommunityNote:
+      '社区链接指向外部渠道，不代表本部署对应的源码版本。',
+    faqAboutLicenseTitle: '项目许可与源码说明',
+    faqAboutLicenseText:
+      '项目源码遵循 AGPL-3.0（见仓库 LICENSE）。将修改版作为公开网络服务提供前，运营方须核实适用许可条款与对应源码获取方式。',
+    faqAboutRiskTitle: '交易风险提示',
+    faqAboutRiskText:
+      '数字资产及合约交易存在本金损失风险。AI 决策与历史表现不构成收益承诺。交易前请核对仓位、保护单和未成交委托。',
+    faqClearInput: '清除输入',
     leadPnL: '领先收益',
     decisionCard: {
       copyToClipboard: '复制到剪贴板',

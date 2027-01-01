@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   language: 'en' as 'en' | 'zh',
   config: { initialized: false } as Record<string, unknown>,
   register: vi.fn(),
+  refresh: vi.fn(),
 }))
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -17,8 +18,13 @@ vi.mock('../../contexts/LanguageContext', () => ({
   useLanguage: () => ({ language: h.language }),
 }))
 
-vi.mock('../../lib/config', () => ({
-  getSystemConfig: () => Promise.resolve(h.config),
+vi.mock('../../hooks/useSystemConfig', () => ({
+  useSystemConfig: () => ({
+    config: h.config,
+    loading: false,
+    error: null,
+    refresh: h.refresh,
+  }),
 }))
 
 vi.mock('sonner', () => ({

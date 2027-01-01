@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { RegistrationDisabled } from './RegistrationDisabled'
 import { LanguageProvider } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 const mockNavigate = vi.fn()
 
@@ -89,17 +90,15 @@ describe('RegistrationDisabled Component', () => {
     it('should have correct background color', () => {
       const { container } = renderComponent()
       const mainDiv = container.firstChild as HTMLElement
-      // Browser converts hex to rgb
-      expect(mainDiv.style.background).toMatch(
-        /rgb\(246,\s*248,\s*252\)|#f6f8fc/i
-      )
+      expect(mainDiv.className).toContain('bg-background')
+      expect(mainDiv.style.background).toBe('')
     })
 
     it('should have correct text color', () => {
       const { container } = renderComponent()
       const mainDiv = container.firstChild as HTMLElement
-      // Browser converts hex to rgb
-      expect(mainDiv.style.color).toMatch(/rgb\(25,\s*36,\s*52\)|#192434/i)
+      expect(mainDiv.className).toContain('text-foreground')
+      expect(mainDiv.style.color).toBe('')
     })
 
     it('should have centered layout', () => {
@@ -109,5 +108,35 @@ describe('RegistrationDisabled Component', () => {
       expect(mainDiv.className).toContain('items-center')
       expect(mainDiv.className).toContain('justify-center')
     })
+  })
+})
+
+describe('RegistrationDisabled retry (T13)', () => {
+  it('calls onRetry once without navigating and exposes closed testid', () => {
+    mockNavigate.mockClear()
+    const onRetry = vi.fn()
+    render(
+      <MemoryRouter>
+        <RegistrationDisabled onRetry={onRetry} />
+      </MemoryRouter>
+    )
+    expect(screen.getByTestId('registration-closed')).toBeInTheDocument()
+    fireEvent.click(
+      screen.getByRole('button', { name: t('setupConfigRetry', 'en') })
+    )
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  it('omits retry button when onRetry is not provided', () => {
+    render(
+      <MemoryRouter>
+        <RegistrationDisabled />
+      </MemoryRouter>
+    )
+    expect(
+      screen.queryByRole('button', { name: t('setupConfigRetry', 'en') })
+    ).toBeNull()
+    expect(screen.getByTestId('registration-closed')).toBeInTheDocument()
   })
 })
