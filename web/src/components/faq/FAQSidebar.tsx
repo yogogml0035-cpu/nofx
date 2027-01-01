@@ -15,30 +15,29 @@ export function FAQSidebar({
   onItemClick,
 }: FAQSidebarProps) {
   return (
-    <nav
-      className="sticky top-24 h-[calc(100vh-120px)] overflow-y-auto pr-2"
-      style={{ scrollbarWidth: 'thin', scrollbarColor: '#edf1f7 transparent' }}
-    >
+    <nav className="sticky top-24 h-[calc(100vh-120px)] overflow-y-auto pr-2">
       <div className="space-y-5">
         {categories.map((category) => (
           <div key={category.id}>
             <div className="mb-2 flex items-center gap-2 px-2">
-              <category.icon className="h-3.5 w-3.5 text-nofx-gold" />
-              <h3 className="font-sans text-[11px] font-bold tracking-normal text-nofx-gold">
+              <category.icon className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <h3 className="font-sans text-xs font-semibold text-foreground">
                 {t(category.titleKey, language)}
               </h3>
             </div>
-            <ul className="space-y-0.5 border-l border-[rgba(25,36,52,0.12)]">
+            <ul className="space-y-0.5 border-l border-border">
               {category.items.map((item) => {
                 const isActive = activeItemId === item.id
                 return (
                   <li key={item.id}>
                     <button
+                      type="button"
+                      aria-current={isActive ? 'true' : undefined}
                       onClick={() => onItemClick(category.id, item.id)}
                       className={`-ml-px w-full border-l-2 py-1.5 pl-3 pr-2 text-left text-[13px] leading-5 transition-colors ${
                         isActive
-                          ? 'border-nofx-gold bg-nofx-gold/5 font-medium text-nofx-text'
-                          : 'border-transparent text-nofx-text-muted hover:border-nofx-gold/40 hover:text-nofx-text'
+                          ? 'border-primary bg-accent font-medium text-foreground'
+                          : 'border-transparent text-muted-foreground hover:border-primary/40 hover:text-foreground'
                       }`}
                     >
                       {t(item.questionKey, language)}

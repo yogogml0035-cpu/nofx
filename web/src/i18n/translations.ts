@@ -753,7 +753,7 @@ export const translations = {
 
     faqMultipleTraders: 'Can I run multiple traders?',
     faqMultipleTradersAnswer:
-      'Yes! NOFX supports running 20+ concurrent traders. Each trader can have different: AI model, exchange account, strategy, decision interval. Use this to A/B test strategies, compare AI models, or diversify across exchanges. Monitor all traders on the Competition page.',
+      'Yes! NOFX supports running 20+ concurrent traders. Each trader can have different: AI model, exchange account, strategy, decision interval. Use this to A/B test strategies, compare AI models, or diversify across exchanges. Monitor all traders in the workspace overview.',
 
     faqAICosts: 'How much do AI API calls cost?',
     faqAICostsAnswer:
@@ -814,10 +814,6 @@ export const translations = {
     faqStrategyStudioAnswer:
       'Strategy Studio is a visual strategy builder where you configure: 1) Coin Sources - which cryptocurrencies to trade (hand-picked Gate perpetual list); 2) Technical Indicators - EMA, MACD, RSI, ATR, Volume, Open Interest, Funding Rate; 3) Risk Controls - leverage limits, position sizing, margin caps; 4) Custom Prompts - specific instructions for AI. No coding required.',
 
-    faqCompetitionMode: 'What is Competition Mode?',
-    faqCompetitionModeAnswer:
-      'Competition page shows a real-time leaderboard of all your traders. Compare: ROI, P&L, Sharpe ratio, win rate, number of trades. Use this to A/B test different AI models, strategies, or configurations. Traders can be marked as "Show in Competition" to appear on the leaderboard.',
-
     faqChainOfThought: 'What is Chain of Thought (CoT)?',
     faqChainOfThoughtAnswer:
       "Chain of Thought is the AI's reasoning process, visible in decision logs. The AI explains its thinking in 4 steps: 1) Current position analysis; 2) Account risk assessment; 3) Market opportunity evaluation; 4) Final decision rationale. This transparency helps you understand WHY the AI made each decision, useful for improving strategies.",
@@ -825,7 +821,7 @@ export const translations = {
     // ===== AI MODELS =====
     faqWhichAIModelBest: 'Which AI model should I use?',
     faqWhichAIModelBestAnswer:
-      'Recommended: DeepSeek for best cost/performance ratio ($0.10-0.50/day). Alternatives: OpenAI for best reasoning but expensive ($2-5/day); Claude for nuanced analysis; Qwen for competitive pricing. You can run multiple traders with different models to compare. Check the Competition page to see which performs best for your strategy.',
+      'Recommended: DeepSeek for best cost/performance ratio ($0.10-0.50/day). Alternatives: OpenAI for best reasoning but expensive ($2-5/day); Claude for nuanced analysis; Qwen for competitive pricing. You can run multiple traders with different models to compare. Compare their performance in the workspace overview to see which fits your strategy.',
 
     faqCustomAIAPI: 'Can I use a custom AI API?',
     faqCustomAIAPIAnswer:
@@ -837,7 +833,7 @@ export const translations = {
 
     faqCompareAIModels: 'How do I compare different AI models?',
     faqCompareAIModelsAnswer:
-      'Create multiple traders with different AI models but same strategy/exchange. Run them simultaneously and compare on Competition page. Metrics to watch: ROI, win rate, Sharpe ratio, max drawdown.',
+      'Create multiple traders with different AI models but same strategy/exchange. Run them simultaneously and compare their overview metrics. Metrics to watch: ROI, win rate, Sharpe ratio, max drawdown.',
 
     // ===== CONTRIBUTING =====
     faqHowToContribute: 'How can I contribute to NOFX?',
@@ -3756,7 +3752,7 @@ export const translations = {
 
     faqMultipleTraders: '可以运行多个交易员吗？',
     faqMultipleTradersAnswer:
-      '可以！NOFX 支持运行 20+ 个并发交易员。每个交易员可以有不同的：AI 模型、交易所账户、策略、决策间隔。用于 A/B 测试策略、比较 AI 模型或跨交易所分散风险。在竞赛页面监控所有交易员。',
+      '可以！NOFX 支持运行 20+ 个并发交易员。每个交易员可以有不同的：AI 模型、交易所账户、策略、决策间隔。用于 A/B 测试策略、比较 AI 模型或跨交易所分散风险。在工作台总览中监控所有交易员。',
 
     faqAICosts: 'AI API 调用费用是多少？',
     faqAICostsAnswer:
@@ -3817,10 +3813,6 @@ export const translations = {
     faqStrategyStudioAnswer:
       '策略工作室是可视化策略构建器，您可以配置：1）币种来源 - 交易哪些加密货币（手工挑选的 Gate 永续清单）；2）技术指标 - EMA、MACD、RSI、ATR、成交量、持仓量、资金费率；3）风控 - 杠杆限制、仓位大小、保证金上限；4）自定义提示词 - AI 的特定指令。无需编程。',
 
-    faqCompetitionMode: '什么是竞赛模式？',
-    faqCompetitionModeAnswer:
-      '竞赛页面显示所有交易员的实时排行榜。比较：ROI、盈亏、夏普比率、胜率、交易次数。用于 A/B 测试不同 AI 模型、策略或配置。交易员可标记为"在竞赛中显示"以出现在排行榜上。',
-
     faqChainOfThought: '什么是思维链（CoT）？',
     faqChainOfThoughtAnswer:
       '思维链是 AI 的推理过程，可在决策日志中查看。AI 分 4 步解释思考：1）当前持仓分析；2）账户风险评估；3）市场机会评估；4）最终决策理由。这种透明度帮助您理解 AI 为什么做出每个决策，有助于改进策略。',
@@ -3828,7 +3820,7 @@ export const translations = {
     // ===== AI 模型 =====
     faqWhichAIModelBest: '应该使用哪个 AI 模型？',
     faqWhichAIModelBestAnswer:
-      '推荐：DeepSeek 性价比最高（每天 $0.10-0.50）。备选：OpenAI 推理能力最强但贵（每天 $2-5）；Claude 适合细致分析；Qwen 价格有竞争力。您可以运行多个交易员使用不同模型进行比较。查看竞赛页面看哪个对您的策略表现最好。',
+      '推荐：DeepSeek 性价比最高（每天 $0.10-0.50）。备选：OpenAI 推理能力最强但贵（每天 $2-5）；Claude 适合细致分析；Qwen 价格有竞争力。您可以运行多个交易员使用不同模型进行比较。在工作台总览中比较表现，找出最适合您策略的模型。',
 
     faqCustomAIAPI: '可以使用自定义 AI API 吗？',
     faqCustomAIAPIAnswer:
@@ -3840,7 +3832,7 @@ export const translations = {
 
     faqCompareAIModels: '如何比较不同 AI 模型？',
     faqCompareAIModelsAnswer:
-      '创建多个交易员，使用不同 AI 模型但相同策略/交易所。同时运行并在竞赛页面比较。关注指标：ROI、胜率、夏普比率、最大回撤。',
+      '创建多个交易员，使用不同 AI 模型但相同策略/交易所。同时运行并在工作台总览中比较。关注指标：ROI、胜率、夏普比率、最大回撤。',
 
     // ===== 参与贡献 =====
     faqHowToContribute: '如何为 NOFX 做贡献？',
