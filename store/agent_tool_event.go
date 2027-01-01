@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"nofx/harness"
 )
@@ -116,6 +117,25 @@ var (
 	toolHexRe  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
+func toolSafeIdentifier(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	s = harness.ScanCredentials(s).Redacted
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	r := []rune(s)
+	if maxRunes > 0 && len(r) > maxRunes {
+		s = string(r[:maxRunes])
+	}
+	return strings.TrimSpace(s)
+}
+
 func toolSafeShortLabel(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -173,8 +193,12 @@ func extractToolAccountChoices(biz map[string]any) []AgentAccountChoice {
 		name, _ := m["name"].(string)
 		accName, _ := m["account_name"].(string)
 		testnet, _ := m["testnet"].(bool)
+		cleanExID := toolSafeIdentifier(exID, 64)
+		if cleanExID == "" {
+			continue
+		}
 		out = append(out, AgentAccountChoice{
-			ExchangeID:  toolSafeShortLabel(exID, 64),
+			ExchangeID:  cleanExID,
 			Exchange:    toolSafeShortLabel(exType, 40),
 			Name:        toolSafeShortLabel(name, 80),
 			AccountName: toolSafeShortLabel(accName, 80),
