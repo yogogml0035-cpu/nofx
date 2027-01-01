@@ -1,0 +1,48 @@
+{
+  "exchange": "gate",
+  "symbols": [
+    {
+      "symbol": "BTCUSDT",
+      "display": "BTC/USDT",
+      "name": "Bitcoin",
+      "category": "crypto",
+      "exchange": "gate",
+      "volume_24h": 1200000000,
+      "mark_price": 98500,
+      "funding_rate": 0.0001,
+      "change_24h_pct": 2.4,
+      "prev_day_price": 96191.40625,
+      "maxLeverage": 100,
+      "sz_decimals": 3
+    },
+    {
+      "symbol": "ETHUSDT",
+      "display": "ETH/USDT",
+      "name": "Ethereum",
+      "category": "crypto",
+      "exchange": "gate",
+      "volume_24h": 1200000000,
+      "mark_price": 3400,
+      "funding_rate": 0.0001,
+      "change_24h_pct": 1.6,
+      "prev_day_price": 3346.4566929133857,
+      "maxLeverage": 100,
+      "sz_decimals": 3
+    },
+    {
+      "symbol": "SOLUSDT",
+      "display": "SOL/USDT",
+      "name": "Solana",
+      "category": "crypto",
+      "exchange": "gate",
+      "volume_24h": 1200000000,
+      "mark_price": 190,
+      "funding_rate": 0.0001,
+      "change_24h_pct": -0.8,
+      "prev_day_price": 191.53225806451613,
+      "maxLeverage": 100,
+      "sz_decimals": 3
+    }
+  ],
+  "count": 3
+}

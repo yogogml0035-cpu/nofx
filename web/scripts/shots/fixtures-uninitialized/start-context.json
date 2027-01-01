@@ -1,0 +1,207 @@
+{
+  "trader_id": "t01-trader-0001",
+  "context_id": "ctx-shot-handover-001",
+  "request_id": "req-shot-handover-001",
+  "created_at": 1766916000000,
+  "expires_at": 1893456000000,
+  "valid_for_seconds": 60,
+  "strategy": {
+    "id": "t01-strategy-0001",
+    "version": 3
+  },
+  "positions": [
+    {
+      "lifecycle_id": "lc-btc-pending",
+      "symbol": "BTCUSDT",
+      "contract": "BTCUSDT",
+      "side": "long",
+      "quantity": 0.01,
+      "entry_price": 98000,
+      "mark_price": 98500,
+      "mark_time": 1766916000000,
+      "origin": "external",
+      "protection": {
+        "status": "tp_only",
+        "stop_loss": 0,
+        "take_profit": 102000,
+        "coverage_valid": false,
+        "take_profit_order_id": "synthetic-take-1",
+        "readable": true,
+        "reason": "stop loss missing"
+      },
+      "pending_orders": [
+        {
+          "order_id": "ord-shot-101",
+          "side": "BUY",
+          "type": "LIMIT",
+          "price": 97000,
+          "stop_price": 0,
+          "quantity": 0.005,
+          "reduce_only": false,
+          "worst_case_exposure": 485
+        }
+      ],
+      "permissions": {
+        "visible": true,
+        "manage": false,
+        "add_risk": true
+      },
+      "restriction": {
+        "type": "",
+        "until": 0,
+        "active": false
+      },
+      "handover": {
+        "candidate": true,
+        "default": "",
+        "choices": ["add_protection", "close", "manual_only"]
+      },
+      "exposure_known": true,
+      "conflict_pending": true,
+      "worst_case_exposure": 1470
+    },
+    {
+      "lifecycle_id": "lc-eth-pred",
+      "symbol": "ETHUSDT",
+      "contract": "ETHUSDT",
+      "side": "short",
+      "quantity": 1,
+      "entry_price": 3200,
+      "mark_price": 3180,
+      "mark_time": 1766916000000,
+      "origin": "predecessor",
+      "predecessor_trader_id": "prev-trader-9999",
+      "protection": {
+        "status": "both_active",
+        "stop_loss": 3350,
+        "take_profit": 2950,
+        "coverage_valid": true,
+        "stop_loss_order_id": "sl-eth-1",
+        "take_profit_order_id": "tp-eth-1",
+        "readable": true
+      },
+      "pending_orders": [],
+      "permissions": {
+        "visible": true,
+        "manage": true,
+        "add_risk": false
+      },
+      "restriction": {
+        "type": "",
+        "until": 0,
+        "active": false
+      },
+      "handover": {
+        "candidate": true,
+        "default": "take_over",
+        "choices": ["take_over", "manual_only", "close"]
+      },
+      "exposure_known": true,
+      "conflict_pending": false,
+      "worst_case_exposure": 3180
+    },
+    {
+      "lifecycle_id": "lc-sol-notouch",
+      "symbol": "SOLUSDT",
+      "contract": "SOLUSDT",
+      "side": "long",
+      "quantity": 10,
+      "entry_price": 180,
+      "mark_price": 182,
+      "mark_time": 1766916000000,
+      "origin": "external",
+      "protection": {
+        "status": "sl_only",
+        "stop_loss": 170,
+        "take_profit": 0,
+        "coverage_valid": true,
+        "stop_loss_order_id": "sl-sol-1",
+        "readable": true
+      },
+      "pending_orders": [],
+      "permissions": {
+        "visible": true,
+        "manage": false,
+        "add_risk": true
+      },
+      "restriction": {
+        "type": "no_touch",
+        "until": 1893459600000,
+        "active": true
+      },
+      "handover": {
+        "candidate": false,
+        "default": "manual_only",
+        "choices": ["manual_only"]
+      },
+      "exposure_known": true,
+      "conflict_pending": false,
+      "worst_case_exposure": 1820
+    },
+    {
+      "lifecycle_id": "lc-avax-manual",
+      "symbol": "AVAXUSDT",
+      "contract": "AVAXUSDT",
+      "side": "long",
+      "quantity": 5,
+      "entry_price": 40,
+      "mark_price": 41,
+      "mark_time": 1766916000000,
+      "origin": "external",
+      "protection": {
+        "status": "sl_only",
+        "stop_loss": 36,
+        "take_profit": 0,
+        "coverage_valid": true,
+        "stop_loss_order_id": "sl-avax-1",
+        "readable": true
+      },
+      "pending_orders": [],
+      "permissions": {
+        "visible": true,
+        "manage": false,
+        "add_risk": true
+      },
+      "restriction": {
+        "type": "manual_only",
+        "until": 0,
+        "active": true
+      },
+      "handover": {
+        "candidate": false,
+        "default": "manual_only",
+        "choices": ["manual_only"]
+      },
+      "exposure_known": true,
+      "conflict_pending": false,
+      "worst_case_exposure": 205
+    }
+  ],
+  "risk": {
+    "exposure_known": true,
+    "add_risk_allowed": true,
+    "position_notional": 6190,
+    "pending_worst_case_notional": 485,
+    "total_notional": 6675,
+    "by_symbol": {
+      "BTCUSDT": 985,
+      "ETHUSDT": 3180,
+      "SOLUSDT": 1820,
+      "AVAXUSDT": 205
+    }
+  },
+  "decisions_required": true,
+  "account": {
+    "account_key": "gate:9001",
+    "exposure_known": true,
+    "position_notional": 6190,
+    "pending_worst_case_notional": 485,
+    "total_notional": 6675,
+    "by_symbol": {
+      "BTCUSDT": 985,
+      "ETHUSDT": 3180,
+      "SOLUSDT": 1820,
+      "AVAXUSDT": 205
+    }
+  }
+}
