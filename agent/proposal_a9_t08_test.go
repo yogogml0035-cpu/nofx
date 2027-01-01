@@ -38,6 +38,8 @@ func t08A9SetupEnv(t *testing.T, st *store.Store) *t08A9Env {
 
 	tm := manager.NewTraderManager()
 	t.Cleanup(func() {
+		drainAgentTraderManager(tm)
+		revokeAgentTraderAuthorities(tm, "trader-a-running", "trader-a-stopped")
 		running := tm.GetAllTraders()
 		for _, tr := range running {
 			tr.Stop()

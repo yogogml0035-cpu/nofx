@@ -27,7 +27,7 @@ type teardownDrainBlockingStub struct {
 }
 
 func (s *teardownDrainBlockingStub) GetPositions() ([]map[string]interface{}, error) { return nil, nil }
-func (s *teardownDrainBlockingStub) ClearPositionsCache()                             {}
+func (s *teardownDrainBlockingStub) ClearPositionsCache()                            {}
 
 func (s *teardownDrainBlockingStub) SyncOrdersFromGate(traderID, _, _ string, st *store.Store) error {
 	s.inOnce.Do(func() { close(s.entered) })

@@ -42,6 +42,8 @@ func newProposalTestEnv(t *testing.T) *proposalTestEnv {
 
 	tm := manager.NewTraderManager()
 	t.Cleanup(func() {
+		drainAgentTraderManager(tm)
+		revokeAgentTraderAuthorities(tm, "trader-a-running", "trader-a-stopped")
 		running := tm.GetAllTraders()
 		for _, tr := range running {
 			tr.Stop()
