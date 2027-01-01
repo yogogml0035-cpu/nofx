@@ -99,6 +99,15 @@ describe('ActionProposalCard', () => {
       proposal: makeProposal({
         action_kind: 'trade.execute',
         target_name: 'BTCUSDT',
+        diff: [
+          { field: 'action', before: '', after: 'open_long' },
+          { field: 'notional', before: '', after: '25000', unit: 'USDT' },
+          {
+            field: 'risk_control.btc_eth_max_leverage',
+            before: '5',
+            after: '10',
+          },
+        ],
         warnings: [{ code: 'large_order_review', params: { notional: '25000' } }],
         options: [
           {
@@ -2038,6 +2047,96 @@ describe('T10 R2 AC-02 trade size guard and same-name account disambiguation', (
     })
     expect(
       within(card).getByRole('button', { name: '确认执行' })
+    ).toHaveProperty('disabled', false)
+  })
+
+  it('blocks trade.execute when diff omits action row even with positive size', () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined)
+    const { card } = renderCardWithEl({
+      proposal: makeProposal({
+        action_kind: 'trade.execute',
+        target_name: 'BTCUSDT',
+        diff: tradeDiff([
+          { field: 'quantity', before: '', after: '0.1' },
+          { field: 'notional', before: '', after: '500.00', unit: 'USDT' },
+        ]),
+        options: [{ key: 'confirm' }, { key: 'cancel' }],
+      }),
+      language: 'zh',
+      onResolve,
+    })
+    const confirm = within(card).queryByRole('button', { name: '确认执行' })
+    expect(confirm === null || confirm.hasAttribute('disabled')).toBe(true)
+    expect(within(card).getByText('信息不足，无法确认')).toBeInTheDocument()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+    expect(onResolve).not.toHaveBeenCalled()
+  })
+
+  it('blocks trade.execute when action is unknown or update_stop_loss lacks positive target_price', () => {
+    for (const diff of [
+      tradeDiff([
+        { field: 'action', before: '', after: 'teleport_position' },
+        { field: 'quantity', before: '', after: '1' },
+      ]),
+      tradeDiff([
+        { field: 'action', before: '', after: 'update_stop_loss' },
+        { field: 'target_price', before: '3000', after: '0' },
+      ]),
+    ]) {
+      const { card, unmount } = renderCardWithEl({
+        proposal: makeProposal({
+          action_kind: 'trade.execute',
+          target_name: 'BTCUSDT',
+          diff,
+          options: [{ key: 'confirm' }, { key: 'cancel' }],
+        }),
+        language: 'zh',
+      })
+      const confirm = within(card).queryByRole('button', { name: '确认执行' })
+      expect(confirm === null || confirm.hasAttribute('disabled')).toBe(true)
+      expect(within(card).getByText('信息不足，无法确认')).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('allows open_long with notional and update_stop_loss with positive target_price', async () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined)
+    const openCard = renderCardWithEl({
+      proposal: makeProposal({
+        proposal_id: 'prop-w03-open',
+        action_kind: 'trade.execute',
+        target_name: 'BTCUSDT',
+        diff: tradeDiff([
+          { field: 'action', before: '', after: 'open_long' },
+          { field: 'notional', before: '', after: '500.00', unit: 'USDT' },
+        ]),
+        options: [{ key: 'confirm' }, { key: 'cancel' }],
+      }),
+      language: 'zh',
+      onResolve,
+    })
+    const openBtn = within(openCard.card).getByRole('button', {
+      name: '确认执行',
+    })
+    expect(openBtn).toHaveProperty('disabled', false)
+    fireEvent.click(openBtn)
+    await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1))
+
+    const slCard = renderCardWithEl({
+      proposal: makeProposal({
+        proposal_id: 'prop-w03-sl',
+        action_kind: 'trade.execute',
+        target_name: 'BTCUSDT',
+        diff: tradeDiff([
+          { field: 'action', before: '', after: 'update_stop_loss' },
+          { field: 'target_price', before: '3000', after: '3128.4' },
+        ]),
+        options: [{ key: 'confirm' }, { key: 'cancel' }],
+      }),
+      language: 'zh',
+    })
+    expect(
+      within(slCard.card).getByRole('button', { name: '确认执行' })
     ).toHaveProperty('disabled', false)
   })
 

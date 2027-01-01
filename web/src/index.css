@@ -121,10 +121,6 @@ body {
   z-index: 9999;
 }
 
-/*
- * Light toast surface. Sonner renders in a portal at the document root,
- * so explicit card and border colors keep toasts readable everywhere.
- */
 .nofx-toast {
   background: #f6f8fc !important;
   border: 1px solid #e1e7f0 !important;

@@ -202,6 +202,22 @@ export function buildPositionCoverageDisplay(
       ...v,
       coveredText,
     })
+    const hasFullSideQty =
+      coveredQty !== null &&
+      qty !== null &&
+      coveredQty + 1e-9 >= qty * (1 - 1e-6)
+    const hasSideProof =
+      hasFullSideQty || sideIssues.some((i) => i.code === 'coverage_short')
+    const hasOtherSideUnreadable = issues.some(
+      (i) =>
+        i &&
+        i.code === 'unreadable_quantity' &&
+        (i.params?.kind === 'stop_loss' || i.params?.kind === 'take_profit') &&
+        i.params?.kind !== kind
+    )
+    const globalUnreadableFallback =
+      pos.protection_status === 'unreadable' &&
+      (!hasSideProof || !hasOtherSideUnreadable)
 
     if (
       globalNotCaptured ||
@@ -215,8 +231,8 @@ export function buildPositionCoverageDisplay(
     }
 
     if (
-      pos.protection_status === 'unreadable' ||
       lpUnreadable ||
+      globalUnreadableFallback ||
       sideIssues.some((i) => i.code === 'unreadable_quantity')
     ) {
       return withMeta({

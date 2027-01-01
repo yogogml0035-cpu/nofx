@@ -30,6 +30,7 @@ import type {
   AIModel,
   APIProtocol,
   ExchangeAccountState,
+  ExchangeAccountStatus,
   ReasoningEffort,
 } from '../types'
 import { formatTokenLimit } from '../lib/tokenLimits'
@@ -72,6 +73,19 @@ const PROTOCOL_BADGE_KEYS: Record<APIProtocol, string> = {
   openai_responses: 'settings.modelProtocolBadgeResponses',
   openai_chat_completions: 'settings.modelProtocolBadgeChatCompletions',
   anthropic_messages: 'settings.modelProtocolBadgeMessages',
+}
+
+const EXCHANGE_ACCOUNT_STATUS_KEYS: Record<ExchangeAccountStatus, string> = {
+  ok: 'settings.active',
+  disabled: 'settings.accountStatusDisabled',
+  missing_credentials: 'settings.modelMissingCredentials',
+  invalid_credentials: 'settings.accountStatusInvalidCredentials',
+  permission_denied: 'settings.accountStatusPermissionDenied',
+  unavailable: 'settings.accountStatusUnavailable',
+}
+function exchangeStatusLabelKey(status: ExchangeAccountStatus): string {
+  const key: string | undefined = EXCHANGE_ACCOUNT_STATUS_KEYS[status]
+  return key || 'settings.accountStatusUnknown'
 }
 
 // Same verdict as NOFXi: an absent usable flag is not usable, so an enabled
@@ -771,7 +785,11 @@ export function SettingsPage() {
                                 </>
                               ) : (
                                 <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-foreground">
-                                  {t('settings.balanceUnavailable', language)} {accountState.status}
+                                  {t('settings.balanceUnavailable', language)}{' '}
+                                  {t(
+                                    exchangeStatusLabelKey(accountState.status),
+                                    language
+                                  )}
                                 </span>
                               )}
                             </span>

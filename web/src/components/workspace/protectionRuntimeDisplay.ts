@@ -163,12 +163,15 @@ function mapReasonItem(
         tone: 'warning',
       }
     case 'position_read_failed':
-    case 'protection_read_failed':
+    case 'protection_read_failed': {
+      const base = t('workspace.keeper.readFailed', language)
+      const symbol = params?.symbol?.trim()
       return {
         key: '',
-        text: t('workspace.keeper.readFailed', language),
+        text: symbol ? `${base} · ${symbol}` : base,
         tone: 'danger',
       }
+    }
     case 'push_disconnected':
       return null
     case 'missing':
@@ -180,12 +183,15 @@ function mapReasonItem(
         text: coverageReasonLabel(code, params, language),
         tone: 'warning',
       }
-    case 'not_captured':
+    case 'not_captured': {
+      const base = t('workspace.keeper.notCaptured', language)
+      const symbol = params?.symbol?.trim()
       return {
         key: '',
-        text: t('workspace.keeper.notCaptured', language),
+        text: symbol ? `${base} · ${symbol}` : base,
         tone: 'neutral',
       }
+    }
     default:
       return {
         key: '',

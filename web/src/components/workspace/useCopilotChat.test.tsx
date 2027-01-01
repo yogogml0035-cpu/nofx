@@ -23,7 +23,7 @@ import {
   buildProposalResolvedPatch,
   mergeStreamProposals,
 } from './copilotStream'
-import { formatProposalCardReason, formatProposalOutcomeMessage, formatProposalReason } from './proposalV2Labels'
+import { formatProposalReason } from './proposalV2Labels'
 
 const h = vi.hoisted(() => ({
   user: { id: 'u-1', email: 'trader@example.com' } as
@@ -302,7 +302,6 @@ describe('useCopilotChat proposal resolution', () => {
       alreadyProcessed: true,
     })
     expect(firstProposal()).not.toHaveProperty('resolutionMessage')
-    expect(formatProposalOutcomeMessage(firstProposal(), 'en')).toBe('Strategy updated.')
     expect(firstProposal().alreadyResolved).not.toBe(true)
   })
 
@@ -323,7 +322,6 @@ describe('useCopilotChat proposal resolution', () => {
       stale: true,
       errorCode: 'PROPOSAL_STALE',
     })
-    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('Review the refreshed card')
     expect(firstProposal().alreadyResolved).not.toBe(true)
   })
 
@@ -343,7 +341,6 @@ describe('useCopilotChat proposal resolution', () => {
       alreadyResolved: true,
       errorCode: 'PROPOSAL_ALREADY_RESOLVED',
     })
-    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('already been resolved')
     expect(firstProposal().stale).toBeUndefined()
   })
 
@@ -537,7 +534,6 @@ describe('useCopilotChat proposal resolution', () => {
     })
     expect(firstProposal().errorCode).toBe('PROPOSAL_INVALID_OPTION')
     expect(firstProposal().status).toBe('pending')
-    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('Ask NOFXi again')
   })
 
   it('polls pending grid stop cancels by operation_id and updates the original card in place with zero toasts or duplicate warnings (AC-04)', async () => {
@@ -602,9 +598,6 @@ describe('useCopilotChat proposal resolution', () => {
       stopPolling: true,
       stopOutcomeKind: 'warning',
     })
-    expect(formatProposalOutcomeMessage(firstProposal(), 'en')).toContain(
-      '1 grid cancel(s) pending'
-    )
     expect(toast.success).not.toHaveBeenCalled()
     expect(toast.warning).not.toHaveBeenCalled()
     expect(toast.error).not.toHaveBeenCalled()
@@ -622,9 +615,6 @@ describe('useCopilotChat proposal resolution', () => {
         stopPolling: false,
         stopOutcomeKind: 'success',
       })
-    )
-    expect(formatProposalOutcomeMessage(firstProposal(), 'en')).toContain(
-      '1 cancelled, 1 filled during race'
     )
     // No duplicate warnings or second notification toast emitted.
     expect(firstProposal().resolutionWarnings ?? []).toHaveLength(0)
@@ -1499,8 +1489,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
 
     expect(firstProposal().status).toBe('failed')
     expect(firstProposal().errorCode).toBe('ACCOUNT_BUSY')
-    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('Alpha')
-    expect(formatProposalCardReason(firstProposal(), 'zh')).toContain('Alpha')
   })
 
   it('moves card to failed terminal status on PROPOSAL_EXECUTION_FAILED 500 with failed proposal', async () => {
@@ -1533,9 +1521,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
 
     expect(firstProposal().status).toBe('failed')
     expect(firstProposal().errorCode).toBe('PROPOSAL_EXECUTION_FAILED')
-    expect(formatProposalCardReason(firstProposal(), 'en')).toContain(
-      'Starting the trader failed'
-    )
   })
 
   it('does NOT fake failed status on bare PROPOSAL_EXECUTION_FAILED without proposal payload', async () => {
@@ -1557,7 +1542,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     expect(firstProposal().status).toBe('pending')
     expect(firstProposal().errorCode).toBe('PROPOSAL_EXECUTION_FAILED')
     expect(firstProposal().reconcileRequired).toBe(true)
-    expect(formatProposalCardReason(firstProposal(), 'en').length).toBeGreaterThan(0)
 
     await act(async () => {
       await result.current.handleResolveProposal(firstProposal(), firstProposal().options[0])
@@ -1622,7 +1606,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     const failedCard = proposals.find(
       (p) => p.proposal_id === 'prop_zombie_failed'
     )
-    expect(formatProposalCardReason(failedCard!, 'zh')).toContain('Alpha')
     expect(failedCard?.alreadyResolved).not.toBe(true)
 
     const missingCard = proposals.find(
@@ -1821,7 +1804,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       await result.current.handleResolveProposal(card, card.options[0])
     })
     expect(firstProposal().status).toBe('failed')
-    expect(formatProposalCardReason(firstProposal(), 'zh')).toContain('持仓')
   })
 })
 

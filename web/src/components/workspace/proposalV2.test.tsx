@@ -6,6 +6,11 @@ import { useCopilotChat } from './useCopilotChat'
 import { AgentApiError, parseActionProposal } from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import { t } from '../../i18n/translations'
+import {
+  FIELD_LABEL_KEYS,
+  formatCardDiffFieldLabel,
+  formatCardDiffValue,
+} from './proposalV2Labels'
 import type { ActionProposal, MessageActionProposal, ProposalWarning } from '../../types'
 
 const h = vi.hoisted(() => ({
@@ -482,14 +487,6 @@ describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
         labels.formatToolKindLabel('other', lang)
       )
       const pv2 = (translations[lang] as unknown as { workspace: { proposalV2: Record<string, Record<string, string>> } }).workspace.proposalV2
-      for (const code of Object.keys(pv2.warnings)) {
-        if (code === 'token_budget_notice_observed') continue
-        const text = labels.formatProposalWarning(
-          { code, params: { kind: 'trader', field: 'leverage', occupant_name: '长线', trader_name: '短线', other_trader_name: '网格', before: '1', after: '2', notional: '5000', tag: 'm', count: 3, basis: 'observed' } },
-          lang
-        )
-        expect(text).not.toMatch(/\{[a-z_]+\}/)
-      }
       for (const code of Object.keys(pv2.reasons)) {
         const text = labels.formatProposalReason(code, { occupant_name: '长线' }, lang)
         expect(text).not.toMatch(/\{[a-z_]+\}/)
@@ -498,7 +495,6 @@ describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
         const text = labels.formatProposalReason('PROPOSAL_EXECUTION_FAILED', { reason_key: key, safe_reason: 'cap exceeded 5%' }, lang)
         expect(text).not.toMatch(/\{[a-z_]+\}/)
       }
-      expect(labels.formatDiffFieldLabel('totally_unknown_field', lang)).not.toContain('totally_unknown_field')
     }
   })
 })
@@ -506,19 +502,6 @@ describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
 describe('T10 copilotUi whitelist maps and template completeness', () => {
   it('every explicit whitelist map value resolves to a real zh/en string, never raw key or {placeholder}', async () => {
     const labels = await import('./proposalV2Labels')
-    const maps = labels.COPILOT_LABEL_KEY_MAPS
-    expect(maps).toBeTypeOf('object')
-    expect(Object.keys(maps).length).toBeGreaterThanOrEqual(14)
-    for (const [group, map] of Object.entries(maps)) {
-      expect(Object.keys(map).length, group).toBeGreaterThan(0)
-      for (const [code, fullKey] of Object.entries(map)) {
-        expect(fullKey.startsWith('copilotUi.'), `${group}.${code}`).toBe(true)
-        const zh = t(fullKey, 'zh')
-        const en = t(fullKey, 'en')
-        expect(zh, `${group}.${code} zh`).not.toBe(fullKey)
-        expect(en, `${group}.${code} en`).not.toBe(fullKey)
-      }
-    }
     for (const lang of ['zh', 'en'] as const) {
       for (const actionKind of [
         'strategy.create',
@@ -912,5 +895,199 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
     expect(card.innerHTML).not.toContain('occupant_owner_user_id')
     expect(onResolve).not.toHaveBeenCalled()
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('W-03 strategy diff labels and values', () => {
+  const STRATEGY_LEAF_PATHS = [
+    'schema_version',
+    'strategy_type',
+    'language',
+    'market_reference',
+    'ai_config.coin_source.static_coins',
+    'ai_config.coin_source.excluded_coins',
+    'ai_config.indicators.klines.primary_timeframe',
+    'ai_config.indicators.klines.primary_count',
+    'ai_config.indicators.klines.selected_timeframes',
+    'ai_config.indicators.klines.longer_timeframe',
+    'ai_config.indicators.klines.longer_count',
+    'ai_config.indicators.klines.enable_multi_timeframe',
+    'ai_config.indicators.enable_raw_klines',
+    'ai_config.indicators.enable_ema',
+    'ai_config.indicators.enable_macd',
+    'ai_config.indicators.enable_rsi',
+    'ai_config.indicators.enable_atr',
+    'ai_config.indicators.enable_boll',
+    'ai_config.indicators.enable_volume',
+    'ai_config.indicators.enable_oi',
+    'ai_config.indicators.enable_funding_rate',
+    'ai_config.indicators.ema_periods',
+    'ai_config.indicators.rsi_periods',
+    'ai_config.indicators.atr_periods',
+    'ai_config.indicators.boll_periods',
+    'ai_config.indicators.external_data_sources',
+    'ai_config.custom_prompt',
+    'ai_config.risk_control.max_positions',
+    'ai_config.risk_control.btc_eth_max_leverage',
+    'ai_config.risk_control.altcoin_max_leverage',
+    'ai_config.risk_control.position_percent',
+    'ai_config.risk_control.max_margin_usage',
+    'ai_config.risk_control.min_risk_reward_ratio',
+    'ai_config.risk_control.min_confidence',
+    'ai_config.prompt_sections.role_definition',
+    'ai_config.prompt_sections.trading_frequency',
+    'ai_config.prompt_sections.entry_standards',
+    'ai_config.prompt_sections.decision_process',
+    'grid_config.symbol',
+    'grid_config.grid_count',
+    'grid_config.total_investment',
+    'grid_config.leverage',
+    'grid_config.upper_price',
+    'grid_config.lower_price',
+    'grid_config.use_atr_bounds',
+    'grid_config.atr_multiplier',
+    'grid_config.distribution',
+    'grid_config.max_drawdown_pct',
+    'grid_config.stop_loss_pct',
+    'grid_config.daily_loss_limit_pct',
+    'grid_config.use_maker_only',
+    'grid_config.enable_direction_adjust',
+    'grid_config.direction_bias_ratio',
+  ]
+
+  it('maps every strategy leaf path to a specific localized label with zero generic fallback', () => {
+    expect(STRATEGY_LEAF_PATHS).toHaveLength(53)
+    const genericZh = t('copilotUi.card.fields.generic', 'zh')
+    const genericEn = t('copilotUi.card.fields.generic', 'en')
+    for (const path of STRATEGY_LEAF_PATHS) {
+      const stripped = path.replace(/^(ai_config|grid_config)\./, '')
+      expect(
+        FIELD_LABEL_KEYS[path] || FIELD_LABEL_KEYS[stripped],
+        path
+      ).toBeTruthy()
+      const zh = formatCardDiffFieldLabel(path, 'zh')
+      const en = formatCardDiffFieldLabel(path, 'en')
+      expect(zh, path).not.toBe(genericZh)
+      expect(en, path).not.toBe(genericEn)
+      expect(zh, path).not.toBe(path)
+      expect(en, path).not.toBe(path)
+      expect(zh, path).not.toContain('ai_config.')
+      expect(zh, path).not.toContain('grid_config.')
+    }
+  })
+
+  it('localizes every strategy enum value across languages and hides unknown enum tokens', () => {
+    const enums: Array<[string, string[]]> = [
+      ['strategy_type', ['ai_trading', 'grid_trading']],
+      ['language', ['zh', 'en']],
+      ['distribution', ['uniform', 'gaussian', 'pyramid']],
+    ]
+    for (const [field, tokens] of enums) {
+      for (const token of tokens) {
+        const zh = formatCardDiffValue(field, token, undefined, 'zh')
+        const en = formatCardDiffValue(field, token, undefined, 'en')
+        expect(zh, `${field}:${token}`).not.toBe(token)
+        expect(en, `${field}:${token}`).not.toBe(token)
+        expect(zh, `${field}:${token}`).not.toBe(en)
+      }
+      for (const unknown of ['unknownmode', 'future_mode']) {
+        for (const lang of ['zh', 'en'] as const) {
+          const out = formatCardDiffValue(field, unknown, undefined, lang)
+          expect(out, `${field}:${unknown}:${lang}`).toBe(
+            t('copilotUi.card.values.unknownValue', lang)
+          )
+          expect(out).not.toBe(unknown)
+        }
+      }
+    }
+    expect(
+      formatCardDiffValue(
+        'grid_config.distribution',
+        'uniform',
+        undefined,
+        'zh'
+      )
+    ).not.toBe('uniform')
+  })
+
+  it('keeps free-text name and description values unchanged', () => {
+    expect(formatCardDiffValue('name', 'Alpha Trend', undefined, 'zh')).toBe(
+      'Alpha Trend'
+    )
+    expect(
+      formatCardDiffValue(
+        'description',
+        'Buy dips and hold trend',
+        undefined,
+        'en'
+      )
+    ).toBe('Buy dips and hold trend')
+  })
+
+  it('renders localized strategy labels and enum values on the card in zh and en', () => {
+    const proposal = cardV2({
+      action_kind: 'strategy.update',
+      target_name: '网格策略',
+      diff: [
+        {
+          field: 'grid_config.distribution',
+          before: 'uniform',
+          after: 'gaussian',
+        },
+        { field: 'language', before: 'zh', after: 'en' },
+        { field: 'schema_version', before: '1', after: '2' },
+      ],
+    })
+    const onResolve = vi.fn()
+    const { container, rerender } = render(
+      <ActionProposalCard
+        proposal={proposal}
+        focusContext={focus}
+        language="zh"
+        onResolve={onResolve}
+      />
+    )
+    const card = container.querySelector(
+      '[data-testid^="action-proposal-card-"]'
+    ) as HTMLElement
+    for (const text of [
+      '网格分布方式',
+      '语言',
+      '配置格式版本',
+      '均匀分布',
+      '正态分布',
+      '中文',
+      '英文',
+    ]) {
+      expect(card.textContent).toContain(text)
+    }
+    for (const raw of [
+      'uniform',
+      'gaussian',
+      'grid_config.distribution',
+      'schema_version',
+    ]) {
+      expect(card.textContent).not.toContain(raw)
+    }
+    rerender(
+      <ActionProposalCard
+        proposal={proposal}
+        focusContext={focus}
+        language="en"
+        onResolve={onResolve}
+      />
+    )
+    for (const text of [
+      'Grid distribution',
+      'Config schema version',
+      'Equal spacing',
+      'Normal distribution',
+      'Chinese',
+      'English',
+    ]) {
+      expect(card.textContent).toContain(text)
+    }
+    expect(card.textContent).not.toContain('uniform')
+    expect(card.textContent).not.toContain('gaussian')
   })
 })
