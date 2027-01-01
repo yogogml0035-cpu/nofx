@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -12,10 +13,13 @@ import { RegistrationDisabled } from '../auth/RegistrationDisabled'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { LanguageSwitcher } from '../common/LanguageSwitcher'
 import { t } from '../../i18n/translations'
+import { ROUTES } from '../../router/paths'
 
 export function SetupPage() {
   const { language } = useLanguage()
   const { register } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
   const {
     config,
     loading: configLoading,
@@ -28,6 +32,7 @@ export function SetupPage() {
   const [setupToken, setSetupToken] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [closed, setClosed] = useState(false)
   const submittingRef = useRef(false)
 
   const setupTokenRequired = config?.setup_token_required === true
@@ -67,11 +72,16 @@ export function SetupPage() {
         invalidateSystemConfig()
       } else {
         const raw = result.message || t('setupFailed', language)
-        setError(
-          raw.toLowerCase().includes('permission denied')
-            ? t('registrationClosed', language)
-            : raw
-        )
+        const lower = raw.toLowerCase()
+        if (lower.includes('permission denied') || lower.includes('already initialized')) {
+          setClosed(true)
+          if (location.pathname !== ROUTES.register) {
+            navigate(ROUTES.register, { replace: true })
+          }
+          refresh()
+          return
+        }
+        setError(raw)
       }
     } catch {
       setError(t('setupFailed', language))
@@ -79,6 +89,10 @@ export function SetupPage() {
       submittingRef.current = false
       setLoading(false)
     }
+  }
+
+  if (closed || config?.initialized === true) {
+    return <RegistrationDisabled />
   }
 
   if (configLoading) {
@@ -92,10 +106,6 @@ export function SetupPage() {
         </Card>
       </div>
     )
-  }
-
-  if (config?.initialized === true) {
-    return <RegistrationDisabled />
   }
 
   if (configError || !config || config.initialized !== false) {

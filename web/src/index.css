@@ -35,27 +35,19 @@ html {
 :root {
   /* NOFX Flow: cobalt identity, clear surfaces, semantic trading colors. */
 
-  /* Soft accents (no neon on paper) */
-  --glow-primary: none;
-  --glow-accent: none;
-  --glow-text: none;
-
   --background: #f6f8fc;
   --header-bg: rgba(255,255,255, 0.85);
 
-  --glass-bg: rgba(255,255,255, 0.7);
   --glass-border: rgba(25,36,52, 0.12);
 
   --panel-bg: #ffffff;
   --panel-bg-hover: #f0f4fb;
   --panel-border: rgba(25,36,52, 0.14);
-  --panel-border-hover: rgba(41,91,232, 0.5);
 
   --foreground: #192434;
   --text-primary: #192434;
   --text-secondary: #637087;
   --text-tertiary: #707e92;
-  --text-disabled: #a3adbd;
 
   /* Trading Colors (forest green / crimson on paper) */
 
@@ -63,7 +55,6 @@ html {
   --shadow-sm: 0 1px 2px rgba(25,36,52, 0.08);
   --shadow-md: 0 2px 8px rgba(25,36,52, 0.10);
   --shadow-lg: 0 6px 24px rgba(25,36,52, 0.12);
-  --shadow-glow: none;
 
   font-family: var(--font-sans);
   line-height: 1.6;
@@ -115,82 +106,6 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-border);
-}
-
-/* Animations */
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes slideIn {
-  from {
-    opacity: 0;
-    transform: translateX(-20px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes scaleIn {
-  from {
-    opacity: 0;
-    transform: scale(0.95);
-  }
-
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-@keyframes pulse-scale {
-
-  0%,
-  100% {
-    transform: scale(1);
-  }
-
-  50% {
-    transform: scale(1.05);
-  }
-}
-
-/* Marquee Animation */
-@keyframes marquee {
-  0% {
-    transform: translateX(0);
-  }
-
-  100% {
-    transform: translateX(-50%);
-  }
-}
-
-.animate-marquee {
-  animation: marquee 30s linear infinite;
-}
-
-.animate-fade-in {
-  animation: fadeIn 0.3s ease-out;
-}
-
-.animate-slide-in {
-  animation: slideIn 0.4s ease-out;
-}
-
-.animate-scale-in {
-  animation: scaleIn 0.3s ease-out;
 }
 
 /* Glass effect - Binance header style */
@@ -286,29 +201,11 @@ button:hover:not(:disabled) {
 }
 }
 
-/* Soft Glow for Primary Buttons (Yellow) */
-.btn-primary-glow {
-  box-shadow: 0 0 15px rgba(252, 213, 53, 0.15);
-}
-
-.btn-primary-glow:hover {
-  box-shadow: 0 0 20px rgba(252, 213, 53, 0.3);
-}
-
 @layer base {
 button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
-}
-
-/* Glass Effect Utility */
-.glass {
-  background: rgba(30, 35, 41, 0.6);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255,255,255, 0.08);
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
 }
 
 /* Premium Input Styles */
@@ -326,7 +223,6 @@ input:focus,
 select:focus,
 textarea:focus {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px rgba(252, 213, 53, 0.15);
   outline: none;
   background-color: var(--panel-bg-hover);
 }
@@ -335,13 +231,6 @@ input::placeholder,
 textarea::placeholder {
   color: var(--text-tertiary);
 }
-}
-
-.binance-card-no-hover {
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: 4px;
-  box-shadow: var(--shadow-sm);
 }
 
 /* Table styles - Binance */
@@ -399,19 +288,6 @@ tr:hover {
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
-}
-
-/* Linear Fade Mask for Scrollable Areas */
-.mask-linear-fade {
-  mask-image: linear-gradient(to right, transparent 0%, black 5%, black 95%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 5%, black 95%, transparent 100%);
-}
-
-/* Divider */
-.divider {
-  height: 1px;
-  background: var(--panel-border);
-  margin: 1rem 0;
 }
 
 /* Tooltip style */

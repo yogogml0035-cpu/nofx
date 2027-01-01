@@ -151,7 +151,7 @@ export function GridRiskPanel({
       >
         <div className="flex items-center gap-2">
           <Shield className="h-3.5 w-3.5 text-primary" />
-          <span className="tm-px text-xs text-foreground">
+          <span className="text-xs text-foreground">
             {ts(gridRisk.gridRisk, language)}
           </span>
         </div>
@@ -164,10 +164,10 @@ export function GridRiskPanel({
             >
               {regimeLabel}
             </span>
-            <span className="tm-mono text-xs text-foreground">
+            <span className="text-xs text-foreground">
               {riskInfo.effective_leverage.toFixed(1)}x
             </span>
-            <span className="tm-mono text-xs" style={{ color: positionColor }}>
+            <span className="text-xs" style={{ color: positionColor }}>
               {riskInfo.position_percent.toFixed(0)}%
             </span>
           </div>
@@ -181,12 +181,12 @@ export function GridRiskPanel({
 
       {/* Expanded Content */}
       {expanded && (
-        <div className="grid grid-cols-2 border-t border-[var(--tm-hair)]">
+        <div className="grid grid-cols-2 border-t border-border">
           {/* Leverage */}
           <RiskCell
             icon={TrendingUp}
             title={ts(gridRisk.leverageInfo, language)}
-            className="border-b border-r border-[var(--tm-hair)]"
+            className="border-b border-r border-border"
           >
             <div className="grid grid-cols-3 gap-1 text-xs">
               <RiskValue label={ts(gridRisk.currentLeverage, language)}>
@@ -215,7 +215,7 @@ export function GridRiskPanel({
           <RiskCell
             icon={Activity}
             title={ts(gridRisk.positionInfo, language)}
-            className="border-b border-[var(--tm-hair)]"
+            className="border-b border-border"
           >
             <div className="grid grid-cols-3 gap-1 text-xs">
               <RiskValue label={ts(gridRisk.currentPosition, language)}>
@@ -232,7 +232,7 @@ export function GridRiskPanel({
               </RiskValue>
             </div>
             {/* Mini progress bar */}
-            <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--tm-hair)]">
+            <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary">
               <div
                 className="h-full rounded-full"
                 style={{
@@ -247,7 +247,7 @@ export function GridRiskPanel({
           <RiskCell
             icon={Shield}
             title={ts(gridRisk.marketState, language)}
-            className="border-b border-r border-[var(--tm-hair)]"
+            className="border-b border-r border-border"
           >
             <div className="grid grid-cols-2 gap-2 text-xs">
               <RiskValue
@@ -298,7 +298,7 @@ export function GridRiskPanel({
             icon={AlertTriangle}
             iconClassName="text-foreground"
             title={ts(gridRisk.liquidationInfo, language)}
-            className="border-b border-[var(--tm-hair)]"
+            className="border-b border-border"
           >
             <div className="grid grid-cols-2 gap-2 text-xs">
               <RiskValue
@@ -363,7 +363,7 @@ function RiskCell({
     <div className={`p-2.5 ${className ?? ''}`}>
       <div className="mb-2 flex items-center gap-1">
         <Icon className={`h-3 w-3 ${iconClassName ?? 'text-primary'}`} />
-        <span className="tm-sc">{title}</span>
+        <span>{title}</span>
       </div>
       {children}
     </div>
@@ -383,9 +383,9 @@ function RiskValue({
 }) {
   return (
     <div>
-      <div className="tm-sc">{label}</div>
+      <div>{label}</div>
       <div
-        className={`tm-mono text-xs text-foreground ${className ?? ''}`}
+        className={`text-xs text-foreground ${className ?? ''}`}
         style={style}
       >
         {children}
@@ -403,8 +403,8 @@ function RiskRange({
 }) {
   return (
     <div className="flex justify-between gap-2">
-      <span className="tm-sc">{label}</span>
-      <span className="tm-mono text-xs text-foreground">{children}</span>
+      <span>{label}</span>
+      <span className="text-xs text-foreground">{children}</span>
     </div>
   )
 }

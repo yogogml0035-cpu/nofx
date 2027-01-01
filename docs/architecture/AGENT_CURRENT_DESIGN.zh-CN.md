@@ -14,7 +14,7 @@
 - `agent/task_service.go`
 - `agent/agentic_loop.go`
 - `agent/workspace_context.go`
-- `agent/proposal_store.go`、`agent/proposal_builders.go`、`agent/proposal_executor.go`、`agent/proposal_text.go`
+- `agent/proposal_store.go`、`agent/proposal_builders.go`、`agent/proposal_executor.go`（`agent/proposal_text.go` 已删除，不再属于当前文件）
 - `agent/tools.go`、`agent/workspace_tools.go`、`agent/harness_tools.go`
 - `api/agent_routes.go`
 - `store/agent_task.go`、`store/action_proposal.go`
@@ -74,7 +74,7 @@ NOFXi 嵌在工作台 `/workspace` 右侧可折叠面板中：
 `store/action_proposal.go` 使用 `action_proposals` 表持久化确认卡，涵盖 `manage_strategy`（`create`、`update`、`delete`）与 `manage_trader`（`create`、`update`、`start`、`stop`、`delete`）：
 
 - 建卡后返回 `pending_confirmation`，不提前写入配置或启停实例；确认卡默认 5 分钟过期，记录会话代、对象版本、影响集合与 `diff`
-- 授权只来自确定性确认接口 `POST /api/agent/proposals/:id/confirm`（或确定性文本确认兜底），不再发起额外 LLM 往返
+- 授权只来自确定性端点 `POST /api/agent/proposals/:id/confirm` 与 `POST /api/agent/proposals/:id/cancel`（校验 `session_version`、权限、期限、对象版本）及 Telegram 原卡按钮/回复信封授权，不再发起额外 LLM 往返；独立确认文本（如 `"确认"`/`"confirm"`/`prop_...`）由 Go `TaskService.Create` 直接返回 `400 PROPOSAL_TARGET_REQUIRED`，不调用模型也不执行任何卡（文本确认兜底已随 `agent/proposal_text.go` 删除）
 - 修改被多交易员共用的策略时，提供 `apply_shared` 与 `fork_for_trader` 两个分支选项
 - 确认拒绝语义：他人提案 `404`、过期 `410 PROPOSAL_EXPIRED`、已处理或清空会话作废 `409 PROPOSAL_ALREADY_RESOLVED`、对象或影响集合已变更 `409 PROPOSAL_STALE`
 

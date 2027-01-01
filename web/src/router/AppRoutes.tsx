@@ -139,7 +139,7 @@ export function AppRoutes() {
   const setupKnownUninitialized = systemConfig?.initialized === false
   const isFaqPath = location.pathname === ROUTES.faq
 
-  if (isLoading || configLoading) {
+  if (isLoading || (configLoading && !systemConfig)) {
     return <LoadingScreen />
   }
 
