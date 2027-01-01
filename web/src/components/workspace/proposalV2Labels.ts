@@ -424,10 +424,26 @@ export const VALUE_LABEL_KEYS: Record<string, string> = {
   en: 'copilotUi.card.values.langEn',
 }
 
+const MARKET_REFERENCE_VALUE_KEYS: Record<string, string> = {
+  gainers: 'copilotUi.card.values.mrGainers',
+  losers: 'copilotUi.card.values.mrLosers',
+  turnover: 'copilotUi.card.values.mrTurnover',
+  funding_positive: 'copilotUi.card.values.mrFundingPositive',
+  funding_negative: 'copilotUi.card.values.mrFundingNegative',
+  liquidations: 'copilotUi.card.values.mrLiquidations',
+  overview: 'copilotUi.card.values.mrOverview',
+  fear_greed: 'copilotUi.card.values.mrFearGreed',
+  btc_social: 'copilotUi.card.values.mrBtcSocial',
+  btc_news: 'copilotUi.card.values.mrBtcNews',
+  market_announcements: 'copilotUi.card.values.mrMarketAnnouncements',
+  gate_announcements: 'copilotUi.card.values.mrGateAnnouncements',
+}
+
 export const ENUM_VALUE_FIELDS: ReadonlySet<string> = new Set([
   'strategy_type',
   'language',
   'distribution',
+  'market_reference',
 ])
 
 function safeBusinessToken(text: string, language: Language): string {
@@ -463,6 +479,18 @@ export function formatCardDiffValue(
   const normalizedField = field
     .replace(/^ai_config\./, '')
     .replace(/^grid_config\./, '')
+  if (normalizedField === 'market_reference') {
+    const parts = raw
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+    const unknown = t('copilotUi.card.values.unknownValue', language)
+    const labels = parts.map((part) => {
+      const key = MARKET_REFERENCE_VALUE_KEYS[part]
+      return key ? t(key, language) : unknown
+    })
+    return labels.length > 0 ? labels.join(' · ') : unknown
+  }
   if (!mappedKey && ENUM_VALUE_FIELDS.has(normalizedField)) {
     return t('copilotUi.card.values.unknownValue', language)
   }
