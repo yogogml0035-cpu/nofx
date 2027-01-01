@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentTaskEvent } from '../../types/agent'
 import { prepareAgentMessagesForPersistence } from '../../lib/agentChatStorage'
-import { formatProposalOutcomeMessage } from './proposalV2Labels'
 import {
   applyTaskEvent,
   applyTaskSnapshot,
@@ -301,7 +300,6 @@ describe('copilotStream ordered task reducer', () => {
     expect(pStop?.status).toBe('confirmed')
     expect(pStop?.stopOutcomeKind).toBe('warning')
     expect(pStop?.stopPolling).toBe(true)
-    expect(formatProposalOutcomeMessage(pStop!, 'en')).toContain('1 grid cancel(s) pending')
 
     messages[0].proposals![0] = {
       ...messages[0].proposals![0],

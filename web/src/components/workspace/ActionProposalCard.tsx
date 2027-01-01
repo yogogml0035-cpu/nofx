@@ -398,39 +398,25 @@ export function ActionProposalCard({
       : name
   }
 
-  const forkTraderOptions = useMemo<SelectOption[]>(
-    () =>
-      uniqueAffected.map((tr) => {
-        const isDup = duplicateTraderNames.has(
-          (tr.trader_name || '').trim()
-        )
-        return {
-          value: tr.trader_id,
-          label: formatTraderLabel(tr),
-          description: isDup ? undefined : traderStateLabel(tr),
-        }
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [duplicateTraderNames, language, proposal.account_contexts, uniqueAffected]
-  )
+  const forkTraderOptions: SelectOption[] = uniqueAffected.map((tr) => {
+    const isDup = duplicateTraderNames.has((tr.trader_name || '').trim())
+    return {
+      value: tr.trader_id,
+      label: formatTraderLabel(tr),
+      description: isDup ? undefined : traderStateLabel(tr),
+    }
+  })
 
   const hasDuplicateLabels =
     new Set(forkTraderOptions.map((opt) => opt.label)).size <
     forkTraderOptions.length
 
-  const selectedForkTraderName = useMemo(() => {
-    const match = uniqueAffected.find(
-      (tr) => tr.trader_id === selectedForkTraderId
-    )
-    return match ? formatForkTargetName(match) : undefined
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    uniqueAffected,
-    selectedForkTraderId,
-    duplicateTraderNames,
-    language,
-    proposal.account_contexts,
-  ])
+  const matchedForkTrader = uniqueAffected.find(
+    (tr) => tr.trader_id === selectedForkTraderId
+  )
+  const selectedForkTraderName = matchedForkTrader
+    ? formatForkTargetName(matchedForkTrader)
+    : undefined
 
   const errorCodeForReason =
     typeof proposal.errorCode === 'string'
