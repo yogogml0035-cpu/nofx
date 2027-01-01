@@ -132,6 +132,36 @@ describe('lib/config system config fetching and retry', () => {
     expect((await p2).initialized).toBe(true)
     expect((await p3).initialized).toBe(true)
   })
+
+  it('rejects HTTP 500 body with boolean initialized true and retries cleanly', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonRes({ initialized: true }, false, 500))
+      .mockResolvedValueOnce(jsonRes({ initialized: true }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getSystemConfig()).rejects.toThrow(
+      'System config request failed'
+    )
+    const second = await getSystemConfig()
+    expect(second.initialized).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects HTTP 500 body with boolean initialized false without caching', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonRes({ initialized: false }, false, 500))
+      .mockResolvedValueOnce(jsonRes({ initialized: false }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getSystemConfig()).rejects.toThrow(
+      'System config request failed'
+    )
+    const second = await getSystemConfig()
+    expect(second.initialized).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('useSystemConfig hook', () => {

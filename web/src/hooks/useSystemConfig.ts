@@ -15,7 +15,6 @@ export function useSystemConfig() {
     let mounted = true
     setLoading(true)
     setError(null)
-    setConfig(null)
     getSystemConfig()
       .then((data) => {
         if (!mounted) return
