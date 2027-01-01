@@ -349,7 +349,9 @@ describe('buildProtectionRuntimeDisplay P3 running states and runtime labels', (
       }),
       'zh'
     )
-    expect(readFailed.riskItems.map((i) => i.text)).toContain('保护读取失败')
+    expect(readFailed.riskItems.map((i) => i.text)).toContain(
+      '保护读取失败 · ETHUSDT'
+    )
     expect(JSON.stringify(readFailed)).not.toContain('WS:')
 
     const staleCheck = buildProtectionRuntimeDisplay(
