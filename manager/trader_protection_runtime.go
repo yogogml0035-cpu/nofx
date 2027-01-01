@@ -33,11 +33,7 @@ type TraderProtectionRuntimeStatus struct {
 	AlertReasons                 []types.ProtectionIssue
 }
 
-func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store.Trader, accountKey string, positionCount int, isRunning bool, nowMs int64, positionCountKnownOpt ...bool) TraderProtectionRuntimeStatus {
-	positionCountKnown := true
-	if len(positionCountKnownOpt) > 0 {
-		positionCountKnown = positionCountKnownOpt[0]
-	}
+func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store.Trader, accountKey string, positionCount int, isRunning bool, nowMs int64, positionCountKnown bool) TraderProtectionRuntimeStatus {
 	ps := TraderProtectionRuntimeStatus{
 		PositionCount: positionCount,
 		AlertReasons:  []types.ProtectionIssue{},
@@ -166,6 +162,13 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 		ps.ProtectionMonitorState = "unknown"
 	}
 
+	if riskReadFailed || !positionCountKnown {
+		addReason("protection_read_failed", nil)
+		if ps.ProtectionAlertLevel != "critical" {
+			ps.ProtectionAlertLevel = "warning"
+		}
+	}
+
 	if isStopped {
 		if ps.QuietStopped {
 			ps.ProtectionMonitorState = "stopped"
@@ -173,9 +176,6 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 			ps.ProtectionAlertMessage = ""
 			ps.AlertReasons = []types.ProtectionIssue{}
 			return ps
-		}
-		if riskReadFailed || !positionCountKnown {
-			addReason("protection_read_failed", nil)
 		}
 		if !ps.PositionSnapshotKnown {
 			addReason("position_snapshot_unknown", nil)
@@ -220,12 +220,6 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 		return ps
 	}
 
-	if riskReadFailed {
-		addReason("protection_read_failed", nil)
-		if ps.ProtectionAlertLevel != "critical" {
-			ps.ProtectionAlertLevel = "warning"
-		}
-	}
 	switch {
 	case riskReadFailed || !positionCountKnown:
 		ps.ProtectionMonitorState = "unknown"

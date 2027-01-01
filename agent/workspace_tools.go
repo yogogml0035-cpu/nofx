@@ -520,7 +520,7 @@ func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, 
 	if ex, exErr := a.store.Exchange().GetByID(traderCfg.UserID, traderCfg.ExchangeID); exErr == nil && ex != nil {
 		accountKey = strings.TrimSpace(ex.AccountKey)
 	}
-	ps := manager.BuildTraderProtectionRuntime(a.store, a.traderManager, traderCfg, accountKey, len(openPositions), isRunning, nowMs)
+	ps := manager.BuildTraderProtectionRuntime(a.store, a.traderManager, traderCfg, accountKey, len(openPositions), isRunning, nowMs, true)
 	fields := ps.Fields()
 	for _, k := range []string{"safe_mode", "safe_mode_reason", "open_blocked", "open_block_reason"} {
 		delete(fields, k)
