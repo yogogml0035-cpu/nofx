@@ -95,6 +95,34 @@ describe('Flow light semantic tokens', () => {
       (k) => k.startsWith('--color-') && k.includes('-nofx-')
     )
     expect(legacyKeys).toEqual([])
+    const source = readFileSync(cssPath, 'utf8')
+    expect(source).not.toMatch(/--color-nofx-/)
+    expect(source).not.toMatch(/#fcd535/i)
+    expect(source).not.toMatch(/rgba\(\s*252\s*,\s*213\s*,\s*53/i)
+    expect(source).not.toMatch(/\.btn-primary-glow/)
+    expect(source).not.toMatch(/\.glass\s*\{/)
+    for (const name of [
+      '--glow-primary',
+      '--glow-accent',
+      '--glow-text',
+      '--glass-bg',
+      '--panel-border-hover',
+      '--text-disabled',
+      '--shadow-glow',
+    ]) {
+      expect(source, name).not.toContain(name)
+    }
+    for (const cls of [
+      'animate-marquee',
+      'animate-fade-in',
+      'animate-slide-in',
+      'animate-scale-in',
+      'binance-card-no-hover',
+      'mask-linear-fade',
+      'divider',
+    ]) {
+      expect(source, cls).not.toContain('.' + cls)
+    }
   })
 
   it('meets WCAG AA 4.5:1 contrast for muted text on canvas and card surfaces', () => {
