@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Trash2,
   Brain,
@@ -78,7 +78,7 @@ interface ModelConfigModalProps {
     contextWindow?: number,
     maxOutputTokens?: number,
     apiProtocol?: APIProtocol
-  ) => void
+  ) => void | Promise<void>
   onDelete: (modelId: string) => void
   onClose: () => void
   language: Language
@@ -104,6 +104,8 @@ export function ModelConfigModal({
   const [contextWindow, setContextWindow] = useState('')
   const [maxOutputTokens, setMaxOutputTokens] = useState('')
   const [capabilityError, setCapabilityError] = useState('')
+  const [isSaving, setIsSaving] = useState(false)
+  const submittingRef = useRef(false)
   const [apiProtocol, setApiProtocol] = useState<APIProtocol | undefined>()
   // A new row only sends a protocol the user actually chose; otherwise the
   // backend applies the provider default.
@@ -171,6 +173,7 @@ export function ModelConfigModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (submittingRef.current) return
     if (!selectedModelId || (!apiKey.trim() && !hasStoredKey)) return
 
     const parsePositive = (value: string): number | undefined | null => {
@@ -204,16 +207,29 @@ export function ModelConfigModal({
       !!selectedModel &&
       !isClaude(selectedModel) &&
       (!!editingModelId || apiProtocolTouched)
-    onSave(
-      selectedModelId,
-      apiKey.trim(),
-      baseUrl.trim() || undefined,
-      modelName.trim() || undefined,
-      reasoningEffort,
-      parsedContext,
-      parsedMaxOutput,
-      sendsProtocol ? apiProtocol : undefined
-    )
+    const resetSaving = () => {
+      submittingRef.current = false
+      setIsSaving(false)
+    }
+    submittingRef.current = true
+    setIsSaving(true)
+    try {
+      void Promise.resolve(
+        onSave(
+          selectedModelId,
+          apiKey.trim(),
+          baseUrl.trim() || undefined,
+          modelName.trim() || undefined,
+          reasoningEffort,
+          parsedContext,
+          parsedMaxOutput,
+          sendsProtocol ? apiProtocol : undefined
+        )
+      ).then(resetSaving, resetSaving)
+    } catch (error) {
+      resetSaving()
+      throw error
+    }
   }
 
   const availableModels = allModels || []
@@ -310,6 +326,7 @@ export function ModelConfigModal({
               maxOutputTokens={maxOutputTokens}
               capabilityError={capabilityError}
               hasStoredKey={hasStoredKey}
+              isSaving={isSaving}
               editingModelId={editingModelId}
               apiProtocol={apiProtocol}
               onApiKeyChange={setApiKey}
@@ -389,6 +406,7 @@ function StandardProviderConfigForm({
   maxOutputTokens,
   capabilityError,
   hasStoredKey,
+  isSaving,
   editingModelId,
   apiProtocol,
   onApiKeyChange,
@@ -412,6 +430,7 @@ function StandardProviderConfigForm({
   maxOutputTokens: string
   capabilityError: string
   hasStoredKey: boolean
+  isSaving: boolean
   editingModelId: string | null
   apiProtocol: APIProtocol | undefined
   onApiKeyChange: (value: string) => void
@@ -733,10 +752,13 @@ function StandardProviderConfigForm({
         </Button>
         <Button
           type="submit"
-          disabled={!selectedModel || (!apiKey.trim() && !hasStoredKey)}
+          disabled={
+            isSaving || !selectedModel || (!apiKey.trim() && !hasStoredKey)
+          }
+          aria-busy={isSaving || undefined}
           className="h-auto flex-1 whitespace-normal"
         >
-          {t('saveConfig', language)}
+          {isSaving ? t('saving', language) : t('saveConfig', language)}
         </Button>
       </div>
     </form>
