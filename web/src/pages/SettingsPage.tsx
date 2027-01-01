@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react'
-import { createPortal } from 'react-dom'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   User,
@@ -35,6 +34,16 @@ import type {
 } from '../types'
 import { formatTokenLimit } from '../lib/tokenLimits'
 import { buildModelConfigPayload } from '../lib/modelConfigPayload'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@/components/ui/tabs'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Card } from '@/components/ui/card'
 
 const TAB_KEYS = ['account', 'models', 'exchanges', 'telegram'] as const
 type Tab = (typeof TAB_KEYS)[number]
@@ -45,19 +54,13 @@ function tabFromParam(value: string | null): Tab {
   return TAB_KEYS.find((tab) => tab === value) ?? 'account'
 }
 
-// Keep the modals inside the app shell for its typography, but outside
-// `.nofx-settings`, whose `> div` max-width would clip the fixed overlay.
-function modalPortalRoot() {
-  return document.querySelector('.nofx-shell') ?? document.body
-}
-
 function configBadge(label: string, active: boolean) {
   return (
     <span
-      className={`text-[11px] px-2 py-0.5 rounded-full ${
+      className={`rounded-md border px-2 py-0.5 text-[11px] ${
         active
-          ? 'bg-nofx-success/10 text-nofx-success'
-          : 'bg-nofx-bg-deeper text-nofx-text-muted'
+          ? 'border-border bg-accent text-accent-foreground'
+          : 'border-border bg-muted text-muted-foreground'
       }`}
     >
       {label}
@@ -101,6 +104,10 @@ export function SettingsPage() {
   const [supportedModels, setSupportedModels] = useState<AIModel[]>([])
   const [showModelModal, setShowModelModal] = useState(false)
   const [editingModel, setEditingModel] = useState<string | null>(null)
+  const [modelSaveError, setModelSaveError] = useState<{
+    error: unknown
+    kind: 'save' | 'force'
+  } | null>(null)
 
   // Exchanges state
   const [exchanges, setExchanges] = useState<Exchange[]>([])
@@ -156,7 +163,7 @@ export function SettingsPage() {
         toast.error(t('settings.loadExchangesFailed', language))
       )
     }
-  }, [activeTab, language])
+  }, [activeTab])
 
   useEffect(() => {
     const handleRefresh = () => {
@@ -185,19 +192,12 @@ export function SettingsPage() {
         body: JSON.stringify({ new_password: newPassword }),
       })
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
-        throw new Error(
-          data.error || t('settings.passwordUpdateFailed', language)
-        )
+        throw new Error(t('settings.passwordUpdateFailed', language))
       }
       toast.success(t('settings.passwordUpdated', language))
       setNewPassword('')
-    } catch (err) {
-      toast.error(
-        err instanceof Error && err.message
-          ? err.message
-          : t('settings.passwordUpdateFailed', language)
-      )
+    } catch {
+      toast.error(t('settings.passwordUpdateFailed', language))
     } finally {
       setChangingPassword(false)
     }
@@ -215,6 +215,7 @@ export function SettingsPage() {
   ) => {
     // Kept outside the try so the capability-conflict catch can retry with force.
     let pendingRequest: ReturnType<typeof buildModelConfigPayload> | null = null
+    setModelSaveError(null)
     try {
       const existingModel = configuredModels.find((m) => m.id === modelId)
       const modelTemplate = supportedModels.find((m) => m.id === modelId)
@@ -263,6 +264,7 @@ export function SettingsPage() {
       await api.updateModelConfigs(request)
       toast.success(t('settings.modelSaved', language))
       await refreshModelConfigs()
+      setModelSaveError(null)
       setShowModelModal(false)
       setEditingModel(null)
     } catch (error) {
@@ -279,14 +281,21 @@ export function SettingsPage() {
           trader_name?: string
           trader_id?: string
         }>
-        const names = affected
-          .map((item) => item.trader_name || item.trader_id || '')
+        const nameList = affected
+          .map((item) =>
+            typeof item.trader_name === 'string' ? item.trader_name.trim() : ''
+          )
           .filter(Boolean)
-          .join(', ')
+        const genericName = t('modelCapability.affectedGeneric', language)
+        const names = (
+          nameList.length < affected.length
+            ? [...nameList, genericName]
+            : nameList
+        ).join(', ')
         const ok = await confirmToast(
           t('modelCapability.forceMessage', language, {
             count: affected.length,
-            traders: names,
+            traders: names || genericName,
           }),
           {
             title: t('modelCapability.forceTitle', language),
@@ -299,22 +308,29 @@ export function SettingsPage() {
           return
         }
         try {
-          await api.updateModelConfigs({ ...pendingRequest, force: true })
+          const outcome = await api.updateModelConfigs({
+            ...pendingRequest,
+            force: true,
+          })
+          const stopped = outcome?.stopped_traders ?? affected.length
           toast.warning(
             t('modelCapability.forceSuccess', language, {
-              count: affected.length,
+              count: stopped,
             })
           )
           await refreshModelConfigs()
+          setModelSaveError(null)
           setShowModelModal(false)
           setEditingModel(null)
         } catch (forceError) {
           const failure = describeForceWriteFailure(forceError, language)
           toast.error(failure.title)
+          setModelSaveError({ error: forceError, kind: 'force' })
         }
         return
       }
       toast.error(describeModelConfigError(error, language))
+      setModelSaveError({ error, kind: 'save' })
     }
   }
 
@@ -334,6 +350,7 @@ export function SettingsPage() {
       const request = buildModelConfigPayload(updatedModels)
       await api.updateModelConfigs(request)
       await refreshModelConfigs()
+      setModelSaveError(null)
       setShowModelModal(false)
       setEditingModel(null)
       toast.success(t('settings.modelRemoved', language))
@@ -444,105 +461,118 @@ export function SettingsPage() {
   ]
 
   return (
-    <div className="nofx-settings min-h-screen pb-12 px-4 bg-nofx-bg">
-      <div className="max-w-2xl mx-auto">
-        <h1 className="text-xl font-bold text-nofx-text mb-6">
-          {t('settings.title', language)}
-        </h1>
-
-        {/* Tabs */}
-        <div
-          role="tablist"
-          className="flex gap-1 mb-6 bg-nofx-bg-lighter border border-[rgba(25,36,52,0.14)] rounded-xl p-1"
-        >
-          {tabs.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab.key}
-              aria-label={tab.label}
-              onClick={() => selectTab(tab.key)}
-              className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all
-                ${
-                  activeTab === tab.key
-                    ? 'bg-nofx-gold text-nofx-bg'
-                    : 'text-nofx-text-muted hover:text-nofx-text'
-                }`}
-            >
-              {tab.icon}
-              <span className="hidden sm:inline">{tab.label}</span>
-            </button>
-          ))}
+    <div className="nofx-settings min-h-screen bg-background px-4 pb-12 text-foreground">
+      <div className="mx-auto max-w-3xl">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-xl font-semibold text-foreground">
+            {t('settings.title', language)}
+          </h1>
+          <Button variant="outline" size="sm" asChild>
+            <Link to="/faq#about">{t('settings.aboutAndNotices', language)}</Link>
+          </Button>
         </div>
 
-        {/* Tab Content */}
-        <div className="bg-nofx-bg-lighter backdrop-blur-xl border border-[rgba(25,36,52,0.14)] rounded-2xl p-6">
-          {/* Account Tab */}
-          {activeTab === 'account' && (
-            <div className="space-y-6">
-              <div>
-                <p className="text-xs text-nofx-text-muted mb-1">
-                  {t('settings.email', language)}
-                </p>
-                <p className="text-sm text-nofx-text font-medium">
-                  {user?.email}
-                </p>
-              </div>
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => selectTab(value as Tab)}
+          className="w-full"
+        >
+          <TabsList className="mb-4 grid h-auto w-full grid-cols-4 gap-1 rounded-lg border border-border bg-muted p-1">
+            {tabs.map((tab) => (
+              <TabsTrigger
+                key={tab.key}
+                value={tab.key}
+                aria-label={tab.label}
+                onClick={() => {
+                  if (activeTab === tab.key) selectTab(tab.key)
+                }}
+                className="h-auto min-w-0 flex-col gap-1 whitespace-normal rounded-md border border-transparent px-2 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:font-semibold data-[state=active]:text-primary-foreground sm:flex-row sm:text-sm"
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
 
-              <div className="border-t border-[rgba(25,36,52,0.14)] pt-6">
-                <h3 className="text-sm font-semibold text-nofx-text mb-4">
+          <TabsContent value="account" className="mt-0">
+            <Card className="rounded-lg border-border p-4 sm:p-6">
+              <div className="mb-6">
+                <span className="block text-xs text-muted-foreground">
+                  {t('settings.email', language)}
+                </span>
+                <span className="block text-sm font-medium text-foreground">
+                  {user?.email}
+                </span>
+              </div>
+              <div className="border-t border-border pt-6">
+                <h3 className="mb-4 text-sm font-semibold text-foreground">
                   {t('settings.changePassword', language)}
                 </h3>
                 <form onSubmit={handleChangePassword} className="space-y-4">
                   <div>
-                    <label className="block text-xs font-medium text-nofx-text-muted mb-2">
+                    <Label
+                      htmlFor="settings-new-password"
+                      className="mb-2 block text-xs text-muted-foreground"
+                    >
                       {t('settings.newPassword', language)}
-                    </label>
+                    </Label>
                     <div className="relative">
-                      <input
+                      <Input
+                        id="settings-new-password"
                         type={showPassword ? 'text' : 'password'}
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        className="w-full bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] rounded-xl px-4 py-3 pr-11 text-sm text-nofx-text placeholder-nofx-text-muted focus:outline-hidden focus:border-nofx-gold/60 focus:ring-1 focus:ring-nofx-gold/30 transition-all"
-                        placeholder={t(
-                          'settings.passwordPlaceholder',
-                          language
-                        )}
+                        className="pr-11"
+                        placeholder={t('settings.passwordPlaceholder', language)}
                         required
                       />
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon"
                         onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-nofx-text-muted hover:text-nofx-text transition-colors"
+                        aria-label={
+                          showPassword
+                            ? language === 'zh'
+                              ? '隐藏密码'
+                              : 'Hide password'
+                            : language === 'zh'
+                              ? '显示密码'
+                              : 'Show password'
+                        }
+                        title={
+                          showPassword
+                            ? language === 'zh'
+                              ? '隐藏密码'
+                              : 'Hide password'
+                            : language === 'zh'
+                              ? '显示密码'
+                              : 'Show password'
+                        }
+                        className="absolute right-1 top-1/2 h-8 w-8 -translate-y-1/2"
                       >
-                        {showPassword ? (
-                          <EyeOff size={16} />
-                        ) : (
-                          <Eye size={16} />
-                        )}
-                      </button>
+                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </Button>
                     </div>
                   </div>
-                  <button
+                  <Button
                     type="submit"
                     disabled={changingPassword || newPassword.length < 8}
-                    className="w-full bg-nofx-gold hover:bg-nofx-gold-highlight active:scale-[0.98] text-nofx-bg font-semibold py-3 rounded-xl text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full"
                   >
                     {changingPassword
                       ? t('settings.updating', language)
                       : t('settings.updatePassword', language)}
-                  </button>
+                  </Button>
                 </form>
               </div>
-            </div>
-          )}
+            </Card>
+          </TabsContent>
 
-          {/* AI Models Tab */}
-          {activeTab === 'models' && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-nofx-text-muted">
+          <TabsContent value="models" className="mt-0">
+            <Card className="rounded-lg border-border p-4 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm text-muted-foreground">
                   {t(
                     configuredModels.length === 1
                       ? 'settings.modelsConfiguredOne'
@@ -551,20 +581,21 @@ export function SettingsPage() {
                     { count: configuredModels.length }
                   )}
                 </p>
-                <button
+                <Button
+                  type="button"
+                  size="sm"
                   onClick={() => {
                     setEditingModel(null)
+                    setModelSaveError(null)
                     setShowModelModal(true)
                   }}
-                  className="flex items-center gap-1.5 text-xs font-medium bg-nofx-gold/10 hover:bg-nofx-gold/20 text-nofx-gold px-3 py-1.5 rounded-lg transition-colors"
                 >
                   <Plus size={14} />
                   {t('settings.addModel', language)}
-                </button>
+                </Button>
               </div>
-
               {configuredModels.length === 0 ? (
-                <div className="text-center py-8 text-nofx-text-muted text-sm">
+                <div className="py-8 text-center text-sm text-muted-foreground">
                   {t('settings.noModels', language)}
                 </div>
               ) : (
@@ -572,25 +603,27 @@ export function SettingsPage() {
                   {configuredModels.map((model) => (
                     <button
                       key={model.id}
+                      type="button"
                       data-testid="model-config-row"
                       onClick={() => {
                         setEditingModel(model.id)
+                        setModelSaveError(null)
                         setShowModelModal(true)
                       }}
-                      className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-nofx-bg-deeper hover:bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] transition-colors group"
+                      className="flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-3 text-left transition-colors hover:bg-accent sm:px-4"
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-nofx-bg-deeper flex items-center justify-center">
-                          <Cpu size={14} className="text-nofx-text" />
-                        </div>
-                        <div className="text-left">
-                          <p className="text-sm font-medium text-nofx-text">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-foreground">
+                          <Cpu size={14} />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium text-foreground">
                             {model.name}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                            <p className="text-xs text-nofx-text-muted">
+                          </span>
+                          <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs text-muted-foreground">
                               {model.provider}
-                            </p>
+                            </span>
                             {model.api_protocol &&
                               configBadge(
                                 t(
@@ -604,64 +637,46 @@ export function SettingsPage() {
                               !!model.has_api_key
                             )}
                             {model.customModelName
-                              ? configBadge(
-                                  t('settings.badgeCustomModel', language),
-                                  true
-                                )
+                              ? configBadge(t('settings.badgeCustomModel', language), true)
                               : null}
                             {model.customApiUrl
-                              ? configBadge(
-                                  t('settings.badgeBaseUrl', language),
-                                  true
-                                )
+                              ? configBadge(t('settings.badgeBaseUrl', language), true)
                               : null}
-                          </div>
+                          </span>
                           {(model.contextWindow || model.maxOutputTokens) && (
-                            <p
-                              className="text-[11px] text-nofx-text-muted mt-1"
+                            <span
+                              className="mt-1 block text-[11px] text-muted-foreground"
                               data-testid="model-capability-summary"
                             >
                               {t('settings.capabilitySummary', language, {
                                 context: formatTokenLimit(model.contextWindow),
                                 output: formatTokenLimit(model.maxOutputTokens),
                               })}
-                            </p>
+                            </span>
                           )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`whitespace-nowrap text-xs px-2 py-0.5 rounded-full ${
-                            missingCredentials(model)
-                              ? 'bg-nofx-gold/10 text-nofx-gold'
-                              : model.enabled
-                                ? 'bg-nofx-success/10 text-nofx-success'
-                                : 'bg-nofx-bg-deeper text-nofx-text-muted'
-                          }`}
-                        >
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        <span className="whitespace-nowrap rounded-md border border-border bg-muted px-2 py-0.5 text-xs text-foreground">
                           {missingCredentials(model)
                             ? t('settings.modelMissingCredentials', language)
                             : model.enabled
                               ? t('settings.active', language)
                               : t('settings.inactive', language)}
                         </span>
-                        <Pencil
-                          size={14}
-                          className="text-nofx-text-muted group-hover:text-nofx-text-muted transition-colors"
-                        />
-                      </div>
+                        <Pencil size={14} className="text-muted-foreground" />
+                      </span>
                     </button>
                   ))}
                 </div>
               )}
-            </div>
-          )}
+            </Card>
+          </TabsContent>
 
-          {/* Exchanges Tab */}
-          {activeTab === 'exchanges' && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-nofx-text-muted">
+          <TabsContent value="exchanges" className="mt-0">
+            <Card className="rounded-lg border-border p-4 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm text-muted-foreground">
                   {t(
                     exchanges.length === 1
                       ? 'settings.exchangesConnectedOne'
@@ -670,31 +685,33 @@ export function SettingsPage() {
                     { count: exchanges.length }
                   )}
                 </p>
-                <div className="flex items-center gap-2">
-                  <button
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={refreshExchangeStates}
                     disabled={exchangeStatesLoading}
-                    className="text-xs font-medium bg-nofx-bg-deeper hover:bg-nofx-bg-deeper disabled:opacity-60 text-nofx-text px-3 py-1.5 rounded-lg transition-colors"
                   >
                     {exchangeStatesLoading
                       ? t('settings.refreshing', language)
                       : t('settings.refreshBalances', language)}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
                     onClick={() => {
                       setEditingExchange(null)
                       setShowExchangeModal(true)
                     }}
-                    className="flex items-center gap-1.5 text-xs font-medium bg-nofx-gold/10 hover:bg-nofx-gold/20 text-nofx-gold px-3 py-1.5 rounded-lg transition-colors"
                   >
                     <Plus size={14} />
                     {t('settings.addExchange', language)}
-                  </button>
+                  </Button>
                 </div>
               </div>
-
               {exchanges.length === 0 ? (
-                <div className="text-center py-8 text-nofx-text-muted text-sm">
+                <div className="py-8 text-center text-sm text-muted-foreground">
                   {t('settings.noExchanges', language)}
                 </div>
               ) : (
@@ -704,167 +721,134 @@ export function SettingsPage() {
                     return (
                       <button
                         key={exchange.id}
+                        type="button"
                         onClick={() => {
                           setEditingExchange(exchange.id)
                           setShowExchangeModal(true)
                         }}
-                        className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-nofx-bg-deeper hover:bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] transition-colors group"
+                        className="flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-3 text-left transition-colors hover:bg-accent sm:px-4"
                       >
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-lg bg-nofx-bg-deeper flex items-center justify-center">
-                            <Building2 size={14} className="text-nofx-text" />
-                          </div>
-                          <div className="text-left">
-                            <p className="text-sm font-medium text-nofx-text">
-                              {exchange.account_name || exchange.name}
-                            </p>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                              <p className="text-xs text-nofx-text-muted capitalize">
-                                {exchange.exchange_type || exchange.type}
-                              </p>
-                              {configBadge(
-                                t('settings.badgeApiKey', language),
-                                !!exchange.has_api_key
-                              )}
-                              {configBadge(
-                                t('settings.badgeSecret', language),
-                                !!exchange.has_secret_key
-                              )}
-                              {exchange.has_passphrase
-                                ? configBadge(
-                                    t('settings.badgePassphrase', language),
-                                    true
-                                  )
-                                : null}
-                              {exchange.has_aster_private_key
-                                ? configBadge(
-                                    t('settings.badgeAsterKey', language),
-                                    true
-                                  )
-                                : null}
-                              {exchange.has_lighter_private_key ||
-                              exchange.has_lighter_api_key_private_key
-                                ? configBadge(
-                                    t('settings.badgeLighterKey', language),
-                                    true
-                                  )
-                                : null}
-                            </div>
-                            {accountState && (
-                              <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
-                                {accountState.status === 'ok' ? (
-                                  <>
-                                    <span className="rounded-full bg-nofx-success/10 px-2 py-0.5 font-mono text-nofx-success">
-                                      {t('settings.balance', language)}{' '}
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium text-foreground">
+                            {exchange.account_name || exchange.name}
+                          </span>
+                          <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs capitalize text-muted-foreground">
+                              {exchange.exchange_type || exchange.type}
+                            </span>
+                            {configBadge(t('settings.badgeApiKey', language), !!exchange.has_api_key)}
+                            {configBadge(t('settings.badgeSecret', language), !!exchange.has_secret_key)}
+                            {exchange.has_passphrase
+                              ? configBadge(t('settings.badgePassphrase', language), true)
+                              : null}
+                            {exchange.has_aster_private_key
+                              ? configBadge(t('settings.badgeAsterKey', language), true)
+                              : null}
+                            {(exchange.has_lighter_private_key ||
+                              exchange.has_lighter_api_key_private_key) &&
+                              configBadge(t('settings.badgeLighterKey', language), true)}
+                          </span>
+                          {accountState && (
+                            <span className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                              {accountState.status === 'ok' ? (
+                                <>
+                                  <span className="rounded-md border border-border bg-muted px-2 py-0.5">
+                                    <span className="text-muted-foreground">
+                                      {t('settings.balance', language)}
+                                    </span>{' '}
+                                    <span className="font-mono text-foreground">
                                       {accountState.display_balance ||
                                         `${accountState.total_equity?.toFixed(2) ?? '--'} ${accountState.asset || ''}`}
                                     </span>
-                                    {typeof accountState.available_balance ===
-                                      'number' && (
-                                      <span className="text-nofx-text-muted">
-                                        {t('settings.available', language)}{' '}
-                                        {accountState.available_balance.toFixed(
-                                          2
-                                        )}{' '}
-                                        {accountState.asset || ''}
-                                      </span>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span className="rounded-full bg-nofx-gold/10 px-2 py-0.5 text-nofx-gold">
-                                    {t('settings.balanceUnavailable', language)}{' '}
-                                    {accountState.error_message ||
-                                      accountState.status}
                                   </span>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                        <ChevronRight
-                          size={14}
-                          className="text-nofx-text-muted group-hover:text-nofx-text-muted transition-colors"
-                        />
+                                  {typeof accountState.available_balance === 'number' && (
+                                    <span className="text-muted-foreground">
+                                      {t('settings.available', language)}{' '}
+                                      {accountState.available_balance.toFixed(2)}{' '}
+                                      {accountState.asset || ''}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-foreground">
+                                  {t('settings.balanceUnavailable', language)} {accountState.status}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </span>
+                        <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
                       </button>
                     )
                   })}
                 </div>
               )}
-            </div>
-          )}
+            </Card>
+          </TabsContent>
 
-          {/* Telegram Tab */}
-          {activeTab === 'telegram' && (
-            <div className="space-y-4">
-              <p className="text-sm text-nofx-text-muted">
+          <TabsContent value="telegram" className="mt-0">
+            <Card className="rounded-lg border-border p-4 sm:p-6">
+              <p className="mb-4 text-sm text-muted-foreground">
                 {t('settings.telegramIntro', language)}
               </p>
-              <button
+              <Button
+                type="button"
+                variant="outline"
                 onClick={() => setShowTelegramModal(true)}
-                className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-nofx-bg-deeper hover:bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] transition-colors group"
+                className="h-auto w-full justify-between gap-3 whitespace-normal px-4 py-3 text-left"
               >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-nofx-gold/10 flex items-center justify-center">
-                    <MessageCircle size={14} className="text-nofx-gold" />
-                  </div>
-                  <span className="text-sm font-medium text-nofx-text">
+                <span className="flex items-center gap-3">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-md bg-accent text-accent-foreground">
+                    <MessageCircle size={14} />
+                  </span>
+                  <span className="text-sm font-medium text-foreground">
                     {t('settings.configureTelegram', language)}
                   </span>
-                </div>
-                <ChevronRight
-                  size={14}
-                  className="text-nofx-text-muted group-hover:text-nofx-text-muted transition-colors"
-                />
-              </button>
-            </div>
-          )}
-        </div>
+                </span>
+                <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
+              </Button>
+            </Card>
+          </TabsContent>
+        </Tabs>
       </div>
 
-      {/* AI Model Modal */}
-      {showModelModal &&
-        createPortal(
-          <ModelConfigModal
-            allModels={supportedModels}
-            configuredModels={configuredModels}
-            editingModelId={editingModel}
-            onSave={handleSaveModel}
-            onDelete={handleDeleteModel}
-            onClose={() => {
-              setShowModelModal(false)
-              setEditingModel(null)
-            }}
-            language={language}
-          />,
-          modalPortalRoot()
-        )}
+      {showModelModal && (
+        <ModelConfigModal
+          allModels={supportedModels}
+          configuredModels={configuredModels}
+          editingModelId={editingModel}
+          onSave={handleSaveModel}
+          onDelete={handleDeleteModel}
+          onClose={() => {
+            setModelSaveError(null)
+            setShowModelModal(false)
+            setEditingModel(null)
+          }}
+          language={language}
+          serverError={modelSaveError}
+        />
+      )}
 
-      {/* Exchange Modal */}
-      {showExchangeModal &&
-        createPortal(
-          <ExchangeConfigModal
-            allExchanges={exchanges}
-            editingExchangeId={editingExchange}
-            onSave={handleSaveExchange}
-            onDelete={handleDeleteExchange}
-            onClose={() => {
-              setShowExchangeModal(false)
-              setEditingExchange(null)
-            }}
-            language={language}
-          />,
-          modalPortalRoot()
-        )}
+      {showExchangeModal && (
+        <ExchangeConfigModal
+          allExchanges={exchanges}
+          editingExchangeId={editingExchange}
+          onSave={handleSaveExchange}
+          onDelete={handleDeleteExchange}
+          onClose={() => {
+            setShowExchangeModal(false)
+            setEditingExchange(null)
+          }}
+          language={language}
+        />
+      )}
 
-      {/* Telegram Modal */}
-      {showTelegramModal &&
-        createPortal(
-          <TelegramConfigModal
-            onClose={() => setShowTelegramModal(false)}
-            language={language}
-          />,
-          modalPortalRoot()
-        )}
+      {showTelegramModal && (
+        <TelegramConfigModal
+          onClose={() => setShowTelegramModal(false)}
+          language={language}
+        />
+      )}
     </div>
   )
 }

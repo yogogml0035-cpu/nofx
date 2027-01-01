@@ -62,3 +62,33 @@ describe('buildModelConfigPayload', () => {
     expect(wire.models.legacy).not.toHaveProperty('api_protocol')
   })
 })
+
+describe('buildModelConfigPayload secret masking preserve', () => {
+  it('sends empty api_key for blank keys under exact model ids', () => {
+    const payload = buildModelConfigPayload([
+      { id: 'm_a', name: 'A', provider: 'deepseek', enabled: true },
+      {
+        id: 'm_b',
+        name: 'B',
+        provider: 'deepseek',
+        enabled: true,
+        apiKey: '',
+      },
+      {
+        id: 'm_c',
+        name: 'C',
+        provider: 'openai',
+        enabled: true,
+        apiKey: 'sk-typed',
+      },
+    ])
+    expect(Object.keys(payload.models).sort()).toEqual([
+      'm_a',
+      'm_b',
+      'm_c',
+    ])
+    expect(payload.models.m_a.api_key).toBe('')
+    expect(payload.models.m_b.api_key).toBe('')
+    expect(payload.models.m_c.api_key).toBe('sk-typed')
+  })
+})

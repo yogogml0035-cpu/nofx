@@ -3,32 +3,16 @@ import type { Exchange } from '../../types'
 import { t, type Language } from '../../i18n/translations'
 import { api } from '../../lib/api'
 import { getExchangeIcon } from '../common/ExchangeIcons'
-import {
-  TwoStageKeyModal,
-  type TwoStageKeyModalResult,
-} from '../modals/TwoStageKeyModal'
-import {
-  WebCryptoEnvironmentCheck,
-  type WebCryptoCheckStatus,
-} from '../common/WebCryptoEnvironmentCheck'
-import {
-  BookOpen,
-  Trash2,
-  HelpCircle,
-  ExternalLink,
-  UserPlus,
-  Key,
-  Shield,
-  ChevronLeft,
-  Check,
-  Copy,
-  ArrowRight,
-} from 'lucide-react'
+import { TwoStageKeyModal, type TwoStageKeyModalResult } from '../modals/TwoStageKeyModal'
+import { WebCryptoEnvironmentCheck, type WebCryptoCheckStatus } from '../common/WebCryptoEnvironmentCheck'
+import { BookOpen, Trash2, ExternalLink, UserPlus, ChevronLeft, Check, Copy, ArrowRight } from 'lucide-react'
 import { toast } from 'sonner'
-import { Tooltip } from './Tooltip'
 import { getShortName } from './utils'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 
-// Supported exchange templates
 const SUPPORTED_EXCHANGE_TEMPLATES = [
   { exchange_type: 'binance', name: 'Binance Futures', type: 'cex' as const },
   { exchange_type: 'okx', name: 'OKX Futures', type: 'cex' as const },
@@ -65,61 +49,25 @@ interface ExchangeConfigModalProps {
   language: Language
 }
 
-// Step indicator component
-function StepIndicator({
-  currentStep,
-  labels,
-}: {
-  currentStep: number
-  labels: string[]
-}) {
+function StepIndicator({ currentStep, labels }: { currentStep: number; labels: string[] }) {
   return (
-    <div className="flex items-center justify-center gap-2 mb-6">
+    <div className="mb-4 flex items-center justify-center gap-2">
       {labels.map((label, index) => (
         <React.Fragment key={index}>
           <div className="flex items-center gap-2">
-            <div
-              className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all"
-              style={{
-                background:
-                  index < currentStep
-                    ? '#2E8B57'
-                    : index === currentStep
-                      ? '#295be8'
-                      : '#edf1f7',
-                color: index <= currentStep ? '#fff' : '#707e92',
-              }}
-            >
-              {index < currentStep ? <Check className="w-4 h-4" /> : index + 1}
+            <div className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ${index <= currentStep ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
+              {index < currentStep ? <Check className="h-4 w-4" /> : index + 1}
             </div>
-            <span
-              className="text-xs font-medium hidden sm:block"
-              style={{ color: index === currentStep ? '#192434' : '#707e92' }}
-            >
-              {label}
-            </span>
+            <span className={`text-xs ${index === currentStep ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>{label}</span>
           </div>
-          {index < labels.length - 1 && (
-            <div
-              className="w-8 h-0.5 mx-1"
-              style={{
-                background: index < currentStep ? '#2E8B57' : '#edf1f7',
-              }}
-            />
-          )}
+          {index < labels.length - 1 && <div className={`mx-1 h-0.5 w-6 ${index < currentStep ? 'bg-primary' : 'bg-border'}`} />}
         </React.Fragment>
       ))}
     </div>
   )
 }
 
-// Exchange card component
-function ExchangeCard({
-  template,
-  selected,
-  onClick,
-  disabled,
-}: {
+function ExchangeCard({ template, selected, onClick, disabled }: {
   template: (typeof SUPPORTED_EXCHANGE_TEMPLATES)[0]
   selected: boolean
   onClick: () => void
@@ -130,53 +78,20 @@ function ExchangeCard({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="flex flex-col items-center gap-2 p-4 rounded-xl transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
-      style={{
-        background: selected ? 'rgba(41,91,232, 0.15)' : '#ffffff',
-        border: selected
-          ? '2px solid #295be8'
-          : '2px solid rgba(25,36,52,0.14)',
-      }}
+      aria-pressed={selected}
+      className={`flex flex-col items-center gap-2 rounded-lg border-2 bg-card p-3 text-card-foreground transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${selected ? 'border-primary bg-accent/40' : 'border-border hover:bg-accent/30'}`}
     >
-      <div className="relative">
-        {getExchangeIcon(template.exchange_type, { width: 48, height: 48 })}
-        {selected && (
-          <div
-            className="absolute -top-1 -right-1 w-5 h-5 rounded-full flex items-center justify-center"
-            style={{ background: '#2E8B57' }}
-          >
-            <Check className="w-3 h-3 text-white" />
-          </div>
-        )}
-      </div>
-      <span className="text-sm font-semibold" style={{ color: '#192434' }}>
-        {getShortName(template.name)}
+      <span className="relative">
+        {getExchangeIcon(template.exchange_type, { width: 40, height: 40 })}
+        {selected && <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground"><Check className="h-3 w-3" /></span>}
       </span>
-      <span
-        className="text-xs px-2 py-0.5 rounded-full"
-        style={{
-          background:
-            template.type === 'cex'
-              ? 'rgba(41,91,232, 0.2)'
-              : 'rgba(41,91,232, 0.2)',
-          color: template.type === 'cex' ? '#295be8' : '#295be8',
-        }}
-      >
-        {template.type.toUpperCase()}
-      </span>
+      <span className="break-words text-center text-xs font-semibold text-foreground sm:text-sm">{getShortName(template.name)}</span>
+      <span className="rounded bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">{template.type.toUpperCase()}</span>
     </button>
   )
 }
 
-export function ExchangeConfigModal({
-  allExchanges,
-  editingExchangeId,
-  onSave,
-  onDelete,
-  onClose,
-  language,
-}: ExchangeConfigModalProps) {
-  // Step: 0 = select exchange, 1 = configure
+export function ExchangeConfigModal({ allExchanges, editingExchangeId, onSave, onDelete, onClose, language }: ExchangeConfigModalProps) {
   const [currentStep, setCurrentStep] = useState(editingExchangeId ? 1 : 0)
   const [selectedExchangeType, setSelectedExchangeType] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -184,66 +99,35 @@ export function ExchangeConfigModal({
   const [passphrase, setPassphrase] = useState('')
   const [testnet, setTestnet] = useState(false)
   const [showGuide, setShowGuide] = useState(false)
-  const [serverIP, setServerIP] = useState<{
-    public_ip: string
-    message: string
-  } | null>(null)
+  const [serverIP, setServerIP] = useState<{ public_ip: string; message: string } | null>(null)
   const [loadingIP, setLoadingIP] = useState(false)
   const [copiedIP, setCopiedIP] = useState(false)
-  const [webCryptoStatus, setWebCryptoStatus] =
-    useState<WebCryptoCheckStatus>('idle')
+  const [webCryptoStatus, setWebCryptoStatus] = useState<WebCryptoCheckStatus>('idle')
   const [showBinanceGuide, setShowBinanceGuide] = useState(false)
-
-  // Aster fields
   const [asterUser, setAsterUser] = useState('')
   const [asterSigner, setAsterSigner] = useState('')
   const [asterPrivateKey, setAsterPrivateKey] = useState('')
-
-  // Lighter fields
   const [lighterWalletAddr, setLighterWalletAddr] = useState('')
   const [lighterApiKeyPrivateKey, setLighterApiKeyPrivateKey] = useState('')
   const [lighterApiKeyIndex, setLighterApiKeyIndex] = useState(0)
-
-  // Other state
-  const [secureInputTarget, setSecureInputTarget] = useState<
-    null | 'aster' | 'lighter'
-  >(null)
+  const [secureInputTarget, setSecureInputTarget] = useState<null | 'aster' | 'lighter'>(null)
   const [isSaving, setIsSaving] = useState(false)
+  const [validationError, setValidationError] = useState('')
   const [accountName, setAccountName] = useState('')
 
-  const selectedExchange = editingExchangeId
-    ? allExchanges?.find((e) => e.id === editingExchangeId)
-    : null
-
+  const selectedExchange = editingExchangeId ? allExchanges?.find((e) => e.id === editingExchangeId) : null
   const selectedTemplate = editingExchangeId
-    ? SUPPORTED_EXCHANGE_TEMPLATES.find(
-        (t) => t.exchange_type === selectedExchange?.exchange_type
-      )
-    : SUPPORTED_EXCHANGE_TEMPLATES.find(
-        (t) => t.exchange_type === selectedExchangeType
-      )
-
-  const currentExchangeType = editingExchangeId
-    ? selectedExchange?.exchange_type
-    : selectedExchangeType
-
-  // 注册引导链接：仅 Gate 保留推荐位（D4），其余交易所用官方注册页（无返佣参数）
-  const exchangeRegistrationLinks: Record<
-    string,
-    { url: string; hasReferral?: boolean }
-  > = {
-    binance: { url: 'https://www.binance.com/join' },
-    okx: { url: 'https://www.okx.com/join' },
-    bybit: { url: 'https://www.bybit.com/register' },
-    bitget: { url: 'https://www.bitget.com/register' },
+    ? SUPPORTED_EXCHANGE_TEMPLATES.find((item) => item.exchange_type === selectedExchange?.exchange_type)
+    : SUPPORTED_EXCHANGE_TEMPLATES.find((item) => item.exchange_type === selectedExchangeType)
+  const currentExchangeType = editingExchangeId ? selectedExchange?.exchange_type : selectedExchangeType
+  const exchangeRegistrationLinks: Record<string, { url: string; hasReferral?: boolean }> = {
+    binance: { url: 'https://www.binance.com/join' }, okx: { url: 'https://www.okx.com/join' },
+    bybit: { url: 'https://www.bybit.com/register' }, bitget: { url: 'https://www.bitget.com/register' },
     gate: { url: 'https://www.gatenode.xyz/share/VQBGUAxY', hasReferral: true },
-    kucoin: { url: 'https://www.kucoin.com/register' },
-    aster: { url: 'https://www.asterdex.com' },
-    lighter: { url: 'https://app.lighter.xyz' },
-    indodax: { url: 'https://indodax.com/register' },
+    kucoin: { url: 'https://www.kucoin.com/register' }, aster: { url: 'https://www.asterdex.com' },
+    lighter: { url: 'https://app.lighter.xyz' }, indodax: { url: 'https://indodax.com/register' },
   }
 
-  // Initialize form when editing
   useEffect(() => {
     if (editingExchangeId && selectedExchange) {
       setAccountName(selectedExchange.account_name || '')
@@ -260,13 +144,10 @@ export function ExchangeConfigModal({
     }
   }, [editingExchangeId, selectedExchange])
 
-  // Load server IP for Binance
   useEffect(() => {
     if (currentExchangeType === 'binance' && !serverIP) {
       setLoadingIP(true)
-      api
-        .getServerIP()
-        .then((data) => setServerIP(data))
+      api.getServerIP().then((data) => setServerIP(data))
         .catch((err) => console.error('Failed to load server IP:', err))
         .finally(() => setLoadingIP(false))
     }
@@ -276,9 +157,6 @@ export function ExchangeConfigModal({
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(ip)
-        setCopiedIP(true)
-        setTimeout(() => setCopiedIP(false), 2000)
-        toast.success(t('ipCopied', language))
       } else {
         const textArea = document.createElement('textarea')
         textArea.value = ip
@@ -288,17 +166,16 @@ export function ExchangeConfigModal({
         textArea.select()
         document.execCommand('copy')
         document.body.removeChild(textArea)
-        setCopiedIP(true)
-        setTimeout(() => setCopiedIP(false), 2000)
-        toast.success(t('ipCopied', language))
       }
+      setCopiedIP(true)
+      setTimeout(() => setCopiedIP(false), 2000)
+      toast.success(t('ipCopied', language))
     } catch {
       toast.error(t('copyIPFailed', language))
     }
   }
 
-  const secureInputContextLabel =
-    secureInputTarget === 'aster' ? t('asterExchangeName', language) : undefined
+  const secureInputContextLabel = secureInputTarget === 'aster' ? t('asterExchangeName', language) : undefined
 
   const handleSecureInputComplete = ({ value }: TwoStageKeyModalResult) => {
     const trimmed = value.trim()
@@ -312,13 +189,14 @@ export function ExchangeConfigModal({
 
   const handleSelectExchange = (exchangeType: string) => {
     setSelectedExchangeType(exchangeType)
+    setValidationError('')
     setCurrentStep(1)
   }
 
   const handleBack = () => {
-    if (editingExchangeId) {
-      onClose()
-    } else {
+    setValidationError('')
+    if (editingExchangeId) onClose()
+    else {
       setCurrentStep(0)
       setSelectedExchangeType('')
     }
@@ -327,888 +205,313 @@ export function ExchangeConfigModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (isSaving) return
+    setValidationError('')
     if (!editingExchangeId && !selectedExchangeType) return
-
     const trimmedAccountName = accountName.trim()
     if (!trimmedAccountName) {
-      toast.error(t('exchangeConfig.pleaseEnterAccountName', language))
+      const msg = t('exchangeConfig.pleaseEnterAccountName', language)
+      setValidationError(msg)
+      toast.error(msg)
+      return
+    }
+    const isEdit = Boolean(editingExchangeId)
+    const secretOk = (typed: string, stored?: boolean) => typed.trim() !== '' || (isEdit && stored === true)
+    const secretPrompt = `${t('apiKey', language)}: ${t('enterAPIKey', language)}`
+    const exchangeId = editingExchangeId || null
+    const exchangeType = currentExchangeType || ''
+    const isPassType = currentExchangeType === 'okx' || currentExchangeType === 'bitget' || currentExchangeType === 'kucoin'
+
+    if (isPassType) {
+      if (!secretOk(apiKey, selectedExchange?.has_api_key) || !secretOk(secretKey, selectedExchange?.has_secret_key) || !secretOk(passphrase, selectedExchange?.has_passphrase)) {
+        setValidationError(secretPrompt)
+        return
+      }
+    } else if (currentExchangeType !== 'aster' && currentExchangeType !== 'lighter') {
+      if (!secretOk(apiKey, selectedExchange?.has_api_key) || !secretOk(secretKey, selectedExchange?.has_secret_key)) {
+        setValidationError(secretPrompt)
+        return
+      }
+    } else if (currentExchangeType === 'aster') {
+      if (!asterUser.trim() || !asterSigner.trim()) {
+        setValidationError(t('enterAsterUser', language))
+        return
+      }
+      if (!secretOk(asterPrivateKey, selectedExchange?.has_aster_private_key)) {
+        setValidationError(t('asterPrivateKeyLabel', language))
+        return
+      }
+    } else if (!lighterWalletAddr.trim() || !secretOk(lighterApiKeyPrivateKey, selectedExchange?.has_lighter_api_key_private_key)) {
+      setValidationError(t('lighterWalletAddress', language))
       return
     }
 
-    const exchangeId = editingExchangeId || null
-    const exchangeType = currentExchangeType || ''
-
     setIsSaving(true)
     try {
-      if (
-        currentExchangeType === 'binance' ||
-        currentExchangeType === 'bybit' ||
-        currentExchangeType === 'indodax'
-      ) {
-        if (!apiKey.trim() || !secretKey.trim()) return
-        await onSave(
-          exchangeId,
-          exchangeType,
-          trimmedAccountName,
-          apiKey.trim(),
-          secretKey.trim(),
-          '',
-          testnet
-        )
-      } else if (
-        currentExchangeType === 'okx' ||
-        currentExchangeType === 'bitget' ||
-        currentExchangeType === 'kucoin'
-      ) {
-        if (!apiKey.trim() || !secretKey.trim() || !passphrase.trim()) return
-        await onSave(
-          exchangeId,
-          exchangeType,
-          trimmedAccountName,
-          apiKey.trim(),
-          secretKey.trim(),
-          passphrase.trim(),
-          testnet
-        )
+      if (isPassType) {
+        await onSave(exchangeId, exchangeType, trimmedAccountName, apiKey.trim(), secretKey.trim(), passphrase.trim(), testnet)
       } else if (currentExchangeType === 'aster') {
-        if (!asterUser.trim() || !asterSigner.trim() || !asterPrivateKey.trim())
-          return
-        await onSave(
-          exchangeId,
-          exchangeType,
-          trimmedAccountName,
-          '',
-          '',
-          '',
-          testnet,
-          undefined,
-          asterUser.trim(),
-          asterSigner.trim(),
-          asterPrivateKey.trim()
-        )
+        await onSave(exchangeId, exchangeType, trimmedAccountName, '', '', '', testnet, asterUser.trim(), asterSigner.trim(), asterPrivateKey.trim())
       } else if (currentExchangeType === 'lighter') {
-        if (!lighterWalletAddr.trim() || !lighterApiKeyPrivateKey.trim()) return
-        await onSave(
-          exchangeId,
-          exchangeType,
-          trimmedAccountName,
-          '',
-          '',
-          '',
-          testnet,
-          undefined,
-          undefined,
-          undefined,
-          lighterWalletAddr.trim(),
-          '',
-          lighterApiKeyPrivateKey.trim(),
-          lighterApiKeyIndex
-        )
+        await onSave(exchangeId, exchangeType, trimmedAccountName, '', '', '', testnet, undefined, undefined, undefined, lighterWalletAddr.trim(), '', lighterApiKeyPrivateKey.trim(), lighterApiKeyIndex)
       } else {
-        if (!apiKey.trim() || !secretKey.trim()) return
-        await onSave(
-          exchangeId,
-          exchangeType,
-          trimmedAccountName,
-          apiKey.trim(),
-          secretKey.trim(),
-          '',
-          testnet
-        )
+        await onSave(exchangeId, exchangeType, trimmedAccountName, apiKey.trim(), secretKey.trim(), '', testnet)
       }
     } finally {
       setIsSaving(false)
     }
   }
 
-  const stepLabels = [
-    t('exchangeConfig.selectExchange', language),
-    t('exchangeConfig.configure', language),
-  ]
-  const cexExchanges = SUPPORTED_EXCHANGE_TEMPLATES.filter(
-    (t) => t.type === 'cex'
+  const stepLabels = [t('exchangeConfig.selectExchange', language), t('exchangeConfig.configure', language)]
+  const cexExchanges = SUPPORTED_EXCHANGE_TEMPLATES.filter((item) => item.type === 'cex')
+  const dexExchanges = SUPPORTED_EXCHANGE_TEMPLATES.filter((item) => item.type === 'dex')
+  const isCex = currentExchangeType === 'binance' || currentExchangeType === 'bybit' || currentExchangeType === 'okx' || currentExchangeType === 'bitget' || currentExchangeType === 'gate' || currentExchangeType === 'kucoin' || currentExchangeType === 'indodax'
+  const cardDisabled = webCryptoStatus !== 'secure' && webCryptoStatus !== 'disabled'
+
+  const renderField = (
+    id: string,
+    label: string,
+    value: string,
+    onChange: (next: string) => void,
+    placeholder: string,
+    opts?: { secret?: boolean; required?: boolean; hint?: string; extra?: React.ReactNode }
+  ) => (
+    <div className="space-y-1.5" key={id}>
+      {opts?.extra ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor={id} className="text-sm font-medium text-foreground">{label}</Label>
+          {opts.extra}
+        </div>
+      ) : (
+        <Label htmlFor={id} className="text-sm font-medium text-foreground">{label}</Label>
+      )}
+      <Input
+        id={id}
+        type={opts?.secret ? 'password' : 'text'}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        required={opts?.required}
+        className={opts?.secret ? 'font-mono' : undefined}
+      />
+      {opts?.hint && <p className="text-xs text-muted-foreground">{opts.hint}</p>}
+    </div>
   )
-  const dexExchanges = SUPPORTED_EXCHANGE_TEMPLATES.filter(
-    (t) => t.type === 'dex'
-  )
+
+  const backLabel = t('modelConfig.back', language)
+  const closeLabel = t('modelConfigModal.close', language)
+  const deleteLabel = t('exchangeDeleteLabel', language)
+  const keepHint = editingExchangeId ? t('settings.exchangeKeyKeepHint', language) : undefined
+  const dialogOpen = secureInputTarget === null && !showGuide
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto backdrop-blur-xs">
-      <div
-        className="rounded-2xl w-full max-w-2xl relative my-8 shadow-2xl"
-        style={{ background: '#ffffff', maxHeight: 'calc(100vh - 4rem)' }}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between p-6 pb-2">
-          <div className="flex items-center gap-3">
-            {currentStep > 0 && !editingExchangeId && (
-              <button
-                type="button"
-                onClick={handleBack}
-                className="p-2 rounded-lg hover:bg-black/5 transition-colors"
-              >
-                <ChevronLeft className="w-5 h-5" style={{ color: '#707e92' }} />
-              </button>
-            )}
-            <h3 className="text-xl font-bold" style={{ color: '#192434' }}>
-              {editingExchangeId
-                ? t('editExchange', language)
-                : t('addExchange', language)}
-            </h3>
-          </div>
-          <div className="flex items-center gap-2">
-            {currentExchangeType === 'binance' && currentStep === 1 && (
-              <button
-                type="button"
-                onClick={() => setShowGuide(true)}
-                className="px-3 py-2 rounded-lg text-sm font-semibold transition-all hover:scale-105 flex items-center gap-2"
-                style={{
-                  background: 'rgba(41,91,232, 0.1)',
-                  color: '#295be8',
-                }}
-              >
-                <BookOpen className="w-4 h-4" />
-                {t('viewGuide', language)}
-              </button>
-            )}
-            {editingExchangeId && (
-              <button
-                type="button"
-                onClick={() => onDelete(editingExchangeId)}
-                aria-label={t('exchangeDeleteLabel', language)}
-                className="p-2 rounded-lg hover:bg-nofx-danger/20 transition-colors"
-                style={{ color: '#D6433A' }}
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-lg hover:bg-black/5 transition-colors"
-              style={{ color: '#707e92' }}
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-
-        {/* Step Indicator */}
-        {!editingExchangeId && (
-          <div className="px-6">
-            <StepIndicator currentStep={currentStep} labels={stepLabels} />
-          </div>
-        )}
-
-        {/* Content */}
-        <div
-          className="px-6 pb-6 overflow-y-auto"
-          style={{ maxHeight: 'calc(100vh - 16rem)' }}
-        >
-          {/* Step 0: Select Exchange */}
-          {currentStep === 0 && !editingExchangeId && (
-            <div className="space-y-6">
-              {/* WebCrypto Check */}
-              <div className="space-y-2">
-                <div
-                  className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide"
-                  style={{ color: '#707e92' }}
-                >
-                  <Shield className="w-4 h-4" />
-                  {t('environmentSteps.checkTitle', language)}
-                </div>
-                <WebCryptoEnvironmentCheck
-                  language={language}
-                  variant="card"
-                  onStatusChange={setWebCryptoStatus}
-                />
-              </div>
-
-              {/* Exchange Grid */}
-              <div className="space-y-4">
-                <div
-                  className="text-sm font-semibold"
-                  style={{ color: '#192434' }}
-                >
-                  {t('exchangeConfig.chooseExchange', language)}
-                </div>
-
-                {/* CEX */}
-                <div className="space-y-3">
-                  <div
-                    className="text-xs font-medium uppercase tracking-wide"
-                    style={{ color: '#295be8' }}
-                  >
-                    {t('exchangeConfig.centralizedExchanges', language)}
-                  </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
-                    {cexExchanges.map((template) => (
-                      <ExchangeCard
-                        key={template.exchange_type}
-                        template={template}
-                        selected={
-                          selectedExchangeType === template.exchange_type
-                        }
-                        onClick={() =>
-                          handleSelectExchange(template.exchange_type)
-                        }
-                        disabled={
-                          webCryptoStatus !== 'secure' &&
-                          webCryptoStatus !== 'disabled'
-                        }
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                {/* DEX */}
-                <div className="space-y-3">
-                  <div
-                    className="text-xs font-medium uppercase tracking-wide"
-                    style={{ color: '#295be8' }}
-                  >
-                    {t('exchangeConfig.decentralizedExchanges', language)}
-                  </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
-                    {dexExchanges.map((template) => (
-                      <ExchangeCard
-                        key={template.exchange_type}
-                        template={template}
-                        selected={
-                          selectedExchangeType === template.exchange_type
-                        }
-                        onClick={() =>
-                          handleSelectExchange(template.exchange_type)
-                        }
-                        disabled={
-                          webCryptoStatus !== 'secure' &&
-                          webCryptoStatus !== 'disabled'
-                        }
-                      />
-                    ))}
-                  </div>
-                </div>
-              </div>
+    <>
+      <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open && secureInputTarget === null && !showGuide) onClose() }}>
+        <DialogContent
+          ref={(node) => { const b = node ? Array.from(node.children).find((el) => el.tagName === "BUTTON" && el.classList.contains("absolute")) : undefined; if (b) (b as HTMLElement).style.display = "none" }}
+          className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-2xl gap-0 overflow-y-auto p-0">
+          <DialogHeader className="flex-row items-center justify-between space-y-0 border-b border-border px-4 py-3 text-left sm:px-6">
+            <div className="flex min-w-0 items-center gap-2">
+              {currentStep > 0 && !editingExchangeId && (
+                <Button type="button" variant="ghost" size="icon" onClick={handleBack} aria-label={backLabel} title={backLabel}>
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+              )}
+              <DialogTitle className="truncate text-base sm:text-lg">
+                {editingExchangeId ? t('editExchange', language) : t('addExchange', language)}
+              </DialogTitle>
             </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {currentExchangeType === 'binance' && currentStep === 1 && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setShowGuide(true)} title={t('viewGuide', language)}>
+                  <BookOpen className="h-3.5 w-3.5" />{t('viewGuide', language)}
+                </Button>
+              )}
+              {editingExchangeId && (
+                <Button type="button" variant="ghost" size="icon" onClick={() => onDelete(editingExchangeId)} aria-label={deleteLabel} title={deleteLabel}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              )}
+              <Button type="button" variant="ghost" size="icon" onClick={onClose} aria-label={closeLabel} title={closeLabel}>
+                <span aria-hidden="true">✕</span>
+              </Button>
+            </div>
+          </DialogHeader>
+          <DialogDescription className="sr-only">{stepLabels[currentStep]}</DialogDescription>
+          {!editingExchangeId && (
+            <div className="px-4 pt-4 sm:px-6"><StepIndicator currentStep={currentStep} labels={stepLabels} /></div>
           )}
-
-          {/* Step 1: Configure */}
-          {(currentStep === 1 || editingExchangeId) && selectedTemplate && (
-            <form onSubmit={handleSubmit} className="space-y-5">
-              {/* Selected Exchange Header */}
-              <div
-                className="p-4 rounded-xl flex items-center gap-4"
-                style={{
-                  background: '#f6f8fc',
-                  border: '1px solid rgba(25,36,52,0.14)',
-                }}
-              >
-                {getExchangeIcon(selectedTemplate.exchange_type, {
-                  width: 48,
-                  height: 48,
-                })}
-                <div className="flex-1">
-                  <div
-                    className="font-semibold text-lg"
-                    style={{ color: '#192434' }}
-                  >
-                    {getShortName(selectedTemplate.name)}
-                  </div>
-                  <div className="text-xs" style={{ color: '#707e92' }}>
-                    {selectedTemplate.type.toUpperCase()} •{' '}
-                    {selectedTemplate.exchange_type}
+          <div className="px-4 pb-4 sm:px-6 sm:pb-6">
+            {currentStep === 0 && !editingExchangeId && (
+              <div className="space-y-5">
+                <WebCryptoEnvironmentCheck language={language} variant="card" onStatusChange={setWebCryptoStatus} />
+                <div className="text-sm font-medium text-foreground">{t('exchangeConfig.chooseExchange', language)}</div>
+                <div className="space-y-3">
+                  <div className="text-xs font-semibold text-primary">{t('exchangeConfig.centralizedExchanges', language)}</div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {cexExchanges.map((template) => <ExchangeCard key={template.exchange_type} template={template} selected={selectedExchangeType === template.exchange_type} onClick={() => handleSelectExchange(template.exchange_type)} disabled={cardDisabled} />)}
                   </div>
                 </div>
-                <a
-                  href={
-                    exchangeRegistrationLinks[currentExchangeType || '']?.url ||
-                    '#'
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-2 px-4 py-2 rounded-lg transition-all hover:scale-105"
-                  style={{
-                    background: 'rgba(41,91,232, 0.1)',
-                    border: '1px solid rgba(41,91,232, 0.3)',
-                  }}
-                >
-                  <UserPlus className="w-4 h-4" style={{ color: '#295be8' }} />
-                  <span
-                    className="text-sm font-medium"
-                    style={{ color: '#295be8' }}
-                  >
-                    {t('exchangeConfig.register', language)}
-                  </span>
-                  {exchangeRegistrationLinks[currentExchangeType || '']
-                    ?.hasReferral && (
-                    <span
-                      className="text-xs px-1.5 py-0.5 rounded-sm"
-                      style={{
-                        background: 'rgba(46, 139, 87, 0.2)',
-                        color: '#2E8B57',
-                      }}
-                    >
-                      {t('exchangeConfig.bonus', language)}
-                    </span>
-                  )}
-                </a>
+                <div className="space-y-3">
+                  <div className="text-xs font-semibold text-primary">{t('exchangeConfig.decentralizedExchanges', language)}</div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {dexExchanges.map((template) => <ExchangeCard key={template.exchange_type} template={template} selected={selectedExchangeType === template.exchange_type} onClick={() => handleSelectExchange(template.exchange_type)} disabled={cardDisabled} />)}
+                  </div>
+                </div>
               </div>
+            )}
 
-              {/* Account Name */}
-              <div className="space-y-2">
-                <label
-                  className="flex items-center gap-2 text-sm font-semibold"
-                  style={{ color: '#192434' }}
-                >
-                  <Key className="w-4 h-4" style={{ color: '#295be8' }} />
-                  {t('exchangeConfig.accountName', language)} *
-                </label>
-                <input
-                  type="text"
-                  value={accountName}
-                  onChange={(e) => setAccountName(e.target.value)}
-                  placeholder={t(
-                    'exchangeConfig.accountNamePlaceholder',
-                    language
-                  )}
-                  className="w-full px-4 py-3 rounded-xl text-base"
-                  style={{
-                    background: '#f6f8fc',
-                    border: '1px solid rgba(25,36,52,0.14)',
-                    color: '#192434',
-                  }}
-                  required
-                />
-              </div>
+            {(currentStep === 1 || editingExchangeId) && selectedTemplate && (
+              <form onSubmit={handleSubmit} noValidate className="space-y-4">
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted p-3">
+                  {getExchangeIcon(selectedTemplate.exchange_type, { width: 40, height: 40 })}
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-base font-semibold text-foreground">{getShortName(selectedTemplate.name)}</div>
+                    <div className="text-xs text-muted-foreground">{selectedTemplate.type.toUpperCase()} • {selectedTemplate.exchange_type}</div>
+                  </div>
+                  <a href={exchangeRegistrationLinks[currentExchangeType || '']?.url || '#'} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent">
+                    <UserPlus className="h-3.5 w-3.5" />{t('exchangeConfig.register', language)}
+                    {exchangeRegistrationLinks[currentExchangeType || '']?.hasReferral && <span className="rounded bg-muted px-1 text-[10px]">{t('exchangeConfig.bonus', language)}</span>}
+                  </a>
+                </div>
 
-              {/* CEX Fields */}
-              {(currentExchangeType === 'binance' ||
-                currentExchangeType === 'bybit' ||
-                currentExchangeType === 'okx' ||
-                currentExchangeType === 'bitget' ||
-                currentExchangeType === 'gate' ||
-                currentExchangeType === 'kucoin' ||
-                currentExchangeType === 'indodax') && (
-                <>
-                  {currentExchangeType === 'binance' && (
-                    <div
-                      className="p-4 rounded-xl cursor-pointer transition-colors"
-                      style={{
-                        background: 'rgba(41,91,232, 0.08)',
-                        border: '1px solid rgba(41,91,232, 0.2)',
-                      }}
-                      onClick={() => setShowBinanceGuide(!showBinanceGuide)}
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span style={{ color: '#295be8' }}>ℹ️</span>
-                          <span
-                            className="text-sm font-medium"
-                            style={{ color: '#192434' }}
-                          >
-                            {t('exchangeConfig.useBinanceFuturesApi', language)}
-                          </span>
-                        </div>
-                        <span style={{ color: '#707e92' }}>
-                          {showBinanceGuide ? '▲' : '▼'}
-                        </span>
+                {renderField('exchange-account-name', `${t('exchangeConfig.accountName', language)} *`, accountName, setAccountName, t('exchangeConfig.accountNamePlaceholder', language), { required: true })}
+
+                {isCex && (
+                  <>
+                    {editingExchangeId && selectedExchange && (
+                      <div className="rounded-md border border-border bg-muted p-3 text-xs text-foreground">
+                        {t('exchangeCredentialStatus', language)}: API Key {selectedExchange.has_api_key ? t('exchangeCredentialConfigured', language) : t('exchangeCredentialNotConfigured', language)}
+                        {' · '}Secret {selectedExchange.has_secret_key ? t('exchangeCredentialConfigured', language) : t('exchangeCredentialNotConfigured', language)}
+                        {(currentExchangeType === 'okx' || currentExchangeType === 'bitget' || currentExchangeType === 'kucoin')
+                          ? ` · Passphrase ${selectedExchange.has_passphrase ? t('exchangeCredentialConfigured', language) : t('exchangeCredentialNotConfigured', language)}` : ''}
                       </div>
-                      {showBinanceGuide && (
-                        <div
-                          className="mt-3 pt-3 text-sm"
-                          style={{
-                            borderTop: '1px solid rgba(41,91,232, 0.2)',
-                            color: '#192434',
-                          }}
-                        >
-                          <a
-                            href={`https://www.binance.com/${
-                              language === 'zh' ? 'zh-CN' : 'en'
-                            }/support/faq/how-to-create-api-keys-on-binance-360002502072`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 hover:underline"
-                            style={{ color: '#295be8' }}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {t('exchangeConfig.viewTutorial', language)}{' '}
-                            <ExternalLink className="w-3 h-3" />
+                    )}
+                    {renderField('exchange-api-key', t('apiKey', language), apiKey, setApiKey,
+                      editingExchangeId && selectedExchange?.has_api_key ? t('exchangeSavedReenter', language) : t('enterAPIKey', language),
+                      { secret: true, required: !editingExchangeId, hint: keepHint })}
+                    {renderField('exchange-secret-key', t('secretKey', language), secretKey, setSecretKey,
+                      editingExchangeId && selectedExchange?.has_secret_key ? t('exchangeSavedReenter', language) : t('enterSecretKey', language),
+                      { secret: true, required: !editingExchangeId, hint: keepHint })}
+                    {(currentExchangeType === 'okx' || currentExchangeType === 'bitget' || currentExchangeType === 'kucoin') &&
+                      renderField('exchange-passphrase', t('passphrase', language), passphrase, setPassphrase,
+                        editingExchangeId && selectedExchange?.has_passphrase ? t('exchangeSavedReenter', language) : t('enterPassphrase', language),
+                        { secret: true, required: !editingExchangeId, hint: keepHint })}
+                    {currentExchangeType === 'binance' && (
+                      <div className="rounded-lg border border-border bg-muted p-3 text-xs">
+                        <button type="button" aria-expanded={showBinanceGuide} onClick={() => setShowBinanceGuide(!showBinanceGuide)} className="flex w-full items-center justify-between text-left text-xs font-medium text-foreground">
+                          <span>{t('exchangeConfig.useBinanceFuturesApi', language)}</span>
+                          <span aria-hidden="true">{showBinanceGuide ? '▲' : '▼'}</span>
+                        </button>
+                        {showBinanceGuide && (
+                          <a href={`https://www.binance.com/${language === 'zh' ? 'zh-CN' : 'en'}/support/faq/how-to-create-api-keys-on-binance-360002502072`} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex items-center gap-1 text-primary hover:underline">
+                            {t('exchangeConfig.viewTutorial', language)} <ExternalLink className="h-3 w-3" />
                           </a>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {editingExchangeId && selectedExchange && (
-                    <div
-                      className="p-3 rounded-xl text-xs"
-                      style={{
-                        background: 'rgba(46, 139, 87, 0.08)',
-                        border: '1px solid rgba(46, 139, 87, 0.2)',
-                        color: '#2E8B57',
-                      }}
-                    >
-                      {t('exchangeCredentialStatus', language)}: API Key{' '}
-                      {selectedExchange.has_api_key
-                        ? t('exchangeCredentialConfigured', language)
-                        : t('exchangeCredentialNotConfigured', language)}
-                      {' · '}
-                      Secret{' '}
-                      {selectedExchange.has_secret_key
-                        ? t('exchangeCredentialConfigured', language)
-                        : t('exchangeCredentialNotConfigured', language)}
-                      {currentExchangeType === 'okx' ||
-                      currentExchangeType === 'bitget' ||
-                      currentExchangeType === 'kucoin'
-                        ? ` · Passphrase ${
-                            selectedExchange.has_passphrase
-                              ? t('exchangeCredentialConfigured', language)
-                              : t('exchangeCredentialNotConfigured', language)
-                          }`
-                        : ''}
-                    </div>
-                  )}
-
-                  <div className="space-y-2">
-                    <label
-                      className="flex items-center gap-2 text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      <Key className="w-4 h-4" style={{ color: '#295be8' }} />
-                      {t('apiKey', language)}
-                    </label>
-                    <input
-                      type="password"
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder={
-                        editingExchangeId && selectedExchange?.has_api_key
-                          ? t('exchangeSavedReenter', language)
-                          : t('enterAPIKey', language)
-                      }
-                      className="w-full px-4 py-3 rounded-xl"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                      required
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <label
-                      className="flex items-center gap-2 text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      <Shield
-                        className="w-4 h-4"
-                        style={{ color: '#295be8' }}
-                      />
-                      {t('secretKey', language)}
-                    </label>
-                    <input
-                      type="password"
-                      value={secretKey}
-                      onChange={(e) => setSecretKey(e.target.value)}
-                      placeholder={
-                        editingExchangeId && selectedExchange?.has_secret_key
-                          ? t('exchangeSavedReenter', language)
-                          : t('enterSecretKey', language)
-                      }
-                      className="w-full px-4 py-3 rounded-xl"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                      required
-                    />
-                  </div>
-
-                  {(currentExchangeType === 'okx' ||
-                    currentExchangeType === 'bitget' ||
-                    currentExchangeType === 'kucoin') && (
-                    <div className="space-y-2">
-                      <label
-                        className="flex items-center gap-2 text-sm font-semibold"
-                        style={{ color: '#192434' }}
-                      >
-                        <Key className="w-4 h-4" style={{ color: '#295be8' }} />
-                        {t('passphrase', language)}
-                      </label>
-                      <input
-                        type="password"
-                        value={passphrase}
-                        onChange={(e) => setPassphrase(e.target.value)}
-                        placeholder={
-                          editingExchangeId && selectedExchange?.has_passphrase
-                            ? t('exchangeSavedReenter', language)
-                            : t('enterPassphrase', language)
-                        }
-                        className="w-full px-4 py-3 rounded-xl"
-                        style={{
-                          background: '#f6f8fc',
-                          border: '1px solid rgba(25,36,52,0.14)',
-                          color: '#192434',
-                        }}
-                        required
-                      />
-                    </div>
-                  )}
-
-                  {currentExchangeType === 'binance' && (
-                    <div
-                      className="p-4 rounded-xl"
-                      style={{
-                        background: 'rgba(41,91,232, 0.1)',
-                        border: '1px solid rgba(41,91,232, 0.2)',
-                      }}
-                    >
-                      <div
-                        className="text-sm font-semibold mb-2"
-                        style={{ color: '#295be8' }}
-                      >
-                        {t('whitelistIP', language)}
-                      </div>
-                      <div
-                        className="text-xs mb-3"
-                        style={{ color: '#707e92' }}
-                      >
-                        {t('whitelistIPDesc', language)}
-                      </div>
-                      {loadingIP ? (
-                        <div className="text-xs" style={{ color: '#707e92' }}>
-                          {t('loadingServerIP', language)}
-                        </div>
-                      ) : serverIP?.public_ip ? (
-                        <div
-                          className="flex items-center gap-2 p-3 rounded-lg"
-                          style={{ background: '#f6f8fc' }}
-                        >
-                          <code
-                            className="flex-1 text-sm font-mono"
-                            style={{ color: '#295be8' }}
-                          >
-                            {serverIP.public_ip}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyIP(serverIP.public_ip)}
-                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all hover:scale-105"
-                            style={{
-                              background: 'rgba(41,91,232, 0.2)',
-                              color: '#295be8',
-                            }}
-                          >
-                            <Copy className="w-3 h-3" />
-                            {copiedIP
-                              ? t('ipCopied', language)
-                              : t('copyIP', language)}
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {/* Aster Fields */}
-              {currentExchangeType === 'aster' && (
-                <>
-                  <div
-                    className="p-4 rounded-xl"
-                    style={{
-                      background: 'rgba(41,91,232, 0.1)',
-                      border: '1px solid rgba(41,91,232, 0.3)',
-                    }}
-                  >
-                    <div className="flex items-start gap-2">
-                      <span style={{ fontSize: '16px' }}>🔐</span>
-                      <div>
-                        <div
-                          className="text-sm font-semibold mb-1"
-                          style={{ color: '#295be8' }}
-                        >
-                          {t('asterApiProTitle', language)}
-                        </div>
-                        <div className="text-xs" style={{ color: '#707e92' }}>
-                          {t('asterApiProDesc', language)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <label
-                      className="flex items-center gap-2 text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      {t('asterUserLabel', language)}
-                      <Tooltip content={t('asterUserDesc', language)}>
-                        <HelpCircle
-                          className="w-4 h-4 cursor-help"
-                          style={{ color: '#295be8' }}
-                        />
-                      </Tooltip>
-                    </label>
-                    <input
-                      type="text"
-                      value={asterUser}
-                      onChange={(e) => setAsterUser(e.target.value)}
-                      placeholder={t('enterAsterUser', language)}
-                      className="w-full px-4 py-3 rounded-xl"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label
-                      className="flex items-center gap-2 text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      {t('asterSignerLabel', language)}
-                      <Tooltip content={t('asterSignerDesc', language)}>
-                        <HelpCircle
-                          className="w-4 h-4 cursor-help"
-                          style={{ color: '#295be8' }}
-                        />
-                      </Tooltip>
-                    </label>
-                    <input
-                      type="text"
-                      value={asterSigner}
-                      onChange={(e) => setAsterSigner(e.target.value)}
-                      placeholder={t('enterAsterSigner', language)}
-                      className="w-full px-4 py-3 rounded-xl"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label
-                      className="flex items-center gap-2 text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      {t('asterPrivateKeyLabel', language)}
-                      <Tooltip content={t('asterPrivateKeyDesc', language)}>
-                        <HelpCircle
-                          className="w-4 h-4 cursor-help"
-                          style={{ color: '#295be8' }}
-                        />
-                      </Tooltip>
-                    </label>
-                    <input
-                      type="password"
-                      value={asterPrivateKey}
-                      onChange={(e) => setAsterPrivateKey(e.target.value)}
-                      placeholder={t('enterAsterPrivateKey', language)}
-                      className="w-full px-4 py-3 rounded-xl"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                      required
-                    />
-                  </div>
-                </>
-              )}
-
-              {/* Lighter Fields */}
-              {currentExchangeType === 'lighter' && (
-                <>
-                  <div
-                    className="p-4 rounded-xl"
-                    style={{
-                      background: 'rgba(41,91,232, 0.1)',
-                      border: '1px solid rgba(41,91,232, 0.3)',
-                    }}
-                  >
-                    <div className="flex items-start gap-2">
-                      <span style={{ fontSize: '16px' }}>🔐</span>
-                      <div>
-                        <div
-                          className="text-sm font-semibold mb-1"
-                          style={{ color: '#295be8' }}
-                        >
-                          {t('exchangeConfig.lighterApiKeySetup', language)}
-                        </div>
-                        <div className="text-xs" style={{ color: '#707e92' }}>
-                          {t('exchangeConfig.lighterApiKeyDesc', language)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <label
-                      className="text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      {t('lighterWalletAddress', language)} *
-                    </label>
-                    <input
-                      type="text"
-                      value={lighterWalletAddr}
-                      onChange={(e) => setLighterWalletAddr(e.target.value)}
-                      placeholder={t('enterLighterWalletAddress', language)}
-                      className="w-full px-4 py-3 rounded-xl"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label
-                      className="flex items-center gap-2 text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      {t('lighterApiKeyPrivateKey', language)} *
-                      <button
-                        type="button"
-                        onClick={() => setSecureInputTarget('lighter')}
-                        className="text-xs underline"
-                        style={{ color: '#295be8' }}
-                      >
-                        {t('secureInputButton', language)}
-                      </button>
-                    </label>
-                    <input
-                      type="password"
-                      value={lighterApiKeyPrivateKey}
-                      onChange={(e) =>
-                        setLighterApiKeyPrivateKey(e.target.value)
-                      }
-                      placeholder={t('enterLighterApiKeyPrivateKey', language)}
-                      className="w-full px-4 py-3 rounded-xl font-mono"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label
-                      className="flex items-center gap-2 text-sm font-semibold"
-                      style={{ color: '#192434' }}
-                    >
-                      {t('exchangeConfig.apiKeyIndex', language)}
-                      <Tooltip
-                        content={t(
-                          'exchangeConfig.apiKeyIndexTooltip',
-                          language
                         )}
-                      >
-                        <HelpCircle
-                          className="w-4 h-4 cursor-help"
-                          style={{ color: '#295be8' }}
-                        />
-                      </Tooltip>
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={255}
-                      value={lighterApiKeyIndex}
-                      onChange={(e) =>
-                        setLighterApiKeyIndex(parseInt(e.target.value) || 0)
-                      }
-                      className="w-full px-4 py-3 rounded-xl"
-                      style={{
-                        background: '#f6f8fc',
-                        border: '1px solid rgba(25,36,52,0.14)',
-                        color: '#192434',
-                      }}
-                    />
-                  </div>
-                </>
-              )}
+                      </div>
+                    )}
+                    {currentExchangeType === 'binance' && (
+                      <div className="rounded-lg border border-border bg-muted p-3 text-xs">
+                        <div className="mb-1 font-semibold text-foreground">{t('whitelistIP', language)}</div>
+                        <p className="mb-2 text-muted-foreground">{t('whitelistIPDesc', language)}</p>
+                        {loadingIP ? <div className="text-muted-foreground">{t('loadingServerIP', language)}</div> : serverIP?.public_ip ? (
+                          <div className="flex flex-wrap items-center gap-2 rounded border border-border bg-card p-2">
+                            <code className="min-w-0 flex-1 break-all font-mono text-foreground">{serverIP.public_ip}</code>
+                            <Button type="button" variant="outline" size="sm" onClick={() => handleCopyIP(serverIP.public_ip)} title={copiedIP ? t('ipCopied', language) : t('copyIP', language)}>
+                              <Copy className="h-3 w-3" />{copiedIP ? t('ipCopied', language) : t('copyIP', language)}
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </>
+                )}
 
-              {/* Buttons */}
-              <div className="flex gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={handleBack}
-                  className="flex-1 px-4 py-3 rounded-xl text-sm font-semibold transition-all hover:bg-black/5"
-                  style={{ background: '#edf1f7', color: '#707e92' }}
-                >
-                  {editingExchangeId
-                    ? t('cancel', language)
-                    : t('exchangeConfig.back', language)}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSaving || !accountName.trim()}
-                  className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition-all hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed"
-                  style={{ background: '#295be8', color: '#fff' }}
-                >
-                  {isSaving ? (
-                    t('saving', language)
-                  ) : (
-                    <>
-                      {t('saveConfig', language)}{' '}
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-      </div>
+                {currentExchangeType === 'aster' && (
+                  <>
+                    <div className="rounded-lg border border-border bg-muted p-3">
+                      <div className="text-xs font-semibold text-foreground">🔐 {t('asterApiProTitle', language)}</div>
+                      <p className="mt-1 text-xs text-muted-foreground">{t('asterApiProDesc', language)}</p>
+                    </div>
+                    {renderField('aster-user', t('asterUserLabel', language), asterUser, setAsterUser, t('enterAsterUser', language), { required: true, hint: t('asterUserDesc', language) })}
+                    {renderField('aster-signer', t('asterSignerLabel', language), asterSigner, setAsterSigner, t('enterAsterSigner', language), { required: true, hint: t('asterSignerDesc', language) })}
+                    {renderField('aster-private-key', t('asterPrivateKeyLabel', language), asterPrivateKey, setAsterPrivateKey, t('enterAsterPrivateKey', language), {
+                      secret: true,
+                      required: !editingExchangeId,
+                      hint: [t('asterPrivateKeyDesc', language), keepHint].filter(Boolean).join(' · '),
+                      extra: (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setSecureInputTarget('aster')}>
+                          {t('secureInputButton', language)}
+                        </Button>
+                      ),
+                    })}
+                    {editingExchangeId && selectedExchange?.has_aster_private_key && (
+                      <p className="text-xs text-muted-foreground">{t('asterPrivateKeyLabel', language)}: {t('exchangeCredentialConfigured', language)}</p>
+                    )}
+                  </>
+                )}
 
-      {/* Binance Guide Modal */}
+                {currentExchangeType === 'lighter' && (
+                  <>
+                    <div className="rounded-lg border border-border bg-muted p-3">
+                      <div className="text-xs font-semibold text-foreground">🔐 {t('exchangeConfig.lighterApiKeySetup', language)}</div>
+                      <p className="mt-1 text-xs text-muted-foreground">{t('exchangeConfig.lighterApiKeyDesc', language)}</p>
+                    </div>
+                    {renderField('lighter-wallet', `${t('lighterWalletAddress', language)} *`, lighterWalletAddr, setLighterWalletAddr, t('enterLighterWalletAddress', language), { required: true })}
+                    {renderField('lighter-private-key', t('lighterApiKeyPrivateKey', language), lighterApiKeyPrivateKey, setLighterApiKeyPrivateKey, t('enterLighterApiKeyPrivateKey', language), {
+                      secret: true,
+                      required: !editingExchangeId,
+                      hint: keepHint,
+                      extra: (
+                        <Button type="button" variant="outline" size="sm" onClick={() => setSecureInputTarget('lighter')}>
+                          {t('secureInputButton', language)}
+                        </Button>
+                      ),
+                    })}
+                    <div className="space-y-1.5">
+                      <Label htmlFor="lighter-key-index" className="text-sm font-medium text-foreground">{t('exchangeConfig.apiKeyIndex', language)}</Label>
+                      <Input id="lighter-key-index" type="number" min={0} max={255} value={lighterApiKeyIndex} onChange={(e) => setLighterApiKeyIndex(parseInt(e.target.value) || 0)} />
+                      <p className="text-xs text-muted-foreground">{t('exchangeConfig.apiKeyIndexTooltip', language)}</p>
+                    </div>
+                  </>
+                )}
+
+                <div className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2">
+                  <input id="exchange-testnet" type="checkbox" checked={testnet} onChange={(e) => setTestnet(e.target.checked)} className="h-4 w-4 accent-primary" />
+                  <Label htmlFor="exchange-testnet" className="text-sm font-medium text-foreground">{t('useTestnet', language)}</Label>
+                </div>
+
+                {validationError && (
+                  <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-foreground">{validationError}</div>
+                )}
+
+                <div className="flex gap-3 pt-2">
+                  <Button type="button" variant="outline" onClick={handleBack} className="flex-1">
+                    {editingExchangeId ? t('cancel', language) : t('exchangeConfig.back', language)}
+                  </Button>
+                  <Button type="submit" disabled={isSaving || !accountName.trim()} className="h-auto flex-1 whitespace-normal">
+                    {isSaving ? t('saving', language) : t('saveConfig', language)} <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
       {showGuide && (
-        <div
-          className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-4"
-          onClick={() => setShowGuide(false)}
-        >
-          <div
-            className="rounded-2xl p-6 w-full max-w-4xl"
-            style={{ background: '#ffffff' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-4">
-              <h3
-                className="text-xl font-bold flex items-center gap-2"
-                style={{ color: '#192434' }}
-              >
-                <BookOpen className="w-6 h-6" style={{ color: '#295be8' }} />
-                {t('binanceSetupGuide', language)}
-              </h3>
-              <button
-                onClick={() => setShowGuide(false)}
-                className="px-4 py-2 rounded-lg text-sm font-semibold"
-                style={{ background: '#edf1f7', color: '#707e92' }}
-              >
-                {t('closeGuide', language)}
-              </button>
+        <div className="pointer-events-auto fixed inset-0 z-[60] flex items-center justify-center bg-foreground/45 p-4">
+          <div role="dialog" aria-modal="true" aria-label={t('binanceSetupGuide', language)} className="max-h-[85vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-border bg-card p-4 text-card-foreground sm:p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-foreground">{t('binanceSetupGuide', language)}</h3>
+              <Button type="button" variant="outline" size="sm" onClick={() => setShowGuide(false)}>{t('closeGuide', language)}</Button>
             </div>
-            <div className="overflow-y-auto max-h-[80vh]">
-              <img
-                src="/images/guide.png"
-                alt={t('binanceSetupGuide', language)}
-                className="w-full h-auto rounded-lg"
-              />
-            </div>
+            <img src="/images/guide.png" alt={t('binanceSetupGuide', language)} className="h-auto w-full rounded-md" />
           </div>
         </div>
       )}
 
-      {/* Secure Input Modal */}
       <TwoStageKeyModal
+        key={secureInputTarget ?? 'closed'}
         isOpen={secureInputTarget !== null}
         language={language}
         contextLabel={secureInputContextLabel}
@@ -1216,6 +519,6 @@ export function ExchangeConfigModal({
         onCancel={() => setSecureInputTarget(null)}
         onComplete={handleSecureInputComplete}
       />
-    </div>
+    </>
   )
 }

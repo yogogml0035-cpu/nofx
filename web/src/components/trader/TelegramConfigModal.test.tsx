@@ -1,3 +1,4 @@
+import '@/components/ui/test-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   fireEvent,
@@ -172,5 +173,88 @@ describe('TelegramConfigModal', () => {
 
     await waitFor(() => expect(api.unbindTelegram).toHaveBeenCalledTimes(1))
     expect(screen.queryByText('/start tok789')).not.toBeInTheDocument()
+  })
+})
+
+const twoModels: AIModel[] = [
+  { id: 'm1', name: 'Alpha GPT', provider: 'openai', enabled: true },
+  { id: 'm2', name: 'Beta Claude', provider: 'anthropic', enabled: true },
+]
+
+describe('TelegramConfigModal shadcn controls and masked bot token', () => {
+  it('keeps bot token password input and never renders full token after save', async () => {
+    vi.mocked(api.getTelegramConfig)
+      .mockResolvedValueOnce(pendingConfig)
+      .mockResolvedValue({ ...pendingConfig, token_masked: '123456:ABC***XYZ' })
+    vi.mocked(api.updateTelegramConfig).mockResolvedValue(undefined as never)
+    renderModal()
+    await openTokenForm()
+    const tokenInput = screen.getByPlaceholderText(TOKEN_PLACEHOLDER)
+    expect(tokenInput).toHaveAttribute('type', 'password')
+    fireEvent.change(tokenInput, { target: { value: VALID_TOKEN } })
+    const beforeCalls = vi.mocked(api.getTelegramConfig).mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
+    await waitFor(() =>
+      expect(vi.mocked(api.getTelegramConfig).mock.calls.length).toBeGreaterThan(beforeCalls)
+    )
+    expect(await screen.findByText('123456:ABC***XYZ')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain(VALID_TOKEN)
+  })
+
+  it('filters model Combobox by typing and selects with ArrowDown and Enter', async () => {
+    vi.mocked(api.getModelConfigs).mockResolvedValue(twoModels)
+    vi.mocked(api.updateTelegramConfig).mockResolvedValue(undefined as never)
+    renderModal()
+    await openTokenForm()
+    const trigger = screen.getByRole('button', {
+      name: 'Select AI Model (optional)',
+    })
+    fireEvent.click(trigger)
+    const search = await screen.findByRole('combobox', {
+      name: /Search models/,
+    })
+    fireEvent.change(search, { target: { value: 'Beta' } })
+    await waitFor(() =>
+      expect(screen.getAllByRole('option')).toHaveLength(1)
+    )
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(trigger).toHaveTextContent('Beta Claude (anthropic)')
+    fireEvent.change(screen.getByPlaceholderText(TOKEN_PLACEHOLDER), {
+      target: { value: VALID_TOKEN },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
+    await waitFor(() =>
+      expect(api.updateTelegramConfig).toHaveBeenCalledWith(VALID_TOKEN, 'm2')
+    )
+  })
+
+  it('filters bound-bot model Combobox and saves selected model id', async () => {
+    vi.mocked(api.getTelegramConfig).mockResolvedValue({
+      ...pendingConfig,
+      is_bound: true,
+      model_id: 'm1',
+    })
+    vi.mocked(api.getModelConfigs).mockResolvedValue(twoModels)
+    vi.mocked(api.updateTelegramModel).mockResolvedValue(undefined as never)
+    renderModal()
+    await screen.findByText('Telegram Bot is Active!')
+    const trigger = screen.getByRole('button', {
+      name: 'AI Model (for natural language)',
+    })
+    fireEvent.click(trigger)
+    const search = await screen.findByRole('combobox', {
+      name: /Search models/,
+    })
+    fireEvent.change(search, { target: { value: 'Beta' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => expect(trigger).toHaveTextContent('Beta Claude'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(api.updateTelegramModel).toHaveBeenCalledWith('m2')
+    )
   })
 })

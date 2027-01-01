@@ -1,3 +1,4 @@
+import '@/components/ui/test-dom'
 import { useLayoutEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -89,7 +90,7 @@ function FirstPaintProbe<T>({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (ref.current) onPaint(read(within(ref.current)))
+    if (ref.current) onPaint(read(within(document.body)))
   })
   return <div ref={ref}>{children}</div>
 }
@@ -752,5 +753,22 @@ describe('TraderConfigModal – running trader', () => {
     expect(screen.getByRole('textbox')).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull()
     expect(onSave).not.toHaveBeenCalled()
+  })
+})
+
+describe('TraderConfigModal shadcn dialog accessibility', () => {
+  it('exposes dialog role and icon buttons with labels and title hints', async () => {
+    const onClose = vi.fn()
+    await renderModal({ onClose, isEditMode: true })
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Save Changes')
+    const iconButtons = within(dialog)
+      .getAllByRole('button')
+      .filter((b) => !(b.textContent || '').trim())
+    expect(iconButtons.length).toBeGreaterThan(0)
+    for (const btn of iconButtons) {
+      expect(btn.getAttribute('aria-label')).toBeTruthy()
+      expect(btn.getAttribute('title')).toBeTruthy()
+    }
   })
 })

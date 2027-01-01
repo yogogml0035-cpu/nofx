@@ -118,3 +118,32 @@ export function describeModelConfigError(
     t('settings.modelSaveFailed', language)
   )
 }
+
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/
+const SAFE_OPERATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+
+export function extractSafeModelErrorDetails(error: unknown): {
+  code?: string
+  operationId?: string
+} {
+  let details: Record<string, unknown> = {}
+  if (error instanceof ApiError) {
+    if (isRecord(error.details)) details = error.details
+  } else if (isRecord(error)) {
+    details = isRecord(error.details) ? error.details : error
+  }
+  const warning = isRecord(details.warning) ? details.warning : undefined
+  const code = [details.code, warning?.code, details.error_key].find(
+    (value): value is string =>
+      typeof value === 'string' && SAFE_ERROR_CODE_RE.test(value)
+  )
+  const operationId =
+    typeof details.operation_id === 'string' &&
+    SAFE_OPERATION_ID_RE.test(details.operation_id)
+      ? details.operation_id
+      : undefined
+  return {
+    ...(code ? { code } : {}),
+    ...(operationId ? { operationId } : {}),
+  }
+}
