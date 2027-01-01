@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -2240,11 +2241,10 @@ func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads [
 // fresh read. Order ids are left out: a stop re-placed at the same price is
 // the same protection for the decision.
 func protectionStateChanged(reviewed, fresh startContextProtection) bool {
-	return reviewed.Status != fresh.Status ||
-		reviewed.StopLoss != fresh.StopLoss ||
-		reviewed.TakeProfit != fresh.TakeProfit ||
-		reviewed.CoverageValid != fresh.CoverageValid ||
-		reviewed.Readable != fresh.Readable
+	a, b := reviewed, fresh
+	a.StopLossOrderID, a.TakeProfitOrderID, a.Reason = "", "", ""
+	b.StopLossOrderID, b.TakeProfitOrderID, b.Reason = "", "", ""
+	return !reflect.DeepEqual(a, b)
 }
 
 // pendingOrdersChanged compares the ordinary pending orders of one contract
