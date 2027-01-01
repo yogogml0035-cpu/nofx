@@ -124,7 +124,7 @@ func assertNotRunning(t *testing.T, tm *TraderManager, traderID string) {
 // account share the account key and each keeps its own reference.
 func TestVerifyAndBindAccountSharesKeyAcrossConfigurations(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	primary := env.addExchange("key-a", 58000903, "gate")
 	backup := env.addExchange("key-b", 58000903, "gate")
 	backup.AccountName = "Backup"
@@ -150,7 +150,7 @@ func TestVerifyAndBindAccountSharesKeyAcrossConfigurations(t *testing.T) {
 // change: the old eligibility is revoked and the trade history is not rewritten.
 func TestBindAccountKeyChangeRevokesOldEligibility(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	ex := env.addExchange("key-a", 58000903, "gate")
 	env.addTrader("trader-a", ex.ID, true)
 
@@ -208,7 +208,7 @@ func TestRestoreGrantsAFreshEpochBeforeRunning(t *testing.T) {
 	env.addTrader("trader-a", ex.ID, true)
 	key := env.key("58000903")
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, tm, "trader-a")
 	first, err := env.st.AccountExecution().Get(key)
@@ -221,7 +221,7 @@ func TestRestoreGrantsAFreshEpochBeforeRunning(t *testing.T) {
 	assert.Zero(t, env.fake.WriteCount("key-a"), "restoring writes nothing to the exchange")
 
 	// A restart in the same process: the previous holder is gone, the next epoch is granted.
-	restarted := NewTraderManager()
+	restarted := newStoppedOnCleanupManager(t)
 	require.NoError(t, restarted.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, restarted, "trader-a")
 	second, err := env.st.AccountExecution().Get(key)
@@ -243,7 +243,7 @@ func TestRestoreWithSeveralRunnersRestrictsTheAccount(t *testing.T) {
 	env.addTrader("trader-b", ex.ID, true)
 	key := env.key("58000903")
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	assertNotRunning(t, tm, "trader-a")
 	assertNotRunning(t, tm, "trader-b")
@@ -258,7 +258,7 @@ func TestRestoreWithSeveralRunnersRestrictsTheAccount(t *testing.T) {
 
 	// The user resolves it: only trader-a stays flagged, and the next load runs it.
 	require.NoError(t, env.st.Trader().UpdateStatus(authorityUser, "trader-b", false))
-	resolved := NewTraderManager()
+	resolved := newStoppedOnCleanupManager(t)
 	require.NoError(t, resolved.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, resolved, "trader-a")
 	assertNotRunning(t, resolved, "trader-b")
@@ -278,7 +278,7 @@ func TestRestoreRefusesUnprovenIdentity(t *testing.T) {
 		env.addTrader("trader-a", ex.ID, true)
 		env.fake.FailIdentity("key-a", 500)
 
-		tm := NewTraderManager()
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 		assertNotRunning(t, tm, "trader-a")
 		row, err := env.st.Trader().GetByID("trader-a")
@@ -298,7 +298,7 @@ func TestRestoreRefusesUnprovenIdentity(t *testing.T) {
 		ex := env.addExchange("key-binance", 0, "binance")
 		env.addTrader("trader-b", ex.ID, true)
 
-		tm := NewTraderManager()
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 		assertNotRunning(t, tm, "trader-b")
 		row, err := env.st.Trader().GetByID("trader-b")
@@ -316,7 +316,7 @@ func TestRestoreDoesNotDisplaceALiveRunner(t *testing.T) {
 	env.addTrader("trader-a", ex.ID, true)
 	key := env.key("58000903")
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, tm, "trader-a")
 	tm.mu.RLock()
@@ -350,7 +350,7 @@ func TestAcquireExecutionRefusesWhenLockDirectoryIsUnavailable(t *testing.T) {
 	env := newAuthorityEnv(t)
 	ex := env.addExchange("key-a", 58000903, "gate")
 	env.addTrader("trader-a", ex.ID, false)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	t.Setenv("NOFX_EXECUTION_LOCK_DIR", filepath.Join(t.TempDir(), "not-mounted"))
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	instance, err := tm.GetTrader("trader-a")
@@ -375,7 +375,7 @@ func TestRemoveTraderRevokesTheAccountGrant(t *testing.T) {
 	env := newAuthorityEnv(t)
 	ex := env.addExchange("key-a", 58000903, "gate")
 	env.addTrader("trader-a", ex.ID, false)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	instance, err := tm.GetTrader("trader-a")
 	require.NoError(t, err)

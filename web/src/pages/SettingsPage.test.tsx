@@ -283,6 +283,50 @@ describe('model list protocol and availability', () => {
     ).toBeInTheDocument()
     expect(screen.queryByText('Active')).not.toBeInTheDocument()
   })
+
+  it('stacks model rows on narrow screens and keeps badges and titles intact', async () => {
+    vi.mocked(api.getModelConfigs).mockResolvedValue([
+      {
+        ...models[2],
+        name: 'Claude AI',
+        contextWindow: 200000,
+        maxOutputTokens: 32000,
+      },
+      {
+        ...models[0],
+        contextWindow: 1000000,
+        maxOutputTokens: 65536,
+      },
+    ])
+    renderPage('/settings?tab=models')
+
+    await screen.findByText('Claude AI')
+    const rows = screen.getAllByTestId('model-config-row')
+    expect(rows).toHaveLength(2)
+    for (const r of rows) {
+      const classes = r.className.split(/\s+/)
+      expect(classes).toContain('flex-col')
+      expect(classes).toContain('items-stretch')
+      expect(classes).toContain('sm:flex-row')
+      expect(classes).toContain('sm:items-center')
+    }
+    const claudeRow = screen
+      .getByText('Claude AI')
+      .closest('button') as HTMLElement
+    expect(within(claudeRow).getByText('Claude AI').textContent).toBe(
+      'Claude AI'
+    )
+    expect(
+      within(claudeRow).getByTestId('model-capability-summary').textContent
+    ).toContain('context')
+    const badge = within(claudeRow).getByText('Missing credentials')
+    expect(badge.className).not.toContain('hidden')
+    const badgeClasses = badge.parentElement?.className.split(/\s+/) ?? []
+    expect(badgeClasses).toContain('flex-wrap')
+    expect(badgeClasses).toContain('self-start')
+    expect(badgeClasses).toContain('sm:self-center')
+    expect(within(rows[1]).getByText('Active')).toBeInTheDocument()
+  })
 })
 
 describe('model capability conflict', () => {

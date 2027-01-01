@@ -16,7 +16,7 @@ func TestLoadRefusesRecoveryWhenMigrationMarkerMissing(t *testing.T) {
 
 	require.NoError(t, env.st.GormDB().Exec(`DELETE FROM schema_migrations WHERE id = ?`, "trader_runtime_state_v1").Error)
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	err := tm.LoadUserTradersFromStore(env.st, authorityUser)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "trader_runtime_state_v1")
@@ -44,9 +44,8 @@ func TestLegacyConflictAndUnprovenVersionDoNotStart(t *testing.T) {
 	require.NoError(t, env.st.GormDB().Exec(`DELETE FROM schema_migrations WHERE id = ?`, "recovery_state_v1").Error)
 	require.NoError(t, env.st.RunMigrations())
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
-	t.Cleanup(tm.StopAll)
 
 	// Neither conflicted nor unproven trader may hold execution authority or run.
 	for _, key := range []string{"acct-conflict", "acct-unproven"} {

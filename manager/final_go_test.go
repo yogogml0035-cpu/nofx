@@ -32,8 +32,7 @@ func TestBuildWorkspaceRecoverySurfacesPostCancelFailedReplacement(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	resp, err := BuildWorkspaceRecovery(env.st, tm, authorityUser)
 	require.NoError(t, err)
 	assert.Equal(t, "failed", resp.Status, "post-old_cancelled failed replacement must surface as failed")
@@ -61,8 +60,7 @@ func TestAccountHoldReadOwnerFailsClosedAndRestoresPriorOwner(t *testing.T) {
 		key := env.key("58000982")
 		env.addTrader("trader-n6-ho", ex.ID, false)
 
-		tm := NewTraderManager()
-		t.Cleanup(tm.StopAll)
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 		atNew, err := tm.PrepareAdoptedTrader(env.st, authorityUser, "trader-n6-ho")
 		require.NoError(t, err)
@@ -142,8 +140,7 @@ func TestStartStopKeeperForRefusesWhenAnotherTraderHoldsAccount(t *testing.T) {
 	env.addTrader("trader-n7-holder", ex.ID, true)
 	env.addTrader("trader-n7-stopped", ex.ID, false)
 
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) {
 		return &gridStopCancelStub{}, nil
 	})

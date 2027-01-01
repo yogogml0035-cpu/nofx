@@ -624,13 +624,13 @@ export function SettingsPage() {
                         setModelSaveError(null)
                         setShowModelModal(true)
                       }}
-                      className="flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-3 text-left transition-colors hover:bg-accent sm:px-4"
+                      className="flex w-full flex-col items-stretch justify-between gap-3 rounded-lg border border-border bg-background px-3 py-3 text-left transition-colors hover:bg-accent sm:flex-row sm:items-center sm:px-4"
                     >
                       <span className="flex min-w-0 items-center gap-3">
                         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-foreground">
                           <Cpu size={14} />
                         </span>
-                        <span className="min-w-0">
+                        <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium text-foreground">
                             {model.name}
                           </span>
@@ -670,7 +670,7 @@ export function SettingsPage() {
                           )}
                         </span>
                       </span>
-                      <span className="flex shrink-0 items-center gap-2">
+                      <span className="flex shrink-0 flex-wrap items-center gap-2 self-start sm:self-center">
                         <span className="whitespace-nowrap rounded-md border border-border bg-muted px-2 py-0.5 text-xs text-foreground">
                           {missingCredentials(model)
                             ? t('settings.modelMissingCredentials', language)
