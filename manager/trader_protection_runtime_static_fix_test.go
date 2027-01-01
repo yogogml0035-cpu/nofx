@@ -69,7 +69,7 @@ func g01AssertFailClosed(t *testing.T, ps TraderProtectionRuntimeStatus) {
 func TestStaticFixG01RiskReadFailuresFailClosed(t *testing.T) {
 	t.Run("control_clean_is_quiet_stopped", func(t *testing.T) {
 		st, tm, row, ak, now := g01Fixture(t)
-		ps := BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now)
+		ps := BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now, true)
 		assert.True(t, ps.QuietStopped)
 		assert.Equal(t, "stopped", ps.ProtectionMonitorState)
 	})
@@ -92,7 +92,7 @@ func TestStaticFixG01RiskReadFailuresFailClosed(t *testing.T) {
 				}
 			}))
 			t.Cleanup(func() { _ = st.GormDB().Callback().Query().Remove(cb) })
-			g01AssertFailClosed(t, BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now))
+			g01AssertFailClosed(t, BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now, true))
 		})
 	}
 
@@ -101,7 +101,7 @@ func TestStaticFixG01RiskReadFailuresFailClosed(t *testing.T) {
 		dir := filepath.Join(os.Getenv("NOFX_EXECUTION_VOLUME"), "stop-pending", ak)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{corrupt"), 0o644))
-		g01AssertFailClosed(t, BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now))
+		g01AssertFailClosed(t, BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now, true))
 	})
 }
 
@@ -136,4 +136,57 @@ func TestStaticFixG01AlertCountDropsWhenMonitorRecovers(t *testing.T) {
 	after, err := BuildWorkspaceSummary(st, tm, "user-a")
 	require.NoError(t, err)
 	assert.Equal(t, 0, after.AlertCount, "cleared AlertLevel after recovery must drop AlertCount")
+}
+
+func TestStaticFixG01PositionCountUnknownAndAlertLevelFloor(t *testing.T) {
+	t.Run("stopped_position_count_unknown_warning", func(t *testing.T) {
+		st, tm, row, ak, now := g01Fixture(t)
+		ps := BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now, false)
+		assert.False(t, ps.QuietStopped)
+		assert.False(t, ps.PositionSnapshotKnown)
+		assert.Equal(t, "unknown", ps.ProtectionMonitorState)
+		assert.Equal(t, "warning", ps.ProtectionAlertLevel)
+		assert.True(t, g01HasReason(ps, "protection_read_failed"), "expected protection_read_failed reason: %+v", ps.AlertReasons)
+	})
+	t.Run("stopped_position_count_unknown_keeps_critical", func(t *testing.T) {
+		st, tm, row, ak, now := g01Fixture(t)
+		tm.SetWorkspaceRuntimeLookup(func(string) (WorkspaceTraderRuntime, bool) {
+			return &stubWorkspaceRuntime{isRunning: false, health: types.ProtectionMonitorHealth{
+				State: "degraded", WSState: "connected", AlertLevel: "critical",
+				ReconcileIntervalMs: 20_000, LastReconcileAtMs: now, PositionSnapshotAtMs: now,
+			}}, true
+		})
+		ps := BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now, false)
+		assert.Equal(t, "critical", ps.ProtectionAlertLevel)
+		assert.False(t, ps.QuietStopped)
+	})
+	t.Run("running_position_count_unknown_warning", func(t *testing.T) {
+		st, tm, row, ak, now := g01Fixture(t)
+		row.DesiredState = store.TraderDesiredRunning
+		row.IsRunning = true
+		ps := BuildTraderProtectionRuntime(st, tm, row, ak, 0, true, now, false)
+		assert.False(t, ps.QuietStopped)
+		assert.Equal(t, "unknown", ps.ProtectionMonitorState)
+		assert.Equal(t, "warning", ps.ProtectionAlertLevel)
+		assert.True(t, g01HasReason(ps, "protection_read_failed"), "expected protection_read_failed reason: %+v", ps.AlertReasons)
+	})
+	t.Run("stopped_risk_read_failed_keeps_critical", func(t *testing.T) {
+		st, tm, row, ak, now := g01Fixture(t)
+		tm.SetWorkspaceRuntimeLookup(func(string) (WorkspaceTraderRuntime, bool) {
+			return &stubWorkspaceRuntime{isRunning: false, health: types.ProtectionMonitorHealth{
+				State: "degraded", WSState: "connected", AlertLevel: "critical",
+				ReconcileIntervalMs: 20_000, LastReconcileAtMs: now, PositionSnapshotAtMs: now,
+			}}, true
+		})
+		require.NoError(t, st.GormDB().Callback().Query().Before("gorm:query").Register("test:g01_crit", func(tx *gorm.DB) {
+			if tx.Statement.Table == "execution_intents" {
+				_ = tx.AddError(errors.New("injected intent count error"))
+			}
+		}))
+		t.Cleanup(func() { _ = st.GormDB().Callback().Query().Remove("test:g01_crit") })
+		ps := BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now, true)
+		assert.Equal(t, "critical", ps.ProtectionAlertLevel)
+		assert.Equal(t, "unknown", ps.ProtectionMonitorState)
+		assert.False(t, ps.QuietStopped)
+	})
 }
