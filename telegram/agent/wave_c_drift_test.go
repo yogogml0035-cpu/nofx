@@ -189,7 +189,10 @@ func TestWaveC_ForkNameUniquenessScanClampAndSort(t *testing.T) {
 	llm.calls = 0
 	out2 := mgr.RunWithHooks(context.Background(), 1001, "fork", RunHooks{})
 	require.Len(t, out2.DraftedProposals, 1)
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionForkForTrader, "zh", tgTestAuth(env.st, 1001, out2.DraftedProposals[0].ProposalID))
+	_, _, pickErr := mgr.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionForkForTrader, "zh", tgTestAuth(env.st, 1001, out2.DraftedProposals[0].ProposalID))
+	require.NoError(t, pickErr)
+	assert.Equal(t, store.ProposalStatusPending, t07ProposalStatus(t, env.st, "user-a", out2.DraftedProposals[0].ProposalID), "fork picker must keep card pending before explicit target click")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, "fork_target:0", "zh", tgTestAuth(env.st, 1001, out2.DraftedProposals[0].ProposalID))
 	require.NoError(t, err)
 	rebound, err := env.st.Trader().GetByID("t-z")
 	require.NoError(t, err)
