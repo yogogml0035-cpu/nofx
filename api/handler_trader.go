@@ -1772,8 +1772,10 @@ func (s *Server) startContextResponse(snapshot *startContextSnapshot, row *store
 	if row != nil {
 		accountKey := snapshot.AccountKey
 		positionCount := 0
+		positionCountKnown := false
 		if openPos, err := s.store.Position().GetOpenPositions(row.ID); err == nil {
 			positionCount = len(openPos)
+			positionCountKnown = true
 		}
 		isRunning := row.IsRunning
 		if rt, ok := s.traderManager.LookupWorkspaceRuntime(row.ID); ok && rt != nil {
@@ -1783,7 +1785,7 @@ func (s *Server) startContextResponse(snapshot *startContextSnapshot, row *store
 				}
 			}
 		}
-		ps := manager.BuildTraderProtectionRuntime(s.store, s.traderManager, row, accountKey, positionCount, isRunning, time.Now().UTC().UnixMilli())
+		ps := manager.BuildTraderProtectionRuntime(s.store, s.traderManager, row, accountKey, positionCount, isRunning, time.Now().UTC().UnixMilli(), positionCountKnown)
 		fields := ps.Fields()
 		delete(fields, "safe_mode")
 		delete(fields, "safe_mode_reason")

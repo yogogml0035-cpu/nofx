@@ -604,6 +604,7 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 			h.State = "running"
 		}
 	default:
+		h.AlertLevel = ""
 		if hasWS && h.WSState != "connected" {
 			h.State = "degraded"
 		} else {
