@@ -2,6 +2,7 @@ import '@/components/ui/test-dom'
 import { afterEach } from 'vitest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -603,5 +604,59 @@ describe('ModelConfigModal serverError details behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(onSave.mock.calls[0][1]).toBe('')
+  })
+})
+
+describe('ModelConfigModal save in-flight guard', () => {
+  it('calls onSave once, sets disabled/aria-busy while pending, and resets on resolve and reject', async () => {
+    let resolveFirst!: () => void
+    const first = new Promise<void>((resolve) => {
+      resolveFirst = resolve
+    })
+    const onSave = vi.fn(() => first)
+    renderModal(onSave)
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    const submit = document.querySelector(
+      'button[type="submit"]'
+    ) as HTMLButtonElement
+    fireEvent.click(submit)
+    fireEvent.submit(submit.closest('form')!)
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(submit).toBeDisabled()
+    expect(submit).toHaveAttribute('aria-busy', 'true')
+    await act(async () => {
+      resolveFirst()
+      await first
+    })
+    await waitFor(() => expect(submit).not.toBeDisabled())
+    expect(submit).not.toHaveAttribute('aria-busy')
+  })
+
+  it('resets saving state after onSave rejects without getting stuck', async () => {
+    let rejectSecond!: (err: Error) => void
+    const second = new Promise<void>((_, reject) => {
+      rejectSecond = reject
+    })
+    const onSave = vi.fn(() => second)
+    renderModal(onSave)
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    const submit = document.querySelector(
+      'button[type="submit"]'
+    ) as HTMLButtonElement
+    fireEvent.click(submit)
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(submit).toBeDisabled()
+    expect(submit).toHaveAttribute('aria-busy', 'true')
+    expect(submit.textContent).toContain('Saving')
+    await act(async () => {
+      rejectSecond(new Error('expected save failure'))
+      await second.catch(() => {})
+    })
+    await waitFor(() => expect(submit).not.toBeDisabled())
+    expect(submit).not.toHaveAttribute('aria-busy')
   })
 })

@@ -17,7 +17,7 @@ import { SettingsPage } from './SettingsPage'
 import { api } from '../lib/api'
 import { ApiError } from '../lib/httpClient'
 import { ConfirmDialogProvider } from '../components/common/ConfirmDialog'
-import type { AIModel } from '../types'
+import type { AIModel, ExchangeAccountStatus } from '../types'
 
 const h = vi.hoisted(() => ({
   language: 'en' as 'en' | 'zh',
@@ -726,5 +726,55 @@ describe('SettingsPage exchange blank-secret preserve and readback', () => {
     )
     expect(await screen.findByText('88.00 USDT')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
+
+describe('SettingsPage exchange account status localization', () => {
+  it('renders localized status text and never raw status enum in zh and en', async () => {
+    const cases: Array<[string, string, string]> = [
+      ['permission_denied', 'Insufficient permissions', '凭证权限不足'],
+      ['missing_credentials', 'Missing credentials', '缺少凭证'],
+      ['invalid_credentials', 'Invalid credentials', '凭证无效'],
+      ['disabled', 'Account disabled', '账户已停用'],
+      ['unavailable', 'Temporarily unavailable', '暂不可用'],
+      ['mystery_backend_state', 'Unknown reason', '未知原因'],
+    ]
+    vi.mocked(api.getExchangeConfigs).mockResolvedValue([
+      {
+        id: 'ex-status-1',
+        exchange_type: 'gate',
+        account_name: 'Gate Status',
+        name: 'Gate Status',
+        type: 'cex',
+        enabled: true,
+      },
+    ])
+    for (const [status, enText, zhText] of cases) {
+      vi.mocked(api.getExchangeAccountState).mockResolvedValue({
+        states: {
+          'ex-status-1': {
+            exchange_id: 'ex-status-1',
+            status: status as ExchangeAccountStatus,
+            checked_at: '2026-12-30T00:00:00Z',
+          },
+        },
+      })
+      for (const [lang, expected] of [
+        ['en', enText],
+        ['zh', zhText],
+      ] as const) {
+        h.language = lang
+        const view = renderPage('/settings?tab=exchanges')
+        const cardBtn = await screen.findByRole('button', {
+          name: /Gate Status/,
+        })
+        await waitFor(() => expect(cardBtn.textContent).toContain(expected))
+        expect(cardBtn.textContent).toContain(
+          lang === 'zh' ? '余额不可用：' : 'Balance unavailable:'
+        )
+        expect(cardBtn.textContent).not.toContain(status)
+        view.unmount()
+      }
+    }
   })
 })
