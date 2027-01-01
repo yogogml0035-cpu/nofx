@@ -1308,7 +1308,7 @@ export const translations = {
       step2Desc3: 'Send the command in a private chat with your Bot',
       currentToken: 'Current Token',
       waitingForStart:
-        'Waiting for you to send /start... Refresh page after sending',
+        'Waiting for binding command. Copy the full /start <token> command above and send it to your Bot in a private chat',
       reconfigureToken: 'Reconfigure Token',
       bindSuccess: 'Bound successfully!',
       generateBindToken: 'Generate bind token',
@@ -1318,7 +1318,7 @@ export const translations = {
       bindTokenExpires: 'Expires at',
       bindTokenFailed: 'Failed to generate bind token',
       noStartReceived:
-        'No /start received yet. Please send /start to your Bot first',
+        'No binding command received yet. Copy and send the full /start <token> command above to your Bot',
       checkFailed: 'Check failed',
       checkStatus: 'Check Status',
       botActive: 'Telegram Bot is Active!',
@@ -4266,7 +4266,8 @@ export const translations = {
       step2Desc2: '点击下方生成绑定令牌并复制命令',
       step2Desc3: '在与机器人的私聊中发送该命令完成绑定',
       currentToken: '当前 Token',
-      waitingForStart: '⏳ 等待你发送 /start... 发送后刷新页面查看状态',
+      waitingForStart:
+        '⏳ 等待发送绑定命令，请复制上方完整 /start <token> 命令私聊发送给 Bot',
       reconfigureToken: '重新配置 Token',
       bindSuccess: '绑定成功！',
       generateBindToken: '生成绑定令牌',
@@ -4274,7 +4275,8 @@ export const translations = {
       bindTokenHint: '请在与机器人的私聊中发送此命令完成绑定。一次性有效，过期即失效。',
       bindTokenExpires: '过期时间',
       bindTokenFailed: '生成绑定令牌失败',
-      noStartReceived: '尚未收到 /start，请先向 Bot 发送 /start',
+      noStartReceived:
+        '尚未收到绑定命令，请复制上方完整 /start <token> 命令私聊发送给 Bot',
       checkFailed: '检查失败',
       checkStatus: '检查绑定状态',
       botActive: 'Telegram Bot 已绑定！',

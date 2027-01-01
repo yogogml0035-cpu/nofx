@@ -185,13 +185,13 @@ export function TelegramConfigModal({ onClose, language }: TelegramConfigModalPr
                 </div>
               )}
 
-              {step === 1 && (
+              {step === 1 && !config?.is_bound && (
                 <div className="space-y-4">
                   <div className="rounded-lg border border-border bg-muted p-3 text-xs">
                     <div className="mb-1 font-semibold text-foreground">📱 {t('telegram.step2Title', language)}</div>
                     <div className="space-y-1 text-muted-foreground">
                       <div>1. {t('telegram.step2Desc1', language)}</div>
-                      <div>2. {t('telegram.step2Desc2', language)} <code className="font-mono text-foreground">/start</code></div>
+                      <div>2. {t('telegram.step2Desc2', language)}</div>
                       <div>3. {t('telegram.step2Desc3', language)}</div>
                     </div>
                   </div>
