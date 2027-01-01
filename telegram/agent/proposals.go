@@ -2499,6 +2499,90 @@ func containsLegacyMarketContext(cfg map[string]any) bool {
 	return false
 }
 
+var errForkTargetAmbiguous = errors.New("ambiguous fork target labels")
+
+func forkLabelPart(s string, maxRunes int) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) > maxRunes {
+		return string(r[:maxRunes])
+	}
+	return s
+}
+
+func forkLabelsDistinct(labels []string) bool {
+	seen := make(map[string]struct{}, len(labels))
+	for _, l := range labels {
+		if _, ok := seen[l]; ok {
+			return false
+		}
+		seen[l] = struct{}{}
+	}
+	return true
+}
+
+func forkAmbiguousReply(lang string) string {
+	return labelOr(
+		"多个受影响交易员同名且账户/实盘属性相同，请先在交易员设置中改名或设置不同账户别名区分后，再复制独立策略。",
+		"Multiple affected traders share the same name and account/testnet labels. Rename the traders or set distinct account aliases before forking an independent strategy.",
+		normLang(lang),
+	)
+}
+
+func (a *Agent) forkTargetLabels(affected []nofxiagent.ProposalAffectedTrader, callerUserID, lang string) ([]string, bool) {
+	lang = normLang(lang)
+	base := make([]string, len(affected))
+	testnets := make([]bool, len(affected))
+	for i, item := range affected {
+		name := forkLabelPart(item.TraderName, 32)
+		exLabel := ""
+		if tr, tErr := a.st.Trader().GetByID(item.TraderID); tErr == nil && tr != nil && tr.UserID == callerUserID {
+			if ex, eErr := a.st.Exchange().GetByID(callerUserID, tr.ExchangeID); eErr == nil && ex != nil {
+				exName := forkLabelPart(ex.Name, 40)
+				acctName := forkLabelPart(ex.AccountName, 40)
+				switch {
+				case exName != "" && acctName != "" && acctName != exName:
+					exLabel = exName + "（" + acctName + "）"
+				case exName != "":
+					exLabel = exName
+				default:
+					exLabel = acctName
+				}
+				testnets[i] = ex.Testnet
+			}
+		}
+		switch {
+		case name != "" && exLabel != "":
+			base[i] = name + " · " + exLabel
+		case name != "":
+			base[i] = name
+		default:
+			base[i] = exLabel
+		}
+	}
+	if forkLabelsDistinct(base) {
+		return base, false
+	}
+	tier2 := make([]string, len(base))
+	for i, l := range base {
+		suffix := labelOr(" · 实盘", " · Live", lang)
+		if testnets[i] {
+			suffix = labelOr(" · 模拟盘", " · Testnet", lang)
+		}
+		tier2[i] = l + suffix
+	}
+	if forkLabelsDistinct(tier2) {
+		return tier2, false
+	}
+	return nil, true
+}
+
 func (a *Agent) handleForkCallback(ctx context.Context, callerChatID int64, callerUserID, proposalID, option, lang string, auth TelegramCardAuth) (string, *ConfirmOutcome, error) {
 	if a.st == nil {
 		return "", nil, errors.New("store unavailable")
@@ -2537,25 +2621,17 @@ func (a *Agent) handleForkCallback(ctx context.Context, callerChatID int64, call
 		return "", nil, store.ErrProposalInvalidOption
 	}
 	if option == nofxiagent.ProposalOptionForkForTrader {
+		labels, ambiguous := a.forkTargetLabels(affected, callerUserID, lang)
+		if ambiguous {
+			return forkAmbiguousReply(lang), nil, errForkTargetAmbiguous
+		}
 		buttons := make([]ProposalTargetButton, 0, len(affected))
-		for i, item := range affected {
+		for i := range affected {
 			data, encErr := EncodeCallbackData(row.ID, fmt.Sprintf("fork_target:%d", i))
 			if encErr != nil {
 				return "", nil, encErr
 			}
-			label := strings.TrimSpace(item.TraderName)
-			if tr, tErr := a.st.Trader().GetByID(item.TraderID); tErr == nil && tr != nil && tr.UserID == callerUserID {
-				if ex, eErr := a.st.Exchange().GetByID(callerUserID, tr.ExchangeID); eErr == nil && ex != nil {
-					exLabel := strings.TrimSpace(ex.Name)
-					if exLabel == "" {
-						exLabel = strings.TrimSpace(ex.AccountName)
-					}
-					if exLabel != "" {
-						label = label + " · " + exLabel
-					}
-				}
-			}
-			buttons = append(buttons, ProposalTargetButton{Text: label, CallbackData: data})
+			buttons = append(buttons, ProposalTargetButton{Text: labels[i], CallbackData: data})
 		}
 		msg := labelOr("请选择独立复制的目标交易员：", "Choose the trader for the independent copy:", normLang(lang))
 		return msg, &ConfirmOutcome{DisplayText: msg, TargetButtons: buttons}, nil
@@ -2571,6 +2647,9 @@ func (a *Agent) handleForkCallback(ctx context.Context, callerChatID int64, call
 	targetTraderID := strings.TrimSpace(affected[idx].TraderID)
 	if targetTraderID == "" {
 		return "", nil, store.ErrProposalInvalidOption
+	}
+	if _, ambiguous := a.forkTargetLabels(affected, callerUserID, lang); ambiguous {
+		return forkAmbiguousReply(lang), nil, errForkTargetAmbiguous
 	}
 	out, cErr := a.ConfirmProposal(ctx, callerUserID, callerChatID, proposalID, nofxiagent.ProposalOptionForkForTrader, targetTraderID, lang, auth)
 	if cErr != nil {
