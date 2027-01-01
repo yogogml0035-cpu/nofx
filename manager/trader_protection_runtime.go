@@ -33,7 +33,7 @@ type TraderProtectionRuntimeStatus struct {
 	AlertReasons                 []types.ProtectionIssue
 }
 
-func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store.Trader, accountKey string, positionCount int, isRunning bool, nowMs int64) TraderProtectionRuntimeStatus {
+func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store.Trader, accountKey string, positionCount int, isRunning bool, nowMs int64, positionCountKnown bool) TraderProtectionRuntimeStatus {
 	ps := TraderProtectionRuntimeStatus{
 		PositionCount: positionCount,
 		AlertReasons:  []types.ProtectionIssue{},
@@ -100,19 +100,24 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 			exposureKnown = false
 		}
 	}
-	ps.PositionSnapshotKnown = exposureKnown && runtimeOK && health.PositionSnapshotAtMs > 0 &&
+	ps.PositionSnapshotKnown = positionCountKnown && exposureKnown && runtimeOK && health.PositionSnapshotAtMs > 0 &&
 		nowMs >= health.PositionSnapshotAtMs && nowMs-health.PositionSnapshotAtMs <= 2*intervalMs
 
+	riskReadFailed := false
 	if st != nil {
-		_ = st.GormDB().Model(&store.ExecutionIntent{}).
+		if err := st.GormDB().Model(&store.ExecutionIntent{}).
 			Where("trader_id = ? AND stage IN ?", row.ID, []string{
 				store.IntentStagePrepared, store.IntentStageDispatching, store.IntentStageSent, store.IntentStageUnknown,
-			}).Count(&ps.PendingIntents).Error
+			}).Count(&ps.PendingIntents).Error; err != nil {
+			riskReadFailed = true
+		}
 
 		var stopOpIDs []string
-		_ = st.GormDB().Model(&store.StopOperation{}).
+		if err := st.GormDB().Model(&store.StopOperation{}).
 			Where("trader_id = ? AND status IN ?", row.ID, []string{store.StopOperationPending, store.StopOperationSevere}).
-			Pluck("id", &stopOpIDs).Error
+			Pluck("id", &stopOpIDs).Error; err != nil {
+			riskReadFailed = true
+		}
 		opSet := map[string]bool{}
 		for _, id := range stopOpIDs {
 			opSet[id] = true
@@ -124,6 +129,8 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 						opSet[mark.OperationID] = true
 					}
 				}
+			} else {
+				riskReadFailed = true
 			}
 			if repls, err := st.ProtectionReplacement().ListUnfinishedProtectionReplacements(accountKey); err == nil {
 				for _, repl := range repls {
@@ -131,6 +138,8 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 						ps.ActiveProtectionReplacements++
 					}
 				}
+			} else {
+				riskReadFailed = true
 			}
 		}
 		ps.PendingStopOps = int64(len(opSet))
@@ -145,12 +154,19 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 		}
 	}
 	isStopped := desired == store.TraderDesiredStopped && !isRunning
-	ps.QuietStopped = isStopped && ps.PositionSnapshotKnown && positionCount == 0 &&
+	ps.QuietStopped = isStopped && !riskReadFailed && positionCountKnown && ps.PositionSnapshotKnown && positionCount == 0 &&
 		ps.PendingIntents == 0 && ps.PendingStopOps == 0 && ps.ActiveProtectionReplacements == 0
 
 	ps.ProtectionMonitorState = health.State
 	if ps.ProtectionMonitorState == "" || !runtimeOK {
 		ps.ProtectionMonitorState = "unknown"
+	}
+
+	if riskReadFailed || !positionCountKnown {
+		addReason("protection_read_failed", nil)
+		if ps.ProtectionAlertLevel != "critical" {
+			ps.ProtectionAlertLevel = "warning"
+		}
 	}
 
 	if isStopped {
@@ -186,7 +202,7 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 				addReason("keeper_unknown", map[string]string{"reason": "no_keeper_telemetry"})
 			}
 		}
-		if !ps.PositionSnapshotKnown || ps.KeeperState == KeeperStateUnknown {
+		if !ps.PositionSnapshotKnown || riskReadFailed || !positionCountKnown || ps.KeeperState == KeeperStateUnknown {
 			ps.ProtectionMonitorState = "unknown"
 		} else {
 			ps.ProtectionMonitorState = "degraded"
@@ -205,6 +221,8 @@ func BuildTraderProtectionRuntime(st *store.Store, tm *TraderManager, row *store
 	}
 
 	switch {
+	case riskReadFailed || !positionCountKnown:
+		ps.ProtectionMonitorState = "unknown"
 	case health.ConsecutiveReadErrors > 0 && health.LastReconcileError != "":
 		ps.ProtectionMonitorState = "unknown"
 	case health.LastReconcileAtMs > 0 && nowMs > health.LastReconcileAtMs &&

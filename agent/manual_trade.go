@@ -1260,28 +1260,37 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 	if current == nil {
 		current = outcome.Intent
 	}
+	refreshCurrent := func() {
+		if got, err := e.agent.store.ExecutionIntent().Get(intent.ID); err == nil && got != nil {
+			current = got
+		}
+	}
 	if current != nil && current.Stage == store.IntentStagePrepared && dispatchErr != nil {
 		// Coordinator stopped before the conditional dispatch commit (for example
 		// account lock context cancellation): provably nothing was sent.
 		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, dispatchErr.Error())
-		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		refreshCurrent()
 	}
 	var payloadErr error
 	switch {
 	case preSendFailure != nil:
 		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, preSendFailure.reason())
-		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		refreshCurrent()
 		payloadErr = preSendFailure.Cause
 	case errors.Is(dispatchErr, store.ErrIntentStaleAuthority),
 		errors.Is(dispatchErr, store.ErrIntentInvalidated),
 		errors.Is(dispatchErr, store.ErrIntentConflict),
 		errors.Is(dispatchErr, trader.ErrPendingIntentConflict):
 		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, dispatchErr.Error())
-		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		refreshCurrent()
 		payloadErr = dispatchErr
 	case dispatchErr != nil && (errors.Is(dispatchErr, types.ErrCloseIncomplete) || manualLooksCloseIncomplete(dispatchErr)):
-		_ = e.agent.store.ExecutionIntent().MarkSent(intent.ID, current.ExchangeOrderID)
-		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		orderID := ""
+		if current != nil {
+			orderID = current.ExchangeOrderID
+		}
+		_ = e.agent.store.ExecutionIntent().MarkSent(intent.ID, orderID)
+		refreshCurrent()
 	case errors.Is(dispatchErr, store.ErrIntentPendingVerification):
 		// Already marked unknown by the coordinator. Nothing else is sent.
 	case dispatchErr != nil:

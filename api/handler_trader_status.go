@@ -478,7 +478,7 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 		}
 		nowMs := time.Now().UTC().UnixMilli()
 		revOut := lifecycle.Revision
-		if remaining > 0 {
+		if quantityKnown && remaining > 0 {
 			origin := lifecycle.Origin
 			if origin == "" {
 				origin = store.LifecycleOriginExternal
@@ -489,21 +489,26 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 			); obsErr == nil && updatedLc != nil {
 				revOut = updatedLc.Revision
 			}
-		} else {
+		} else if quantityKnown {
 			_ = s.store.PositionManagement().CloseLifecycle(lifecycle.ID, nowMs, "close_filled")
 		}
-		filled := req.Quantity - remaining
-		if filled < 0 {
-			filled = 0
-		}
-		c.JSON(http.StatusOK, gin.H{
+		remOut := gin.H{"quantity_known": quantityKnown, "remaining_quantity": remaining}
+		resp := gin.H{
 			"message":      "Close order accepted but position not fully closed; remaining quantity reported without resending",
 			"operation_id": operationID, "stage": "close_incomplete", "lifecycle_id": lifecycle.ID,
 			"revision": revOut, "symbol": lifecycle.Contract, "side": lifecycle.Side,
-			"requested_quantity": req.Quantity, "remaining_quantity": remaining, "filled_quantity": filled,
-			"remaining": gin.H{"quantity_known": quantityKnown, "remaining_quantity": remaining, "filled_quantity": filled},
-			"result":    closeResult,
-		})
+			"requested_quantity": req.Quantity, "remaining_quantity": remaining,
+			"remaining": remOut, "result": closeResult,
+		}
+		if quantityKnown {
+			filled := req.Quantity - remaining
+			if filled < 0 {
+				filled = 0
+			}
+			resp["filled_quantity"] = filled
+			remOut["filled_quantity"] = filled
+		}
+		c.JSON(http.StatusOK, resp)
 		return
 	}
 

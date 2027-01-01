@@ -1528,9 +1528,9 @@ func (a *Agent) runTwoPhaseTradeCoordinator(
 		)
 		if finErr != nil {
 			if errors.Is(finErr, ErrProposalAlreadyResolved) {
-				if cur, getErr := a.store.ActionProposal().GetForUser(context.WithoutCancel(ctx), uid, claimed.ID); getErr == nil {
+				if cur, getErr := a.store.ActionProposal().GetForUser(finCtx, uid, claimed.ID); getErr == nil {
 					curCard, _ := ProjectProposalWire(a.store, cur, uid)
-					return a.executionResultFromCard(context.WithoutCancel(ctx), uid, curCard, resolvedOpt, effLang, true)
+					return a.executionResultFromCard(finCtx, uid, curCard, resolvedOpt, effLang, true)
 				}
 			}
 			return nil, finErr
@@ -1539,16 +1539,16 @@ func (a *Agent) runTwoPhaseTradeCoordinator(
 		if wireErr != nil {
 			return nil, wireErr
 		}
-		return a.executionResultFromCard(context.WithoutCancel(ctx), uid, failedCard, resolvedOpt, effLang, false)
+		return a.executionResultFromCard(finCtx, uid, failedCard, resolvedOpt, effLang, false)
 	}
 	finalRow, finErr := a.store.ActionProposal().FinalizeExecuting(
 		finCtx, uid, claimed.ID, proposals.now(), result, nil,
 	)
 	if finErr != nil {
 		if errors.Is(finErr, ErrProposalAlreadyResolved) {
-			if cur, getErr := a.store.ActionProposal().GetForUser(context.WithoutCancel(ctx), uid, claimed.ID); getErr == nil {
+			if cur, getErr := a.store.ActionProposal().GetForUser(finCtx, uid, claimed.ID); getErr == nil {
 				curCard, _ := ProjectProposalWire(a.store, cur, uid)
-				return a.executionResultFromCard(context.WithoutCancel(ctx), uid, curCard, resolvedOpt, effLang, true)
+				return a.executionResultFromCard(finCtx, uid, curCard, resolvedOpt, effLang, true)
 			}
 		}
 		return nil, finErr
@@ -1557,7 +1557,7 @@ func (a *Agent) runTwoPhaseTradeCoordinator(
 	if wireErr != nil {
 		return nil, wireErr
 	}
-	return a.executionResultFromCard(context.WithoutCancel(ctx), uid, confirmedCard, resolvedOpt, effLang, false)
+	return a.executionResultFromCard(finCtx, uid, confirmedCard, resolvedOpt, effLang, false)
 }
 
 func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid string, row *store.ActionProposal) (*store.ActionProposal, string) {

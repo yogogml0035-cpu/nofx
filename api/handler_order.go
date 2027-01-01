@@ -134,14 +134,16 @@ func (s *Server) handleStatus(c *gin.Context) {
 			accountKey = ex.AccountKey
 		}
 		positionCount := 0
+		positionCountKnown := false
 		if openPos, pErr := s.store.Position().GetOpenPositions(traderID); pErr == nil {
 			positionCount = len(openPos)
+			positionCountKnown = true
 		}
 		isRunning := false
 		if running, ok := status["is_running"].(bool); ok {
 			isRunning = running
 		}
-		ps := manager.BuildTraderProtectionRuntime(s.store, s.traderManager, row, accountKey, positionCount, isRunning, time.Now().UTC().UnixMilli())
+		ps := manager.BuildTraderProtectionRuntime(s.store, s.traderManager, row, accountKey, positionCount, isRunning, time.Now().UTC().UnixMilli(), positionCountKnown)
 		fields := ps.Fields()
 		delete(fields, "safe_mode")
 		delete(fields, "safe_mode_reason")

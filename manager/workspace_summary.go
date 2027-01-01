@@ -655,7 +655,7 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 			if ex := model.exchangeByID[trader.ExchangeID]; ex != nil {
 				accountKey = strings.TrimSpace(ex.AccountKey)
 			}
-			BuildTraderProtectionRuntime(st, tm, trader, accountKey, item.PositionCount, item.IsRunning, tm.nowMs()).applyToSummary(&item)
+			BuildTraderProtectionRuntime(st, tm, trader, accountKey, item.PositionCount, item.IsRunning, tm.nowMs(), true).applyToSummary(&item)
 		} else {
 			item.ProtectionMonitorState = "unknown"
 			item.AlertReasons = []types.ProtectionIssue{}

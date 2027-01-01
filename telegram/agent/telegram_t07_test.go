@@ -323,8 +323,11 @@ func TestT07OrdinaryReplySpecialOptionMatrixAndButtonControl(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, sid, tr1Before.StrategyID)
 
-		// Explicit button fork_for_trader on original card succeeds and creates fork only for target trader.
-		_, forkOut, forkErr := mgrShared.HandleCallback(ctx, 1001, "user-a", shCard.ProposalID, nofxiagent.ProposalOptionForkForTrader, "zh", tgTestAuth(st, 1001, shCard.ProposalID))
+		// Explicit fork_for_trader button selects target first; target button confirms only that target.
+		_, _, pickErr := mgrShared.HandleCallback(ctx, 1001, "user-a", shCard.ProposalID, nofxiagent.ProposalOptionForkForTrader, "zh", tgTestAuth(st, 1001, shCard.ProposalID))
+		require.NoError(t, pickErr)
+		assert.Equal(t, store.ProposalStatusPending, t07ProposalStatus(t, st, "user-a", shCard.ProposalID), "fork target picker step must keep card pending")
+		_, forkOut, forkErr := mgrShared.HandleCallback(ctx, 1001, "user-a", shCard.ProposalID, "fork_target:0", "zh", tgTestAuth(st, 1001, shCard.ProposalID))
 		require.NoError(t, forkErr)
 		require.NotNil(t, forkOut)
 		tr1After, err := st.Trader().GetByID(t1ID)

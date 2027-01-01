@@ -170,12 +170,14 @@ func (f *fakeBotClient) Send(c tgbotapi.Chattable) (tgbotapi.Message, error) {
 		return tgbotapi.Message{MessageID: v.MessageID, Chat: &tgbotapi.Chat{ID: v.ChatID}, Text: v.Text}, nil
 	case tgbotapi.EditMessageReplyMarkupConfig:
 		nButtons := 0
+		var buttons []tgbotapi.InlineKeyboardButton
 		if v.ReplyMarkup != nil {
 			for _, row := range v.ReplyMarkup.InlineKeyboard {
 				nButtons += len(row)
+				buttons = append(buttons, row...)
 			}
 		}
-		rec := recordedSend{Kind: "markup_edit", ChatID: v.ChatID, MessageID: v.MessageID}
+		rec := recordedSend{Kind: "markup_edit", ChatID: v.ChatID, MessageID: v.MessageID, Buttons: buttons}
 		if nButtons > 0 {
 			rec.Text = "non-empty-markup"
 		}
