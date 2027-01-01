@@ -9,7 +9,15 @@ const zhEntries = ['工作台', '配置', '策略', '帮助']
 
 function LocationProbe() {
   const location = useLocation()
-  return <div data-testid="location-probe">{location.pathname}</div>
+  return (
+    <>
+      <div data-testid="location-probe">{location.pathname}</div>
+      <div data-testid="location-full">
+        {location.pathname}
+        {location.search}
+      </div>
+    </>
+  )
 }
 
 function renderHeader(options?: {
@@ -191,5 +199,36 @@ describe('HeaderBar', () => {
     expect(
       within(guestNav).queryByRole('link', { name: /GitHub|Telegram/i })
     ).toBeNull()
+  })
+})
+
+describe('HeaderBar logo destination (T13)', () => {
+  it('sends signed-in logo to workspace overview and guest logo to root', () => {
+    for (const start of ['/strategy', '/workspace?trader=abcd-1111-first']) {
+      const { unmount } = render(
+        <MemoryRouter initialEntries={[start]}>
+          <HeaderBar
+            isLoggedIn={true}
+            language="en"
+            user={{ email: 'trader@example.com' }}
+          />
+          <LocationProbe />
+        </MemoryRouter>
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'NOFX home' }))
+      expect(screen.getByTestId('location-full').textContent).toBe(
+        '/workspace?view=overview'
+      )
+      unmount()
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/strategy']}>
+        <HeaderBar isLoggedIn={false} language="en" user={null} />
+        <LocationProbe />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'NOFX home' }))
+    expect(screen.getByTestId('location-full').textContent).toBe('/')
   })
 })

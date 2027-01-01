@@ -8,7 +8,12 @@ import {
   X,
 } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
-import { getCurrentPageForPath, ROUTES, type Page } from '../../router/paths'
+import {
+  buildWorkspacePath,
+  getCurrentPageForPath,
+  ROUTES,
+  type Page,
+} from '../../router/paths'
 import { BrandLogo } from './BrandLogo'
 
 interface HeaderBarProps {
@@ -109,7 +114,13 @@ export default function HeaderBar({
       <div className="nofx-navigation-inner">
         <button
           className="nofx-home"
-          onClick={() => navigate(isLoggedIn ? ROUTES.workspace : ROUTES.home)}
+          onClick={() =>
+            navigate(
+              isLoggedIn
+                ? buildWorkspacePath({ view: 'overview' })
+                : ROUTES.home
+            )
+          }
           aria-label="NOFX home"
         >
           <BrandLogo />

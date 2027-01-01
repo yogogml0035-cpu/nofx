@@ -4,7 +4,7 @@ import type { TraderInfo, Exchange, TraderRuntimeStatus } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
 import { isTraderActive } from '../../lib/api/traders'
-import { buildWorkspacePath, getTraderSlug } from '../../router/paths'
+import { buildWorkspacePath } from '../../router/paths'
 import { Button } from '@/components/ui/button'
 import { getModelDisplayName, getExchangeDisplayName, isPerpDexExchange, getWalletAddress, truncateAddress } from './model-constants'
 
@@ -158,7 +158,7 @@ function TraderRow({ trader, allExchanges, visibleTraderAddresses, copiedId, isT
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Button type="button" variant="outline" size="sm" onClick={() => { if (onTraderSelect) onTraderSelect(trader.trader_id); else onNavigate(buildWorkspacePath({ traderSlug: getTraderSlug(trader) })) }}>
+          <Button type="button" variant="outline" size="sm" onClick={() => { if (onTraderSelect) onTraderSelect(trader.trader_id); else onNavigate(buildWorkspacePath({ traderId: trader.trader_id })) }}>
             <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
             {t('view', language)}
           </Button>
