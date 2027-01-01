@@ -173,7 +173,7 @@
 2. 按 §1 对数据库做一致性备份并核对 SHA/可读性。**备份与基线都在同一“零写窗口”内完成**（备份在停写后抓，基线也在同一停写窗口抓）。
 3. 在**尚未迁移的预升级库**上运行下方片段的 `capture`，保存 `<baseline.json>`（权限 `0600`）。`capture` 直接用 `gorm.Open` 打开底层数据库并在事务内执行只读查询后 `ROLLBACK`，绝不调用 `store.New`、`store.NewWithConfig`、`InitGorm*`、`AutoMigrate` 或 `RunMigrations`，因此不会改 `schema_migrations`、不会删列、不会作废 `pending` 卡。捕获后用只读查询确认 `has_title` 仍为 `true`、`schema_migrations` 仍为 16 行。
 4. 使用新版制品启动后端（或执行正式迁移命令），由 `store.RunMigrations()` 完成一次性 v2 迁移；确认 `MissingMigrations()` 为 `len==0 && err==nil`、`GET /api/health` 返回 HTTP `200`（门禁恢复）。迁移期间无任何新业务写入时，后续 `verify` 对迁移后库核对预升级基线必须仍返回 `SafeToRollback=true`（迁移自身的 `pending -> superseded`、四列删除与字段规范化已按上述白名单豁免）。
-5. 需要判断能否回退时，先按 §6 第 2–3 步停止全部新写入者；对**迁移后目标库**（或恢复到独立隔离库的切换前备份副本）运行下方 `verify`（同样只读、绝不迁移被核对库），并以其**退出码为 0 且 stdout JSON 中 `safe_to_rollback` 为 `true`** 作为继续回退演练的必要条件。`SafeToRollback=false`、退出码非 `0`、基线缺失/不可证或有任何未解释差异时，**严禁覆盖备份或降版回退，只做 §7 前向修复**。
+5. 需要判断能否回退时，先按 §6 第 2–3 步停止全部新写入者；对**迁移后目标库**运行下方 `verify`（同样只读、绝不迁移被核对库），并以其**退出码为 0 且 stdout JSON 中 `safe_to_rollback` 为 `true`** 作为继续回退演练的必要条件。`SafeToRollback=false`、退出码非 `0`、基线缺失/不可证或有任何未解释差异时，**严禁覆盖备份或降版回退，只做 §7 前向修复**。
 
 允许回退前还必须逐项人工核实并演练：
 
