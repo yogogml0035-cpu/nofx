@@ -110,26 +110,22 @@ beforeEach(() => {
   vi.mocked(api.getAgentSession)
     .mockReset()
     .mockResolvedValue({ session_version: 0, channel: 'web', tasks: [] })
-  vi.mocked(api.createAgentTask)
-    .mockReset()
-    .mockResolvedValue({
-      task_id: 'task-1',
-      state: 'queued',
-      session_version: 0,
-    })
+  vi.mocked(api.createAgentTask).mockReset().mockResolvedValue({
+    task_id: 'task-1',
+    state: 'queued',
+    session_version: 0,
+  })
   vi.mocked(api.subscribeAgentTaskEvents)
     .mockReset()
     .mockResolvedValue(undefined)
   vi.mocked(api.getAgentTaskEvents).mockReset()
   vi.mocked(api.confirmAgentProposal).mockReset()
   vi.mocked(api.cancelAgentProposal).mockReset()
-  vi.mocked(api.clearAgentSession)
-    .mockReset()
-    .mockResolvedValue({
-      cleared: true,
-      session_version: 1,
-      cancelled_tasks: 0,
-    })
+  vi.mocked(api.clearAgentSession).mockReset().mockResolvedValue({
+    cleared: true,
+    session_version: 1,
+    cancelled_tasks: 0,
+  })
 })
 
 describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch', () => {
@@ -1170,7 +1166,11 @@ describe('W-03 strategy diff labels and values', () => {
     const genericZh = t('copilotUi.card.fields.generic', 'zh')
     const genericEn = t('copilotUi.card.fields.generic', 'en')
     for (const path of STRATEGY_LEAF_PATHS) {
-      expect(FIELD_LABEL_KEYS[path], path).toBeTruthy()
+      const stripped = path.replace(/^(ai_config|grid_config)\./, '')
+      expect(
+        FIELD_LABEL_KEYS[path] || FIELD_LABEL_KEYS[stripped],
+        path
+      ).toBeTruthy()
       const zh = formatCardDiffFieldLabel(path, 'zh')
       const en = formatCardDiffFieldLabel(path, 'en')
       expect(zh, path).not.toBe(genericZh)

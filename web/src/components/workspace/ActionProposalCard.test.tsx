@@ -99,6 +99,15 @@ describe('ActionProposalCard', () => {
       proposal: makeProposal({
         action_kind: 'trade.execute',
         target_name: 'BTCUSDT',
+        diff: [
+          { field: 'action', before: '', after: 'open_long' },
+          { field: 'notional', before: '', after: '25000', unit: 'USDT' },
+          {
+            field: 'risk_control.btc_eth_max_leverage',
+            before: '5',
+            after: '10',
+          },
+        ],
         warnings: [
           { code: 'large_order_review', params: { notional: '25000' } },
         ],
