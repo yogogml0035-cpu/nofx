@@ -608,9 +608,6 @@ function trackedFetch(initialList: unknown[]) {
   }
 }
 
-const langTriggerName = (lang: 'en' | 'zh') =>
-  lang === 'zh' ? '策略语言' : 'Strategy language'
-
 function checkedRefStates() {
   return (screen.getAllByRole('checkbox') as HTMLInputElement[]).map(
     (box) => box.checked

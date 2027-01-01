@@ -62,7 +62,7 @@ vi.mock('../components/trader/ModelConfigModal', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../components/trader/ModelConfigModal')>()
   return {
     ModelConfigModal: (props: Record<string, unknown> & { onSave: (...args: unknown[]) => void }) =>
-      h.realModelModal ? <actual.ModelConfigModal {...(props as never)} /> : (
+      h.realModelModal ? <actual.ModelConfigModal {...(props as any)} /> : (
         <button onClick={() => props.onSave('model-1', 'key')}>save model</button>
       ),
   }
@@ -71,7 +71,7 @@ vi.mock('../components/trader/ExchangeConfigModal', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../components/trader/ExchangeConfigModal')>()
   return {
     ExchangeConfigModal: (props: Record<string, unknown>) =>
-      h.realExchangeModal ? <actual.ExchangeConfigModal {...(props as never)} /> : null,
+      h.realExchangeModal ? <actual.ExchangeConfigModal {...(props as any)} /> : null,
   }
 })
 vi.mock('../components/trader/TelegramConfigModal', () => ({
@@ -304,7 +304,7 @@ describe('model capability conflict', () => {
           affected_traders: [{ trader_id: 'trader-1', trader_name: 'demo' }],
         })
       )
-      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined as never)
 
     render(
       <ConfirmDialogProvider>
