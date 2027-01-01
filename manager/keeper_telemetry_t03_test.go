@@ -89,8 +89,7 @@ func TestKeeperTelemetryStartupFailureAndCanonicalWireNames(t *testing.T) {
 	env.addTrader("t-kt-start", ex.ID, false)
 	require.NoError(t, env.st.Exchange().SetAccountKey(authorityUser, ex.ID, env.key("58001101"), time.Now()))
 
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	at, err := tm.GetTrader("t-kt-start")
 	require.NoError(t, err)
@@ -149,8 +148,7 @@ func TestKeeperTelemetryFreshnessAndCheckFailureKeepLastSuccessTime(t *testing.T
 		clockMu.Unlock()
 	}
 
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	tm.SetKeeperClock(func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()
@@ -220,8 +218,7 @@ func TestKeeperTelemetryIgnoresSupersededGenerationLateReports(t *testing.T) {
 			var clockMu sync.Mutex
 			clockMs := base.UnixMilli()
 
-			tm := NewTraderManager()
-			t.Cleanup(tm.StopAll)
+			tm := newStoppedOnCleanupManager(t)
 			tm.SetKeeperClock(func() time.Time {
 				clockMu.Lock()
 				defer clockMu.Unlock()
@@ -312,8 +309,7 @@ func TestKeeperTelemetryHandoverStopAndIdempotencyT03(t *testing.T) {
 	trader.StopKeeperSyncInterval = time.Hour
 	t.Cleanup(func() { trader.StopKeeperSyncInterval = prevInterval })
 
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	at, err := tm.GetTrader("t-kt-stop")
 	require.NoError(t, err)

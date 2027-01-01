@@ -22,7 +22,7 @@ func TestRestoreReadsTheDesireNotTheRunningFlag(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, row.Running(), "test setup: the row is not running yet")
 
-		tm := NewTraderManager()
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 
 		waitAuthorityRunning(t, tm, "trader-a")
@@ -40,7 +40,7 @@ func TestRestoreReadsTheDesireNotTheRunningFlag(t *testing.T) {
 		ex := env.addExchange("key-b", 58000904, "gate")
 		env.addTrader("trader-b", ex.ID, false)
 
-		tm := NewTraderManager()
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 
 		assertNotRunning(t, tm, "trader-b")
@@ -61,7 +61,7 @@ func TestRestoreRestrictedAccountMarksTradersRestricted(t *testing.T) {
 	env.addTrader("trader-a", ex.ID, true)
 	env.addTrader("trader-b", ex.ID, true)
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	assertNotRunning(t, tm, "trader-a")
 	assertNotRunning(t, tm, "trader-b")
