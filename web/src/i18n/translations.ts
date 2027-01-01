@@ -475,8 +475,6 @@ export const translations = {
     passwordRuleMatch: 'Passwords match',
     passwordNotMeetRequirements:
       'Password does not meet the security requirements',
-    loginButton: 'Sign In',
-    registerButton: 'Sign Up',
     back: 'Back',
     hasAccount: 'Already have an account?',
     forgotPassword: 'Forgot password?',
@@ -973,16 +971,6 @@ export const translations = {
     },
 
     // Data Page
-    marketContext: {
-      title: 'Market Environment Context',
-      desc: 'Opt-in Gate market context injected into the AI decision prompt (overview / fear & greed / news & sentiment).',
-      overviewLabel: 'Market Overview',
-      overviewDesc: 'Total cap, volume, BTC price & dominance, altcoin season',
-      fearGreedLabel: 'Fear & Greed Index',
-      fearGreedDesc: 'Current value + label + server-derived 24h change',
-      newsSentimentLabel: 'News & Social Sentiment',
-      newsSentimentDesc: 'BTC news headlines and overall sentiment score',
-    },
     dataPage: {
       refresh: 'Refresh',
       loading: 'Loading…',
@@ -1625,7 +1613,6 @@ export const translations = {
       },
     },
     agentChat: {
-      disclaimer: 'NOFXi may make mistakes. Always verify trading decisions.',
       loginToViewPositions: 'Login to view positions',
       noOpenPositions: 'No open positions',
       loginToViewTraders: 'Login to view traders',
@@ -3433,8 +3420,6 @@ export const translations = {
     passwordRuleSpecial: '至少 1 个特殊字符（@#$%!&*?）',
     passwordRuleMatch: '两次密码一致',
     passwordNotMeetRequirements: '密码不符合安全要求',
-    loginButton: '登录',
-    registerButton: '注册',
     back: '返回',
     hasAccount: '已有账户？',
     forgotPassword: '忘记密码？',
@@ -3916,16 +3901,6 @@ export const translations = {
     },
 
     // Data Page
-    marketContext: {
-      title: '市场环境上下文',
-      desc: '勾选后决策时向 AI 注入对应 Gate 市场数据（总览 / 恐惧贪婪 / 新闻与情绪）。',
-      overviewLabel: '市场总览',
-      overviewDesc: '总市值/成交/BTC 价格与占比/山寨季指数',
-      fearGreedLabel: '恐惧贪婪指数',
-      fearGreedDesc: '当前值 + 标签 + 24h 派生变化（数据积累期显示 —）',
-      newsSentimentLabel: '新闻与社交情绪',
-      newsSentimentDesc: 'BTC 新闻标题与整体情绪分',
-    },
     dataPage: {
       refresh: '刷新',
       loading: '加载中…',
@@ -4541,7 +4516,6 @@ export const translations = {
       },
     },
     agentChat: {
-      disclaimer: 'NOFXi 可能会出错，交易决策请务必自行核实。',
       loginToViewPositions: '登录后查看持仓',
       noOpenPositions: '暂无持仓',
       loginToViewTraders: '登录后查看交易员',
