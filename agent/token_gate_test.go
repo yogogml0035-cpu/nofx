@@ -15,6 +15,7 @@ import (
 	"nofx/manager"
 	"nofx/mcp"
 	"nofx/store"
+	"nofx/trader"
 	"nofx/trader/gate/gatefake"
 )
 
@@ -41,6 +42,39 @@ func adoptAgentTrader(t *testing.T, st *store.Store, traderID string) {
 	require.NoError(t, err)
 	require.NoError(t, st.Trader().MarkStartedAdopted(row.UserID, traderID,
 		store.RunStrategyRef{ID: row.StrategyID, Version: snapshot.Version}))
+}
+
+func drainAgentTraderManager(tm *manager.TraderManager, known ...*trader.AutoTrader) {
+	tm.StopAll()
+	seen := make(map[*trader.AutoTrader]bool)
+	stop := func(at *trader.AutoTrader) {
+		if at != nil && !seen[at] {
+			seen[at] = true
+			at.Stop()
+		}
+	}
+	for _, at := range tm.GetAllTraders() {
+		stop(at)
+	}
+	for _, at := range known {
+		stop(at)
+	}
+}
+
+func revokeAgentTraderAuthorities(tm *manager.TraderManager, extraIDs ...string) {
+	seen := make(map[string]bool)
+	revoke := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			_ = tm.RevokeExecution(id, "test_cleanup")
+		}
+	}
+	for _, id := range tm.GetTraderIDs() {
+		revoke(id)
+	}
+	for _, id := range extraIDs {
+		revoke(id)
+	}
 }
 
 func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool) (*Agent, *store.Store) {
@@ -87,7 +121,16 @@ func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool)
 		InitialBalance: 100, ScanIntervalMinutes: 3,
 	}))
 
-	return New(manager.NewTraderManager(), st, DefaultConfig(), slog.Default()), st
+	tm := manager.NewTraderManager()
+	a := New(tm, st, DefaultConfig(), slog.Default())
+	// Registered after st.Close so LIFO drains loops, keepers and reload work
+	// before the store closes and t.TempDir removes the database directory.
+	t.Cleanup(func() {
+		a.modelReloadWg.Wait()
+		drainAgentTraderManager(tm)
+		revokeAgentTraderAuthorities(tm, "trader-1")
+	})
+	return a, st
 }
 
 func TestAgentStartTraderReusesTokenGate(t *testing.T) {
@@ -246,6 +289,8 @@ func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
 	adoptAgentTrader(t, st, "trader-1")
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	waitAgentTraderRunning(t, a, "trader-1")
+	startedInstance, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
 
 	// Stop joins the loop and its monitors, but the restore goroutine writes the
 	// run-exited revoke only after Run returns. Under a loaded -race run that
@@ -254,6 +299,8 @@ func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
 	// restarted the trader under a new instance and epoch, so the current one
 	// is resolved at cleanup time.
 	t.Cleanup(func() {
+		a.modelReloadWg.Wait()
+		drainAgentTraderManager(a.traderManager, startedInstance)
 		instance, err := a.traderManager.GetTrader("trader-1")
 		if err != nil {
 			return
