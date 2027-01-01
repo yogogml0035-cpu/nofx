@@ -207,9 +207,8 @@ body {
 }
 
 /*
- * Cream-paper toasts (matches the terminal theme). The --tm-* tokens are scoped
- * to .nofx-terminal, but sonner renders in a portal at the document root, so we
- * use the literal cream palette here to stay readable everywhere.
+ * Light toast surface. Sonner renders in a portal at the document root,
+ * so explicit card and border colors keep toasts readable everywhere.
  */
 .nofx-toast {
   background: #f6f8fc !important;
