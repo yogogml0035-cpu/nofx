@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -149,11 +150,17 @@ type strategyWritePayload struct {
 
 // ConfirmOutcome extends ProposalExecutionResult with optional stop tracking data.
 type ConfirmOutcome struct {
-	Result      *nofxiagent.ProposalExecutionResult
-	StopOp      *stopOperationResponse
-	IsGridStop  bool
-	TraderID    string
-	DisplayText string
+	Result        *nofxiagent.ProposalExecutionResult
+	StopOp        *stopOperationResponse
+	IsGridStop    bool
+	TraderID      string
+	DisplayText   string
+	TargetButtons []ProposalTargetButton
+}
+
+type ProposalTargetButton struct {
+	Text         string
+	CallbackData string
 }
 
 func (a *Agent) verifyTelegramCardEnvelopeDB(db *gorm.DB, callerUserID string, callerChatID int64, row *store.ActionProposal, env proposalEnvelope, auth TelegramCardAuth) error {
@@ -668,7 +675,7 @@ func (a *Agent) draftStrategyUpdate(ctx context.Context, taskID string, binding 
 		warnings = append(warnings, nofxiagent.ProposalWarning{Code: "strategy_shared_scope", Params: map[string]any{"count": len(affected)}})
 		options = []nofxiagent.ProposalOption{
 			{Key: nofxiagent.ProposalOptionApplyShared, Style: "danger"},
-			{Key: nofxiagent.ProposalOptionForkForTrader, Style: "primary", TargetTraderID: affected[0].TraderID, TargetTraderName: affected[0].TraderName},
+			{Key: nofxiagent.ProposalOptionForkForTrader, Style: "primary"},
 			{Key: nofxiagent.ProposalOptionCancel, Style: "secondary"},
 		}
 	} else if len(affected) == 1 && affected[0].IsRunning {
@@ -1867,6 +1874,9 @@ func validateProposalTx(tx *gorm.DB, p *store.ActionProposal, payloadRaw json.Ra
 			if targetTraderID == "" {
 				targetTraderID = optionTarget(p.Options, option)
 			}
+			if strings.TrimSpace(targetTraderID) == "" {
+				return store.ErrProposalInvalidOption
+			}
 			var tr store.Trader
 			if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", targetTraderID, p.UserID).First(&tr).Error; err != nil {
 				return fmt.Errorf("%w: fork target missing", store.ErrProposalStale)
@@ -1973,6 +1983,9 @@ func executeConfigProposalTx(tx *gorm.DB, p *store.ActionProposal, payloadRaw js
 		if option == nofxiagent.ProposalOptionForkForTrader {
 			if targetTraderID == "" {
 				targetTraderID = optionTarget(p.Options, option)
+			}
+			if strings.TrimSpace(targetTraderID) == "" {
+				return store.ProposalResult{}, store.ErrProposalInvalidOption
 			}
 			var targetTrader store.Trader
 			if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", targetTraderID, p.UserID).First(&targetTrader).Error; err != nil {
@@ -2130,7 +2143,15 @@ func DecodeCallbackData(data string) (proposalID, option string, ok bool) {
 	return parts[1], opt, true
 }
 
+var (
+	forkTargetOptionRe = regexp.MustCompile(`^fork_target:(0|[1-9][0-9]?)$`)
+	forkTargetShortRe  = regexp.MustCompile(`^fk(0|[1-9][0-9]?)$`)
+)
+
 func shortOptionCode(option string) string {
+	if m := forkTargetOptionRe.FindStringSubmatch(option); m != nil {
+		return "fk" + m[1]
+	}
 	switch option {
 	case nofxiagent.ProposalOptionConfirm:
 		return "ok"
@@ -2160,6 +2181,9 @@ func expandOptionCode(code string) string {
 	case "no":
 		return nofxiagent.ProposalOptionCancel
 	default:
+		if m := forkTargetShortRe.FindStringSubmatch(code); m != nil {
+			return "fork_target:" + m[1]
+		}
 		return ""
 	}
 }
@@ -2473,6 +2497,87 @@ func containsLegacyMarketContext(cfg map[string]any) bool {
 		}
 	}
 	return false
+}
+
+func (a *Agent) handleForkCallback(ctx context.Context, callerChatID int64, callerUserID, proposalID, option, lang string, auth TelegramCardAuth) (string, *ConfirmOutcome, error) {
+	if a.st == nil {
+		return "", nil, errors.New("store unavailable")
+	}
+	if auth.OrdinaryReply {
+		return "", nil, ErrSpecialOptionRequiresButton
+	}
+	row, err := a.st.ActionProposal().GetForUser(ctx, callerUserID, proposalID)
+	if err != nil {
+		return "", nil, err
+	}
+	if row.Channel != ChannelTelegram {
+		return "", nil, ErrCrossChannelProposal
+	}
+	var env proposalEnvelope
+	if err := json.Unmarshal([]byte(row.ArgsJSON), &env); err != nil {
+		return "", nil, ErrBindingChanged
+	}
+	if err := a.verifyTelegramCardEnvelopeDB(a.st.GormDB(), callerUserID, callerChatID, row, env, auth); err != nil {
+		return "", nil, err
+	}
+	if row.Status == store.ProposalStatusExpired {
+		return "", nil, store.ErrProposalExpired
+	}
+	if row.Status != store.ProposalStatusPending {
+		return "", nil, store.ErrProposalAlreadyResolved
+	}
+	if row.ActionKind != nofxiagent.ProposalActionStrategyUpdate {
+		return "", nil, store.ErrProposalInvalidOption
+	}
+	if resolved, rErr := store.ResolveProposalOption(row.Options, nofxiagent.ProposalOptionForkForTrader); rErr != nil || resolved != nofxiagent.ProposalOptionForkForTrader {
+		return "", nil, store.ErrProposalInvalidOption
+	}
+	var affected []nofxiagent.ProposalAffectedTrader
+	if err := json.Unmarshal([]byte(row.AffectedSet), &affected); err != nil || len(affected) < 2 {
+		return "", nil, store.ErrProposalInvalidOption
+	}
+	if option == nofxiagent.ProposalOptionForkForTrader {
+		buttons := make([]ProposalTargetButton, 0, len(affected))
+		for i, item := range affected {
+			data, encErr := EncodeCallbackData(row.ID, fmt.Sprintf("fork_target:%d", i))
+			if encErr != nil {
+				return "", nil, encErr
+			}
+			label := strings.TrimSpace(item.TraderName)
+			if tr, tErr := a.st.Trader().GetByID(item.TraderID); tErr == nil && tr != nil && tr.UserID == callerUserID {
+				if ex, eErr := a.st.Exchange().GetByID(callerUserID, tr.ExchangeID); eErr == nil && ex != nil {
+					exLabel := strings.TrimSpace(ex.Name)
+					if exLabel == "" {
+						exLabel = strings.TrimSpace(ex.AccountName)
+					}
+					if exLabel != "" {
+						label = label + " · " + exLabel
+					}
+				}
+			}
+			buttons = append(buttons, ProposalTargetButton{Text: label, CallbackData: data})
+		}
+		msg := labelOr("请选择独立复制的目标交易员：", "Choose the trader for the independent copy:", normLang(lang))
+		return msg, &ConfirmOutcome{DisplayText: msg, TargetButtons: buttons}, nil
+	}
+	m := forkTargetOptionRe.FindStringSubmatch(option)
+	if m == nil {
+		return "", nil, store.ErrProposalInvalidOption
+	}
+	idx, convErr := strconv.Atoi(m[1])
+	if convErr != nil || idx < 0 || idx >= len(affected) {
+		return "", nil, store.ErrProposalInvalidOption
+	}
+	targetTraderID := strings.TrimSpace(affected[idx].TraderID)
+	if targetTraderID == "" {
+		return "", nil, store.ErrProposalInvalidOption
+	}
+	out, cErr := a.ConfirmProposal(ctx, callerUserID, callerChatID, proposalID, nofxiagent.ProposalOptionForkForTrader, targetTraderID, lang, auth)
+	if cErr != nil {
+		msg, _ := formatProposalErr(cErr, lang)
+		return msg, nil, cErr
+	}
+	return out.DisplayText, out, nil
 }
 
 func optionTarget(optionsJSON, optKey string) string {

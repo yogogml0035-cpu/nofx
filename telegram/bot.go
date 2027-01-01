@@ -368,6 +368,15 @@ func runBotLoop(ctx context.Context, bot BotClient, cfg *config.Config, st *stor
 				answerCallback(bot, cq.ID, toast)
 				continue
 			}
+			if out != nil && len(out.TargetButtons) > 0 && msgID != 0 {
+				rows := make([][]tgbotapi.InlineKeyboardButton, 0, len(out.TargetButtons))
+				for _, b := range out.TargetButtons {
+					rows = append(rows, []tgbotapi.InlineKeyboardButton{tgbotapi.NewInlineKeyboardButtonData(b.Text, b.CallbackData)})
+				}
+				bot.Send(tgbotapi.NewEditMessageReplyMarkup(chatID, msgID, tgbotapi.NewInlineKeyboardMarkup(rows...))) //nolint:errcheck
+				answerCallback(bot, cq.ID, localText(lang, "请选择目标交易员", "Choose a target trader"))
+				continue
+			}
 			if msgID != 0 {
 				editText := reply
 				if editText == "" && out != nil {

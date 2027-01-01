@@ -6,6 +6,7 @@ import (
 	"nofx/logger"
 	"nofx/mcp"
 	"nofx/store"
+	"strings"
 	"sync"
 	"time"
 )
@@ -159,6 +160,9 @@ func (m *Manager) HandleCallback(ctx context.Context, chatID int64, userID, prop
 		}
 		msg := nofxiagent.FormatProposalResultText(*res, lang)
 		return msg, &ConfirmOutcome{Result: res, DisplayText: msg}, nil
+	}
+	if option == nofxiagent.ProposalOptionForkForTrader || strings.HasPrefix(option, "fork_target") {
+		return a.handleForkCallback(ctx, chatID, userID, proposalID, option, lang, auth)
 	}
 	out, err := a.ConfirmProposal(ctx, userID, chatID, proposalID, option, "", lang, auth)
 	if err != nil {
