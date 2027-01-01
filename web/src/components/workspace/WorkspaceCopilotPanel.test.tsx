@@ -22,10 +22,7 @@ import { SWRConfig } from 'swr'
 import { ConfirmDialogProvider } from '../common/ConfirmDialog'
 import { WorkspacePage } from '../../pages/WorkspacePage'
 import { LanguageProvider } from '../../contexts/LanguageContext'
-import {
-  buildWorkspacePath,
-  getTraderSlug,
-} from '../../router/paths'
+import { buildWorkspacePath } from '../../router/paths'
 
 vi.mock('../charts/ChartTabs', () => ({
   ChartTabs: () => <div data-testid="mock-chart-tabs" />,
@@ -3541,7 +3538,7 @@ describe('T09 end-to-end Ask NOFXi, empty-state conflict and standalone fallback
     vi.stubGlobal('fetch', mock)
 
     const initialPath = buildWorkspacePath({
-      traderSlug: getTraderSlug(traderA as never),
+      traderId: traderA.trader_id,
     })
     render(
       <LanguageProvider>

@@ -9,21 +9,16 @@ export const translations = {
     // Header
     subtitle: 'Multi-AI Model Trading Platform',
     details: 'Details',
-    tradingPanel: 'Trading Panel',
     competition: 'Competition',
     running: 'RUNNING',
     stopped: 'STOPPED',
-    adminMode: 'Admin Mode',
     logout: 'Logout',
-    switchTrader: 'Switch Trader:',
     view: 'View',
     viewConfig: 'View Config',
 
     // Navigation
     workspaceNav: 'Workspace',
-    realtimeNav: 'Realtime',
     configNav: 'Config',
-    dashboardNav: 'Dashboard',
     strategyNav: 'Strategy',
     faqNav: 'Help',
 
@@ -95,20 +90,8 @@ export const translations = {
     viewChart: 'Click to view chart',
 
     // Competition Page
-    aiCompetition: 'AI Competition',
     traders: 'traders',
-    liveBattle: 'Live Battle',
-    realTimeBattle: 'Real-time Battle',
-    leader: 'Leader',
-    leaderboard: 'Leaderboard',
     live: 'LIVE',
-    realTime: 'LIVE',
-    performanceComparison: 'Performance Comparison',
-    realTimePnL: 'Real-time PnL %',
-    realTimePnLPercent: 'Real-time PnL %',
-    headToHead: 'Head-to-Head Battle',
-    leadingBy: 'Leading by {gap}%',
-    behindBy: 'Behind by {gap}%',
     equity: 'Equity',
     pnl: 'P&L',
     pos: 'Pos',
@@ -482,9 +465,7 @@ export const translations = {
     email: 'Email',
     password: 'Password',
     confirmPassword: 'Confirm Password',
-    usernamePlaceholder: 'your username',
     passwordPlaceholder: 'Enter your password',
-    confirmPasswordPlaceholder: 'Re-enter your password',
     passwordRequirements: 'Password requirements',
     passwordRuleMinLength: 'Minimum 8 characters',
     passwordRuleUppercase: 'At least 1 uppercase letter',
@@ -494,30 +475,15 @@ export const translations = {
     passwordRuleMatch: 'Passwords match',
     passwordNotMeetRequirements:
       'Password does not meet the security requirements',
-    loginTitle: 'Sign in to your account',
-    registerTitle: 'Create a new account',
     loginButton: 'Sign In',
     registerButton: 'Sign Up',
     back: 'Back',
-    noAccount: "Don't have an account?",
     hasAccount: 'Already have an account?',
-    registerNow: 'Sign up now',
-    loginNow: 'Sign in now',
     forgotPassword: 'Forgot password?',
     forgotAccount: 'Forgot account?',
-    forgotAccountConfirm:
-      '⚠️ This will permanently delete EVERYTHING: users, traders, strategies, AI model API keys, and exchange API keys. Export anything you need to keep BEFORE continuing. Re-registration will NOT restore them. Continue?',
-    forgotAccountSuccess:
-      'Account reset successful! You can now register a new account.',
-    rememberMe: 'Remember me',
     resetPassword: 'Reset Password',
     resetPasswordTitle: 'Reset your password',
     newPassword: 'New Password',
-    newPasswordPlaceholder: 'Enter new password (at least 6 characters)',
-    resetPasswordButton: 'Reset Password',
-    resetPasswordSuccess:
-      'Password reset successful! Please login with your new password',
-    resetPasswordFailed: 'Password reset failed',
     backToLogin: 'Back to Login',
     resetPasswordCliIntro:
       'For security, password recovery is no longer available from the browser. Run this command on the server where NOFX is installed:',
@@ -526,22 +492,11 @@ export const translations = {
     resetAccountCliIntro:
       'To wipe everything and start over, run this command on the server where NOFX is installed:',
     copy: 'Copy',
-    loginSuccess: 'Login successful',
-    registrationSuccess: 'Registration successful',
     loginFailed: 'Login failed. Please check your email and password.',
     registrationFailed: 'Registration failed. Please try again.',
     sessionExpired: 'Session expired, please login again',
-    invalidCredentials: 'Invalid email or password',
-    weak: 'Weak',
     medium: 'Medium',
     strong: 'Strong',
-    passwordStrength: 'Password strength',
-    passwordStrengthHint:
-      'Use at least 8 characters with mix of letters, numbers and symbols',
-    passwordMismatch: 'Passwords do not match',
-    emailRequired: 'Email is required',
-    passwordRequired: 'Password is required',
-    invalidEmail: 'Invalid email format',
     passwordTooShort: 'Password must be at least 6 characters',
 
     // Landing Page
@@ -550,7 +505,6 @@ export const translations = {
     loggedInAs: 'Logged in as',
     exitLogin: 'Sign Out',
     signIn: 'Sign In',
-    signUp: 'Sign Up',
     registrationClosed: 'Registration Closed',
     registrationClosedMessage:
       'User registration is currently disabled. Please contact the administrator for access.',
@@ -622,8 +576,6 @@ export const translations = {
     step4Title: 'Optimize & Contribute',
     step4Desc:
       'Monitor trading, submit PRs to improve framework. Join Telegram to share strategies.',
-    riskWarningText:
-      'Dev branch is unstable, do not use funds you cannot afford to lose. NOFX is non-custodial, no official strategies. Trading involves risks, invest carefully.',
 
     // Community Section (testimonials are kept as-is since they are quotes)
 
@@ -633,13 +585,11 @@ export const translations = {
     resources: 'Resources',
     documentation: 'Documentation',
     supporters: 'Supporters',
-    strategicInvestment: '(Strategic Investment)',
 
     // Login Modal
     accessNofxPlatform: 'Access NOFX Platform',
     loginRegisterPrompt:
       'Please login or register to access the full AI trading platform',
-    registerNewAccount: 'Register New Account',
 
     // FAQ Page
     faqStillHaveQuestions: 'Still Have Questions?',
@@ -753,7 +703,7 @@ export const translations = {
 
     faqMultipleTraders: 'Can I run multiple traders?',
     faqMultipleTradersAnswer:
-      'Yes! NOFX supports running 20+ concurrent traders. Each trader can have different: AI model, exchange account, strategy, decision interval. Use this to A/B test strategies, compare AI models, or diversify across exchanges. Monitor all traders on the Competition page.',
+      'Yes! NOFX supports running 20+ concurrent traders. Each trader can have different: AI model, exchange account, strategy, decision interval. Use this to A/B test strategies, compare AI models, or diversify across exchanges. Monitor all traders in the workspace overview.',
 
     faqAICosts: 'How much do AI API calls cost?',
     faqAICostsAnswer:
@@ -814,10 +764,6 @@ export const translations = {
     faqStrategyStudioAnswer:
       'Strategy Studio is a visual strategy builder where you configure: 1) Coin Sources - which cryptocurrencies to trade (hand-picked Gate perpetual list); 2) Technical Indicators - EMA, MACD, RSI, ATR, Volume, Open Interest, Funding Rate; 3) Risk Controls - leverage limits, position sizing, margin caps; 4) Custom Prompts - specific instructions for AI. No coding required.',
 
-    faqCompetitionMode: 'What is Competition Mode?',
-    faqCompetitionModeAnswer:
-      'Competition page shows a real-time leaderboard of all your traders. Compare: ROI, P&L, Sharpe ratio, win rate, number of trades. Use this to A/B test different AI models, strategies, or configurations. Traders can be marked as "Show in Competition" to appear on the leaderboard.',
-
     faqChainOfThought: 'What is Chain of Thought (CoT)?',
     faqChainOfThoughtAnswer:
       "Chain of Thought is the AI's reasoning process, visible in decision logs. The AI explains its thinking in 4 steps: 1) Current position analysis; 2) Account risk assessment; 3) Market opportunity evaluation; 4) Final decision rationale. This transparency helps you understand WHY the AI made each decision, useful for improving strategies.",
@@ -825,7 +771,7 @@ export const translations = {
     // ===== AI MODELS =====
     faqWhichAIModelBest: 'Which AI model should I use?',
     faqWhichAIModelBestAnswer:
-      'Recommended: DeepSeek for best cost/performance ratio ($0.10-0.50/day). Alternatives: OpenAI for best reasoning but expensive ($2-5/day); Claude for nuanced analysis; Qwen for competitive pricing. You can run multiple traders with different models to compare. Check the Competition page to see which performs best for your strategy.',
+      'Recommended: DeepSeek for best cost/performance ratio ($0.10-0.50/day). Alternatives: OpenAI for best reasoning but expensive ($2-5/day); Claude for nuanced analysis; Qwen for competitive pricing. You can run multiple traders with different models to compare. Compare their performance in the workspace overview to see which fits your strategy.',
 
     faqCustomAIAPI: 'Can I use a custom AI API?',
     faqCustomAIAPIAnswer:
@@ -837,7 +783,7 @@ export const translations = {
 
     faqCompareAIModels: 'How do I compare different AI models?',
     faqCompareAIModelsAnswer:
-      'Create multiple traders with different AI models but same strategy/exchange. Run them simultaneously and compare on Competition page. Metrics to watch: ROI, win rate, Sharpe ratio, max drawdown.',
+      'Create multiple traders with different AI models but same strategy/exchange. Run them simultaneously and compare their overview metrics. Metrics to watch: ROI, win rate, Sharpe ratio, max drawdown.',
 
     // ===== CONTRIBUTING =====
     faqHowToContribute: 'How can I contribute to NOFX?',
@@ -1027,7 +973,6 @@ export const translations = {
     },
 
     // Data Page
-    dataCenter: 'Data Center',
     marketContext: {
       title: 'Market Environment Context',
       desc: 'Opt-in Gate market context injected into the AI decision prompt (overview / fear & greed / news & sentiment).',
@@ -1191,19 +1136,11 @@ export const translations = {
 
     // Login Required Overlay
     loginRequired: {
-      title: 'SYSTEM ACCESS DENIED',
-      accessDenied: 'ACCESS DENIED',
-      subtitleWithFeature:
-        'Module "{featureName}" requires elevated privileges',
-      subtitleDefault: 'Authorization required for this module',
-      description:
-        'Initialize authentication protocol to unlock full system capabilities: AI Trader configuration and Strategy Market data streams.',
-      benefit1: 'AI Trader Control',
-      benefit2: 'HFT Strategy Market',
-      benefit4: 'Full System Visualization',
-      loginButton: 'EXECUTE LOGIN',
-      registerButton: 'REGISTER NEW ID',
-      abort: 'ABORT',
+      title: 'Sign in required',
+      subtitleWithFeature: 'Sign in to use {featureName}',
+      subtitleDefault: 'Sign in to continue',
+      loginButton: 'Sign in',
+      registerButton: 'Create account',
     },
 
     // Advanced Chart
@@ -1443,7 +1380,6 @@ export const translations = {
       no: 'No',
     },
     candidateCoins: 'Candidate Coins',
-    dataNav: 'Data',
     accountSettings: 'Account settings',
     systemPrompt: 'System Prompt',
     userPrompt: 'User Prompt',
@@ -1636,6 +1572,24 @@ export const translations = {
     faqCommunityPrompt:
       'Ask in the community or open an issue — both are answered by the people building NOFX.',
     faqTelegramCommunity: 'Telegram community',
+    setupConfigUnavailable:
+      'Unable to verify system status. Registration is closed until verified.',
+    setupConfigRetry: 'Retry',
+    faqAboutChartLabel: 'Chart attribution and license',
+    faqAboutCreatorText: 'Product creator: TradingView',
+    faqAboutApacheText: 'Licensed under Apache License 2.0:',
+    faqAboutTslibText:
+      'Incorporates parts of tslib (Microsoft Corporation) under BSD Zero Clause License.',
+    faqAboutCommunityTitle: 'Community links',
+    faqAboutCommunityNote:
+      'Community links point to external channels and do not by themselves identify this deployment source version.',
+    faqAboutLicenseTitle: 'Project license and source',
+    faqAboutLicenseText:
+      'Project source is licensed under AGPL-3.0 (see LICENSE in the repository). Before offering a modified version as a public network service, the operator must verify applicable license terms and corresponding source availability.',
+    faqAboutRiskTitle: 'Trading risk notice',
+    faqAboutRiskText:
+      'Digital asset and derivatives trading carries risk of principal loss. AI decisions and past performance do not guarantee returns. Check positions, protection orders, and open orders before trading.',
+    faqClearInput: 'Clear input',
     leadPnL: 'Lead P&L',
     decisionCard: {
       copyToClipboard: 'Copy to clipboard',
@@ -3042,21 +2996,16 @@ export const translations = {
     // Header
     subtitle: '多AI模型交易平台',
     details: '详情',
-    tradingPanel: '交易面板',
     competition: '竞赛',
     running: '运行中',
     stopped: '已停止',
-    adminMode: '管理员模式',
     logout: '退出',
-    switchTrader: '切换交易员:',
     view: '查看',
     viewConfig: '查看配置',
 
     // Navigation
     workspaceNav: '工作台',
-    realtimeNav: '实时',
     configNav: '配置',
-    dashboardNav: '看板',
     strategyNav: '策略',
     faqNav: '帮助',
 
@@ -3128,20 +3077,8 @@ export const translations = {
     viewChart: '点击查看图表',
 
     // Competition Page
-    aiCompetition: 'AI竞赛',
     traders: '交易员',
-    liveBattle: '实时对战',
-    realTimeBattle: '实时对战',
-    leader: '领先者',
-    leaderboard: '排行榜',
     live: '实时',
-    realTime: '实时',
-    performanceComparison: '表现对比',
-    realTimePnL: '实时收益率',
-    realTimePnLPercent: '实时收益率',
-    headToHead: '正面对决',
-    leadingBy: '领先 {gap}%',
-    behindBy: '落后 {gap}%',
     equity: '权益',
     pnl: '收益',
     pos: '持仓',
@@ -3487,9 +3424,7 @@ export const translations = {
     email: '邮箱',
     password: '密码',
     confirmPassword: '确认密码',
-    usernamePlaceholder: '请输入用户名',
     passwordPlaceholder: '请输入密码（至少6位）',
-    confirmPasswordPlaceholder: '请再次输入密码',
     passwordRequirements: '密码要求',
     passwordRuleMinLength: '至少 8 位',
     passwordRuleUppercase: '至少 1 个大写字母',
@@ -3498,28 +3433,15 @@ export const translations = {
     passwordRuleSpecial: '至少 1 个特殊字符（@#$%!&*?）',
     passwordRuleMatch: '两次密码一致',
     passwordNotMeetRequirements: '密码不符合安全要求',
-    loginTitle: '登录到您的账户',
-    registerTitle: '创建新账户',
     loginButton: '登录',
     registerButton: '注册',
     back: '返回',
-    noAccount: '还没有账户？',
     hasAccount: '已有账户？',
-    registerNow: '立即注册',
-    loginNow: '立即登录',
     forgotPassword: '忘记密码？',
     forgotAccount: '忘记账户？',
-    forgotAccountConfirm:
-      '⚠️ 这将永久删除全部数据：用户、Trader、策略、AI 模型 API Key、交易所 API Key。请务必在继续前导出需要保留的内容。重新注册不会恢复任何数据。确定要继续吗？',
-    forgotAccountSuccess: '账户已重置！现在可以注册新账户了。',
-    rememberMe: '记住我',
     resetPassword: '重置密码',
     resetPasswordTitle: '重置您的密码',
     newPassword: '新密码',
-    newPasswordPlaceholder: '请输入新密码（至少6位）',
-    resetPasswordButton: '重置密码',
-    resetPasswordSuccess: '密码重置成功！请使用新密码登录',
-    resetPasswordFailed: '密码重置失败',
     backToLogin: '返回登录',
     resetPasswordCliIntro:
       '出于安全考虑，密码找回不再通过浏览器进行。请在部署 NOFX 的服务器上运行以下命令：',
@@ -3528,21 +3450,11 @@ export const translations = {
     resetAccountCliIntro:
       '如需清空所有数据并重新开始，请在部署 NOFX 的服务器上运行以下命令：',
     copy: '复制',
-    loginSuccess: '登录成功',
-    registrationSuccess: '注册成功',
     loginFailed: '登录失败，请检查您的邮箱和密码。',
     registrationFailed: '注册失败，请重试。',
     sessionExpired: '登录已过期，请重新登录',
-    invalidCredentials: '邮箱或密码错误',
-    weak: '弱',
     medium: '中',
     strong: '强',
-    passwordStrength: '密码强度',
-    passwordStrengthHint: '建议至少8位，包含大小写、数字和符号',
-    passwordMismatch: '两次输入的密码不一致',
-    emailRequired: '请输入邮箱',
-    passwordRequired: '请输入密码',
-    invalidEmail: '邮箱格式不正确',
     passwordTooShort: '密码至少需要6个字符',
 
     // Landing Page
@@ -3551,7 +3463,6 @@ export const translations = {
     loggedInAs: '已登录为',
     exitLogin: '退出登录',
     signIn: '登录',
-    signUp: '注册',
     registrationClosed: '注册已关闭',
     registrationClosedMessage:
       '平台当前不开放新用户注册，如需访问请联系管理员获取账号。',
@@ -3613,8 +3524,6 @@ export const translations = {
       '一键 Docker 部署，启动 AI 代理。注意：高风险市场，仅用闲钱测试。',
     step4Title: '优化与贡献',
     step4Desc: '监控交易，提交 PR 改进框架。加入 Telegram 分享策略。',
-    riskWarningText:
-      'dev 分支不稳定，勿用无法承受损失的资金。NOFX 非托管，无官方策略。交易有风险，投资需谨慎。',
 
     // Community Section (testimonials are kept as-is since they are quotes)
 
@@ -3624,12 +3533,10 @@ export const translations = {
     resources: '资源',
     documentation: '文档',
     supporters: '支持方',
-    strategicInvestment: '(战略投资)',
 
     // Login Modal
     accessNofxPlatform: '访问 NOFX 平台',
     loginRegisterPrompt: '请选择登录或注册以访问完整的 AI 交易平台',
-    registerNewAccount: '注册新账号',
 
     // Candidate Coins Warnings
     candidateCoins: '候选币种',
@@ -3746,7 +3653,7 @@ export const translations = {
 
     faqMultipleTraders: '可以运行多个交易员吗？',
     faqMultipleTradersAnswer:
-      '可以！NOFX 支持运行 20+ 个并发交易员。每个交易员可以有不同的：AI 模型、交易所账户、策略、决策间隔。用于 A/B 测试策略、比较 AI 模型或跨交易所分散风险。在竞赛页面监控所有交易员。',
+      '可以！NOFX 支持运行 20+ 个并发交易员。每个交易员可以有不同的：AI 模型、交易所账户、策略、决策间隔。用于 A/B 测试策略、比较 AI 模型或跨交易所分散风险。在工作台总览中监控所有交易员。',
 
     faqAICosts: 'AI API 调用费用是多少？',
     faqAICostsAnswer:
@@ -3807,10 +3714,6 @@ export const translations = {
     faqStrategyStudioAnswer:
       '策略工作室是可视化策略构建器，您可以配置：1）币种来源 - 交易哪些加密货币（手工挑选的 Gate 永续清单）；2）技术指标 - EMA、MACD、RSI、ATR、成交量、持仓量、资金费率；3）风控 - 杠杆限制、仓位大小、保证金上限；4）自定义提示词 - AI 的特定指令。无需编程。',
 
-    faqCompetitionMode: '什么是竞赛模式？',
-    faqCompetitionModeAnswer:
-      '竞赛页面显示所有交易员的实时排行榜。比较：ROI、盈亏、夏普比率、胜率、交易次数。用于 A/B 测试不同 AI 模型、策略或配置。交易员可标记为"在竞赛中显示"以出现在排行榜上。',
-
     faqChainOfThought: '什么是思维链（CoT）？',
     faqChainOfThoughtAnswer:
       '思维链是 AI 的推理过程，可在决策日志中查看。AI 分 4 步解释思考：1）当前持仓分析；2）账户风险评估；3）市场机会评估；4）最终决策理由。这种透明度帮助您理解 AI 为什么做出每个决策，有助于改进策略。',
@@ -3818,7 +3721,7 @@ export const translations = {
     // ===== AI 模型 =====
     faqWhichAIModelBest: '应该使用哪个 AI 模型？',
     faqWhichAIModelBestAnswer:
-      '推荐：DeepSeek 性价比最高（每天 $0.10-0.50）。备选：OpenAI 推理能力最强但贵（每天 $2-5）；Claude 适合细致分析；Qwen 价格有竞争力。您可以运行多个交易员使用不同模型进行比较。查看竞赛页面看哪个对您的策略表现最好。',
+      '推荐：DeepSeek 性价比最高（每天 $0.10-0.50）。备选：OpenAI 推理能力最强但贵（每天 $2-5）；Claude 适合细致分析；Qwen 价格有竞争力。您可以运行多个交易员使用不同模型进行比较。在工作台总览中比较表现，找出最适合您策略的模型。',
 
     faqCustomAIAPI: '可以使用自定义 AI API 吗？',
     faqCustomAIAPIAnswer:
@@ -3830,7 +3733,7 @@ export const translations = {
 
     faqCompareAIModels: '如何比较不同 AI 模型？',
     faqCompareAIModelsAnswer:
-      '创建多个交易员，使用不同 AI 模型但相同策略/交易所。同时运行并在竞赛页面比较。关注指标：ROI、胜率、夏普比率、最大回撤。',
+      '创建多个交易员，使用不同 AI 模型但相同策略/交易所。同时运行并在工作台总览中比较。关注指标：ROI、胜率、夏普比率、最大回撤。',
 
     // ===== 参与贡献 =====
     faqHowToContribute: '如何为 NOFX 做贡献？',
@@ -4013,7 +3916,6 @@ export const translations = {
     },
 
     // Data Page
-    dataCenter: '数据中心',
     marketContext: {
       title: '市场环境上下文',
       desc: '勾选后决策时向 AI 注入对应 Gate 市场数据（总览 / 恐惧贪婪 / 新闻与情绪）。',
@@ -4176,18 +4078,11 @@ export const translations = {
 
     // Login Required Overlay
     loginRequired: {
-      title: '系统访问受限',
-      accessDenied: '访问被拒绝',
-      subtitleWithFeature: '访问「{featureName}」需要更高权限',
-      subtitleDefault: '此模块需要授权访问',
-      description:
-        '初始化身份验证协议以解锁完整系统功能：AI 交易员配置、策略市场数据流。',
-      benefit1: 'AI 交易员控制权',
-      benefit2: '高频策略核心市场',
-      benefit4: '全系统数据可视化',
-      loginButton: '执行登录指令',
-      registerButton: '注册新用户 ID',
-      abort: '中止操作',
+      title: '需要登录',
+      subtitleWithFeature: '登录后使用 {featureName}',
+      subtitleDefault: '登录后继续',
+      loginButton: '登录',
+      registerButton: '注册',
     },
 
     // Advanced Chart
@@ -4410,7 +4305,6 @@ export const translations = {
       yes: '是',
       no: '否',
     },
-    dataNav: '数据',
     accountSettings: '账号设置',
     systemPrompt: '系统提示词',
     userPrompt: '用户提示词',
@@ -4595,6 +4489,23 @@ export const translations = {
     faqEntries: '条',
     faqCommunityPrompt: '在社区提问或提交 issue，都会由 NOFX 的开发者回复。',
     faqTelegramCommunity: 'Telegram 社区',
+    setupConfigUnavailable: '无法核实系统状态，核实前不开放注册。',
+    setupConfigRetry: '重试',
+    faqAboutChartLabel: '图表归属与许可',
+    faqAboutCreatorText: '产品创作者：TradingView',
+    faqAboutApacheText: '基于 Apache License 2.0 许可：',
+    faqAboutTslibText:
+      '包含部分 tslib（Microsoft Corporation）代码，遵循 BSD Zero Clause License。',
+    faqAboutCommunityTitle: '社区入口',
+    faqAboutCommunityNote:
+      '社区链接指向外部渠道，不代表本部署对应的源码版本。',
+    faqAboutLicenseTitle: '项目许可与源码说明',
+    faqAboutLicenseText:
+      '项目源码遵循 AGPL-3.0（见仓库 LICENSE）。将修改版作为公开网络服务提供前，运营方须核实适用许可条款与对应源码获取方式。',
+    faqAboutRiskTitle: '交易风险提示',
+    faqAboutRiskText:
+      '数字资产及合约交易存在本金损失风险。AI 决策与历史表现不构成收益承诺。交易前请核对仓位、保护单和未成交委托。',
+    faqClearInput: '清除输入',
     leadPnL: '领先收益',
     decisionCard: {
       copyToClipboard: '复制到剪贴板',

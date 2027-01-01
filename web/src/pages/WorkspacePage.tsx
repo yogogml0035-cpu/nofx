@@ -17,8 +17,7 @@ import { api } from '../lib/api'
 import { isTraderActive } from '../lib/api/traders'
 import {
   buildWorkspacePath,
-  findTraderBySlug,
-  getTraderSlug,
+  findOwnedTraderByExactId,
   ROUTES,
 } from '../router/paths'
 import type {
@@ -298,17 +297,26 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   )
 
   const viewParam = searchParams.get('view')
-  const traderSlugParam = searchParams.get('trader') || undefined
+  const rawTraderParam = searchParams.get('trader')
+  const hasTraderParam = searchParams.has('trader')
+  const traderParamCount = searchParams.getAll('trader').length
   const resolvedTraderSummary = useMemo(() => {
     if (
       viewParam === 'overview' ||
-      !traderSlugParam ||
-      orderedSummaryTraders.length === 0
+      !hasTraderParam ||
+      rawTraderParam === null ||
+      traderParamCount !== 1
     ) {
       return undefined
     }
-    return findTraderBySlug(traderSlugParam, orderedSummaryTraders)
-  }, [orderedSummaryTraders, traderSlugParam, viewParam])
+    return findOwnedTraderByExactId(rawTraderParam, orderedSummaryTraders)
+  }, [
+    orderedSummaryTraders,
+    rawTraderParam,
+    hasTraderParam,
+    traderParamCount,
+    viewParam,
+  ])
 
   const viewMode: 'overview' | 'trader' =
     viewParam !== 'overview' && resolvedTraderSummary ? 'trader' : 'overview'
@@ -321,11 +329,12 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   const invalidTraderLink =
     summary !== undefined &&
     viewParam !== 'overview' &&
-    Boolean(traderSlugParam) &&
-    !resolvedTraderSummary
+    hasTraderParam &&
+    (traderParamCount !== 1 || !resolvedTraderSummary)
 
   useEffect(() => {
     if (!invalidTraderLink) return
+    setActiveSymbol(undefined)
     navigate(buildWorkspacePath({ view: 'overview' }), { replace: true })
   }, [invalidTraderLink, navigate])
 
@@ -407,9 +416,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
         (item) => item.trader_id === traderId
       )
       navigate(
-        buildWorkspacePath({
-          traderSlug: target ? getTraderSlug(target) : undefined,
-        })
+        buildWorkspacePath({ traderId: target?.trader_id })
       )
     },
     [navigate, orderedSummaryTraders]
@@ -613,9 +620,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
         await mutate('workspace-summary')
         if (created?.trader_id) {
           navigate(
-            buildWorkspacePath({
-              traderSlug: getTraderSlug(created),
-            })
+            buildWorkspacePath({ traderId: created.trader_id })
           )
         }
       } catch (error) {
@@ -732,13 +737,13 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
       {summaryError && !summary ? (
         <div className="flex min-h-[60vh] items-center justify-center p-4">
           <div className="nofx-workspace-card max-w-md p-6 text-center">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-nofx-danger/10 text-nofx-danger">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10 text-foreground">
               <TriangleAlert className="h-6 w-6" />
             </div>
-            <h2 className="text-lg font-semibold text-nofx-text-main">
+            <h2 className="text-lg font-semibold text-foreground">
               {t('traderDashboard.connectionFailed', language)}
             </h2>
-            <p className="mt-1.5 text-xs text-nofx-text-muted">
+            <p className="mt-1.5 text-xs text-muted-foreground">
               {t('traderDashboard.connectionFailedDesc', language)}
             </p>
             <button

@@ -6,6 +6,7 @@ export interface SystemConfig {
 
 let configPromise: Promise<SystemConfig> | null = null
 let cachedConfig: SystemConfig | null = null
+let requestSeq = 0
 
 export function getSystemConfig(): Promise<SystemConfig> {
   if (cachedConfig) {
@@ -14,17 +15,39 @@ export function getSystemConfig(): Promise<SystemConfig> {
   if (configPromise) {
     return configPromise
   }
-  configPromise = fetch('/api/config')
-    .then((res) => res.json())
-    .then((data: SystemConfig) => {
-      cachedConfig = data
-      return data
+  const seq = ++requestSeq
+  const request = fetch('/api/config')
+    .then((res) => {
+      if (!res.ok) throw new Error('System config request failed')
+      return res.json() as Promise<unknown>
     })
-  return configPromise
+    .then((data) => {
+      if (
+        !data ||
+        typeof data !== 'object' ||
+        typeof (data as SystemConfig).initialized !== 'boolean'
+      ) {
+        throw new Error('Invalid system config response')
+      }
+      const config = data as SystemConfig
+      if (seq === requestSeq) {
+        cachedConfig = config
+      }
+      return config
+    })
+    .catch((err) => {
+      if (seq === requestSeq) {
+        configPromise = null
+      }
+      throw err
+    })
+  configPromise = request
+  return request
 }
 
 /** Call after first-time setup completes so next check reflects initialized=true */
 export function invalidateSystemConfig() {
+  requestSeq += 1
   cachedConfig = null
   configPromise = null
   window.dispatchEvent(new Event('system-config-invalidated'))

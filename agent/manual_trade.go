@@ -560,19 +560,6 @@ func cardRisk(spec manualTradeSpec) string {
 	return "medium"
 }
 
-func manualTradeDataReliability(risk manualRiskProfile, lang string) string {
-	if normalizeProposalLang(lang) == "en" {
-		if risk.Source == "running_trader" {
-			return "Real-time account equity/positions plus the running trader's current risk limits; manual trades do not consume autonomous capacity."
-		}
-		return "Real-time account equity/positions with default risk limits; no trader is running and no autonomous capacity is consumed."
-	}
-	if risk.Source == "running_trader" {
-		return "实时账户权益/仓位 + 运行中交易员当前风控限制；人工交易不占用自主运行资格。"
-	}
-	return "实时账户权益/仓位 + 默认风控与硬限额；无交易员运行，不占用自主运行资格。"
-}
-
 func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskProfile, lang string) ActionProposal {
 	_ = lang
 	_ = risk

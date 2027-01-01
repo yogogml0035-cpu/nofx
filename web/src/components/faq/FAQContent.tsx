@@ -45,15 +45,15 @@ export function FAQContent({
         <div
           key={category.id}
           id={category.id}
-          className="overflow-hidden rounded-xl border border-nofx-gold/20 bg-nofx-bg-lighter"
+          className="overflow-hidden rounded-xl border border-border bg-card"
         >
           {/* category header — terminal small-caps strip */}
-          <div className="flex items-center gap-2.5 border-b border-nofx-gold/20 bg-nofx-bg px-5 py-3 md:px-6">
-            <category.icon className="h-4 w-4 text-nofx-gold" />
-            <h2 className="font-sans text-xs font-bold uppercase tracking-[0.18em] text-nofx-text">
+          <div className="flex items-center gap-2.5 border-b border-border bg-background px-5 py-3 md:px-6">
+            <category.icon className="h-4 w-4 text-primary" aria-hidden="true" />
+            <h2 className="font-sans text-xs font-bold text-foreground">
               {t(category.titleKey, language)}
             </h2>
-            <span className="ml-auto font-sans text-[10px] tracking-normal text-nofx-text-muted">
+            <span className="ml-auto font-sans text-xs text-muted-foreground">
               {category.items.length}{' '}
               {category.items.length === 1
                 ? t('faqEntry', language)
@@ -61,7 +61,7 @@ export function FAQContent({
             </span>
           </div>
 
-          <div className="divide-y divide-[rgba(25,36,52,0.10)]">
+          <div className="divide-y divide-border">
             {category.items.map((item) => (
               <section
                 key={item.id}
@@ -70,10 +70,10 @@ export function FAQContent({
                 ref={(el) => setRef(item.id, el)}
                 className="scroll-mt-24 px-5 py-5 md:px-6"
               >
-                <h3 className="mb-3 text-[15px] font-semibold leading-6 text-nofx-text">
+                <h3 className="mb-3 text-[15px] font-semibold leading-6 text-foreground">
                   {t(item.questionKey, language)}
                 </h3>
-                <p className="text-sm leading-6 text-nofx-text-muted">
+                <p className="text-sm leading-6 text-muted-foreground">
                   {t(item.answerKey, language)}
                 </p>
               </section>

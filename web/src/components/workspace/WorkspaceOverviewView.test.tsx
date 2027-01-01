@@ -706,7 +706,7 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
       .getByText('需关注')
       .closest('.nofx-workspace-card')
     requireElement(alertCard)
-    expect(alertCard.innerHTML).not.toContain('text-nofx-success')
+    expect(alertCard.innerHTML).not.toContain('text-success')
     expect(alertCard).not.toHaveTextContent('正常')
     expect(alertCard).toHaveTextContent('无提醒')
 
@@ -717,15 +717,15 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
 
     const cleanCell = within(rows[0]).getByTestId('trader-risk-cell')
     expect(cleanCell).toHaveTextContent('无提醒')
-    expect(cleanCell.innerHTML).not.toContain('nofx-success')
+    expect(cleanCell.innerHTML).not.toContain('success')
 
     const unmonCell = within(rows[1]).getByTestId('trader-risk-cell')
     expect(unmonCell).toHaveTextContent('未监测')
-    expect(unmonCell.innerHTML).not.toContain('nofx-success')
+    expect(unmonCell.innerHTML).not.toContain('success')
 
     const unkCell = within(rows[2]).getByTestId('trader-risk-cell')
     expect(unkCell).toHaveTextContent('状态未知')
-    expect(unkCell.innerHTML).not.toContain('nofx-success')
+    expect(unkCell.innerHTML).not.toContain('success')
     unmount()
 
     render(
@@ -900,7 +900,7 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
     expect(capsules[1]).not.toHaveTextContent('88.8k')
     expect(
       within(capsules[1]).getByTestId('capsule-status-dot').className
-    ).not.toContain('bg-nofx-success')
+    ).not.toContain('bg-success')
   })
 
   it('constrains a 64-char sha256 restricted_impact badge and exposes the full value via title', () => {

@@ -1,0 +1,8 @@
+{
+  "lifecycle_id": "lc-btc-pending",
+  "trader_id": "t01-trader-0001",
+  "restriction": "no_touch",
+  "restriction_until": 1893459600000,
+  "revision": 2,
+  "active": true
+}

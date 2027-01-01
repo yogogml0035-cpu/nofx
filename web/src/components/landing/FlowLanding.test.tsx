@@ -1,12 +1,24 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import FlowLanding from './FlowLanding'
 
-const h = vi.hoisted(() => ({ user: null as null | { email: string } }))
+const h = vi.hoisted(() => ({
+  user: null as null | { email: string },
+  systemConfig: { initialized: false } as { initialized: boolean } | null,
+}))
 
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: h.user }),
+}))
+
+vi.mock('../../hooks/useSystemConfig', () => ({
+  useSystemConfig: () => ({
+    config: h.systemConfig,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  }),
 }))
 
 function renderLanding(
@@ -21,6 +33,11 @@ function renderLanding(
 }
 
 describe('FlowLanding', () => {
+  beforeEach(() => {
+    h.user = null
+    h.systemConfig = { initialized: false }
+  })
+
   it('opens the login guide instead of navigating when a guest clicks a protected entry', () => {
     const onLoginRequired = vi.fn()
     renderLanding('en', onLoginRequired)
@@ -102,5 +119,52 @@ describe('FlowLanding', () => {
     expect(document.body.textContent).not.toMatch(
       /Frontier|Autopilot|Claw402|Hyperliquid|Vergex|TradingView/i
     )
+  })
+})
+
+describe('FlowLanding register CTA visibility (T13 AC-01)', () => {
+  beforeEach(() => {
+    h.user = null
+    h.systemConfig = { initialized: false }
+  })
+
+  it('hides /register link when initialized in en and zh', () => {
+    h.systemConfig = { initialized: true }
+    const { container, unmount } = render(
+      <MemoryRouter>
+        <FlowLanding language="en" />
+      </MemoryRouter>
+    )
+    expect(container.querySelector('a[href="/register"]')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Sign in' })).toBeInTheDocument()
+    unmount()
+
+    const zh = render(
+      <MemoryRouter>
+        <FlowLanding language="zh" />
+      </MemoryRouter>
+    )
+    expect(zh.container.querySelector('a[href="/register"]')).toBeNull()
+    expect(screen.getByRole('link', { name: '登录' })).toBeInTheDocument()
+  })
+
+  it('hides /register link for signed-in user or unknown config', () => {
+    h.user = { email: 'user@example.com' }
+    const { container: c1, unmount } = render(
+      <MemoryRouter>
+        <FlowLanding language="en" />
+      </MemoryRouter>
+    )
+    expect(c1.querySelector('a[href="/register"]')).toBeNull()
+    unmount()
+
+    h.user = null
+    h.systemConfig = null
+    const { container: c2 } = render(
+      <MemoryRouter>
+        <FlowLanding language="en" />
+      </MemoryRouter>
+    )
+    expect(c2.querySelector('a[href="/register"]')).toBeNull()
   })
 })

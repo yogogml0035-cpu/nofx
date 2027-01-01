@@ -223,9 +223,9 @@ export function ConfigStatusGrid({
                     <span
                       className={
                         stateMeta.tone === 'ok'
-                          ? 'text-nofx-success'
+                          ? 'text-foreground'
                           : stateMeta.tone === 'warn'
-                            ? 'text-nofx-danger'
+                            ? 'text-foreground'
                             : undefined
                       }
                     >
@@ -269,7 +269,7 @@ export function ConfigStatusGrid({
                       title={language === 'zh' ? '复制' : 'Copy'}
                     >
                       {isCopied ? (
-                        <Check size={12} className="text-nofx-success" />
+                        <Check size={12} className="text-foreground" />
                       ) : (
                         <Copy size={12} />
                       )}

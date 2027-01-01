@@ -564,7 +564,7 @@ function WorkspaceCopilotPanelView({
                     {m.text}
                   </div>
                 ) : (
-                  <div className="w-full min-w-0 text-[13px] leading-relaxed text-nofx-text-main">
+                  <div className="w-full min-w-0 text-[13px] leading-relaxed text-foreground">
                     <ToolTraceBar
                       toolCalls={m.toolCalls}
                       steps={m.steps}
@@ -666,7 +666,7 @@ function WorkspaceCopilotPanelView({
                     {!m.cancelPending && m.taskState === 'cancelled' && (
                       <div
                         data-testid="copilot-task-cancelled"
-                        className="mt-1 text-[11px] text-nofx-text-muted"
+                        className="mt-1 text-[11px] text-muted-foreground"
                       >
                         {t('workspace.copilotStopped', language)}
                       </div>
@@ -674,7 +674,7 @@ function WorkspaceCopilotPanelView({
                   </div>
                 )}
                 {m.time && !m.streaming && (
-                  <div className="mt-1 text-[10px] text-nofx-text-muted">
+                  <div className="mt-1 text-[10px] text-muted-foreground">
                     {m.role === 'bot' ? `NOFXi · ${m.time}` : m.time}
                   </div>
                 )}

@@ -1294,7 +1294,7 @@ describe('WorkspacePage safe start/stop controls', () => {
       is_running: false,
     })
 
-    renderWorkspace({ initialPath: '/workspace?trader=Beta-stop' })
+    renderWorkspace({ initialPath: '/workspace?trader=stopped-1111' })
     const startBtn = await screen.findByRole('button', { name: /^Start$/i })
 
     fireEvent.click(startBtn)
@@ -1321,7 +1321,7 @@ describe('WorkspacePage safe start/stop controls', () => {
     })
 
     const { unmount } = renderWorkspace({
-      initialPath: '/workspace?trader=Beta-stop',
+      initialPath: '/workspace?trader=stopped-1111',
     })
     fireEvent.click(await screen.findByRole('button', { name: /^Start$/i }))
     await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('Started'))
@@ -2239,6 +2239,146 @@ describe('T09 two-tier workspace shell and floating copilot (AC-01 / AC-02)', ()
     expect(mainWrapper!).toHaveClass('min-w-0')
     expect(mainWrapper!.className).not.toMatch(
       /(?:^|\s)(?:flex-none|w-0|w-\[[^\]]+\])(?=\s|$)/
+    )
+  })
+})
+
+describe('WorkspacePage T13 exact-id deep links', () => {
+  function renderWithFocus(initialPath: string) {
+    return renderWorkspace({
+      initialPath,
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+        </div>
+      ),
+    })
+  }
+
+  it('selects exact full ID among duplicate names and shared prefixes', async () => {
+    const first = {
+      ...sampleSummary.traders[1],
+      trader_id: 'abcd-1111-first',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyOne',
+      is_running: true,
+    }
+    const second = {
+      ...sampleSummary.traders[0],
+      trader_id: 'abcd-2222-second',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyTwo',
+      is_running: false,
+    }
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [first, second],
+    })
+
+    renderWithFocus('/workspace?trader=abcd-2222-second')
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toHaveTextContent('StrategyTwo')
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|abcd-2222-second'
+    )
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?trader=abcd-2222-second'
+    )
+  })
+
+  it('gives view=overview priority over valid trader param without rewriting URL', async () => {
+    renderWithFocus('/workspace?view=overview&trader=stopped-1111')
+    expect(
+      await screen.findByTestId('overview-traders-table')
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?view=overview&trader=stopped-1111'
+    )
+    expect(api.getStatus).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '/workspace?trader=Beta',
+    '/workspace?trader=Beta-stop',
+    '/workspace?trader=stopped-111',
+    '/workspace?trader=%20stopped-1111%20',
+    '/workspace?trader=stopped-1111%20',
+    '/workspace?trader=',
+    '/workspace?trader=%20%20',
+    '/workspace?trader=stopped-1111&trader=running-2222',
+    '/workspace?trader=other-user-secret-999',
+  ])('resets invalid trader deep link to overview: %s', async (initialPath) => {
+    renderWithFocus(initialPath)
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-location').textContent).toBe(
+        '/workspace?view=overview'
+      )
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+    expect(api.getStatus).not.toHaveBeenCalled()
+    expect(api.getAccount).not.toHaveBeenCalled()
+    expect(api.getPositions).not.toHaveBeenCalled()
+    const rawParam = decodeURIComponent(
+      initialPath.split('trader=')[1].split('&')[0]
+    )
+    expect(
+      vi.mocked(api.getStatus).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+    expect(
+      vi.mocked(api.getAccount).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+    expect(
+      vi.mocked(api.getPositions).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+  })
+
+  it('resets trader deep link when loaded summary has zero owned traders', async () => {
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [],
+    })
+    renderWithFocus('/workspace?trader=stopped-1111')
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-location').textContent).toBe(
+        '/workspace?view=overview'
+      )
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(api.getStatus).not.toHaveBeenCalled()
+  })
+
+  it('does not reset a valid trader deep link while summary is still loading', async () => {
+    let resolveSummary!: (value: WorkspaceSummary) => void
+    vi.mocked(api.getWorkspaceSummary).mockReturnValue(
+      new Promise<WorkspaceSummary>((res) => {
+        resolveSummary = res
+      })
+    )
+    renderWithFocus('/workspace?trader=stopped-1111')
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?trader=stopped-1111'
+    )
+    expect(api.getStatus).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveSummary(sampleSummary)
+    })
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?trader=stopped-1111'
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|stopped-1111'
     )
   })
 })
