@@ -125,11 +125,7 @@ describe('copilotStream ordered task reducer', () => {
 
   it('deduplicates tool calls by call_id and proposals by proposal_id on replay', () => {
     let state = createTaskStreamState('task-1', 0)
-    const granted = JSON.stringify({
-      call_id: 'c-1',
-      kind: 'positions',
-      state: 'running',
-    })
+    const granted = JSON.stringify({ call_id: 'c-1', kind: 'positions', state: 'running' })
     const result = JSON.stringify({
       call_id: 'c-1',
       kind: 'positions',
@@ -267,10 +263,7 @@ describe('copilotStream ordered task reducer', () => {
     })
     const state = {
       ...createTaskStreamState('task-1', 0),
-      proposals: [
-        base('p-err', 'trader.start', 'pending'),
-        base('p-stop', 'trader.stop', 'pending'),
-      ],
+      proposals: [base('p-err', 'trader.start', 'pending'), base('p-stop', 'trader.stop', 'pending')],
       proposalIds: new Set(['p-err', 'p-stop']),
     }
     const messages: AgentMessage[] = [
@@ -300,12 +293,7 @@ describe('copilotStream ordered task reducer', () => {
         ],
       },
     ]
-    const out = applyTaskStreamStateToMessages(
-      messages,
-      'bot-1',
-      state as never,
-      '12:01'
-    )
+    const out = applyTaskStreamStateToMessages(messages, 'bot-1', state as never, '12:01')
     const pErr = out[0].proposals?.find((p) => p.proposal_id === 'p-err')
     const pStop = out[0].proposals?.find((p) => p.proposal_id === 'p-stop')
     expect(pErr?.errorCode).toBe('PROPOSAL_INTERNAL_ERROR')
@@ -313,9 +301,7 @@ describe('copilotStream ordered task reducer', () => {
     expect(pStop?.status).toBe('confirmed')
     expect(pStop?.stopOutcomeKind).toBe('warning')
     expect(pStop?.stopPolling).toBe(true)
-    expect(formatProposalOutcomeMessage(pStop!, 'en')).toContain(
-      '1 grid cancel(s) pending'
-    )
+    expect(formatProposalOutcomeMessage(pStop!, 'en')).toContain('1 grid cancel(s) pending')
 
     messages[0].proposals![0] = {
       ...messages[0].proposals![0],
@@ -559,36 +545,20 @@ describe('copilotStream call_id correlation preservation', () => {
     ids.forEach((id, i) => {
       live = applyTaskEvent(
         live,
-        ev(
-          i * 2 + 1,
-          'tool_granted',
-          JSON.stringify({ call_id: id, kind: 'positions', state: 'running' })
-        )
+        ev(i * 2 + 1, 'tool_granted', JSON.stringify({ call_id: id, kind: 'positions', state: 'running' }))
       )
       live = applyTaskEvent(
         live,
         ev(
           i * 2 + 2,
           'tool_result',
-          JSON.stringify({
-            call_id: id,
-            kind: 'positions',
-            state: i === 1 ? 'failed' : 'completed',
-          })
+          JSON.stringify({ call_id: id, kind: 'positions', state: i === 1 ? 'failed' : 'completed' })
         )
       )
     })
     live = applyTaskEvent(
       live,
-      ev(
-        20,
-        'tool_result',
-        JSON.stringify({
-          call_id: uuidA,
-          kind: 'positions',
-          state: 'completed',
-        })
-      )
+      ev(20, 'tool_result', JSON.stringify({ call_id: uuidA, kind: 'positions', state: 'completed' }))
     )
     expect(live.toolOrder).toEqual(ids)
 
@@ -618,10 +588,7 @@ describe('copilotStream call_id correlation preservation', () => {
     expect(merged.toolsByCallId[hexA].call_id).toBe(hexA)
     expect(merged.toolsByCallId[hexB].call_id).toBe(hexB)
 
-    const reloaded = applyTaskSnapshot(
-      createTaskStreamState('task-1', 0),
-      frame
-    )
+    const reloaded = applyTaskSnapshot(createTaskStreamState('task-1', 0), frame)
     expect(reloaded.toolOrder).toEqual(ids)
     expect(Object.keys(reloaded.toolsByCallId).sort()).toEqual([...ids].sort())
   })

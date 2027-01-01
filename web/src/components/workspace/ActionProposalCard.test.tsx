@@ -108,9 +108,7 @@ describe('ActionProposalCard', () => {
             after: '10',
           },
         ],
-        warnings: [
-          { code: 'large_order_review', params: { notional: '25000' } },
-        ],
+        warnings: [{ code: 'large_order_review', params: { notional: '25000' } }],
         options: [
           {
             key: 'confirm_large',
@@ -287,13 +285,11 @@ describe('ActionProposalCard', () => {
 
     expect(selectTrigger).toHaveTextContent('Alpha')
     expect(
-      within(screen.getByTestId('action-proposal-card-prop-a1')).queryByText(
-        /Bound target/
-      )
+      within(
+        screen.getByTestId('action-proposal-card-prop-a1')
+      ).queryByText(/Bound target/)
     ).toBeNull()
-    fireEvent.click(
-      screen.getByRole('button', { name: /Fork independent strategy/i })
-    )
+    fireEvent.click(screen.getByRole('button', { name: /Fork independent strategy/i }))
     await waitFor(() =>
       expect(onResolve).toHaveBeenCalledWith(
         expect.objectContaining({ proposal_id: 'prop-a1' }),
@@ -518,7 +514,7 @@ describe('ActionProposalCard', () => {
           { key: 'apply_shared', style: 'danger' },
           {
             key: 'fork_for_trader',
-            style: 'primary',
+              style: 'primary',
           },
           { key: 'cancel', style: 'secondary' },
         ],
@@ -534,8 +530,12 @@ describe('ActionProposalCard', () => {
 
     fireEvent.click(trigger)
     const listbox = screen.getByRole('listbox')
-    expect(within(listbox).getByText('DupAlpha · Stopped')).toBeInTheDocument()
-    expect(within(listbox).getByText('DupAlpha · Running')).toBeInTheDocument()
+    expect(
+      within(listbox).getByText('DupAlpha · Stopped')
+    ).toBeInTheDocument()
+    expect(
+      within(listbox).getByText('DupAlpha · Running')
+    ).toBeInTheDocument()
     expect(within(listbox).getByText('UniqueGamma')).toBeInTheDocument()
     expect(listbox.textContent).not.toContain('uhta35-')
   })
@@ -606,9 +606,7 @@ describe('T10 AC-02 card business structure', () => {
       const card = screen.getByTestId(`action-proposal-card-${uuidProposal}`)
       expect(card).toHaveTextContent(zhFragment)
       expect(card).toHaveTextContent(target)
-      expect(
-        (card.textContent?.match(new RegExp(target, 'g')) ?? []).length
-      ).toBe(1)
+      expect((card.textContent?.match(new RegExp(target, 'g')) ?? []).length).toBe(1)
       expect(card.textContent).not.toContain('STALE_STORED_TITLE')
       expect(card.textContent).not.toContain('STALE_STORED_SUMMARY')
       expect(card.textContent?.toLowerCase()).not.toContain(kind.toLowerCase())
@@ -682,26 +680,13 @@ describe('T10 AC-02 card business structure', () => {
 
   it('maps dotted fields, localizes enums, preserves numeric precision and shows Not captured for empty values', () => {
     const diff = [
-      {
-        field: 'risk_control.max_margin_usage',
-        before: '0.5',
-        after: '0.8',
-        unit: '%',
-      },
+      { field: 'risk_control.max_margin_usage', before: '0.5', after: '0.8', unit: '%' },
       { field: 'is_cross_margin', before: 'cross', after: 'isolated' },
       { field: 'is_running', before: 'true', after: 'false' },
       { field: 'position_side', before: 'long', after: 'short' },
       { field: 'stop_loss', before: '', after: '3010.125' },
-      {
-        field: 'custom_unknown_tech_field',
-        before: '',
-        after: 'mystery_internal_enum',
-      },
-      {
-        field: 'totally_unknown_field_xyz',
-        before: 'Momentum',
-        after: 'Momentum v2',
-      },
+      { field: 'custom_unknown_tech_field', before: '', after: 'mystery_internal_enum' },
+      { field: 'totally_unknown_field_xyz', before: 'Momentum', after: 'Momentum v2' },
     ]
     const p = makeProposal({
       diff: diff.map((d) => ({
@@ -780,10 +765,7 @@ describe('T10 AC-02 card business structure', () => {
           { code: 'protection_replace_full', params: { symbol: 'ETHUSDT' } },
           { code: 'protection_replace_full', params: { symbol: 'ETHUSDT' } },
         ],
-        options: [
-          { key: 'confirm_large', style: 'primary' },
-          { key: 'cancel' },
-        ],
+        options: [{ key: 'confirm_large', style: 'primary' }, { key: 'cancel' }],
       }),
     })
     const card = screen.getByTestId('action-proposal-card-prop-a1')
@@ -795,9 +777,7 @@ describe('T10 AC-02 card business structure', () => {
     expect(boxes).toHaveLength(1)
     expect(within(boxes[0]).getAllByRole('listitem')).toHaveLength(1)
     expect(card.textContent?.match(/先撤销/g)?.length ?? 0).toBe(1)
-    expect(card.textContent).not.toContain(
-      'cancel_all_partial_and_replace_full'
-    )
+    expect(card.textContent).not.toContain('cancel_all_partial_and_replace_full')
     expect(card.textContent).not.toContain('protection_impact')
 
     renderCard({
@@ -817,17 +797,16 @@ describe('T10 AC-02 card business structure', () => {
           },
         ],
         warnings: [{ code: 'protection_replace_full', params: {} }],
-        options: [
-          { key: 'confirm_large', style: 'primary' },
-          { key: 'cancel' },
-        ],
+        options: [{ key: 'confirm_large', style: 'primary' }, { key: 'cancel' }],
       }),
     })
     const enCard = screen.getByTestId('action-proposal-card-prop-en-tp')
     expect(enCard.textContent).toContain('0.64')
     expect(enCard.textContent).toContain('1.285')
     expect(enCard.textContent).toContain('3128.4')
-    expect(enCard.textContent?.match(/cancelled first/gi)?.length ?? 0).toBe(1)
+    expect(
+      enCard.textContent?.match(/cancelled first/gi)?.length ?? 0
+    ).toBe(1)
   })
 
   it('shows affected traders only for multi-object or non-focus scope and never renders trader IDs', () => {
@@ -850,9 +829,7 @@ describe('T10 AC-02 card business structure', () => {
         onResolve={vi.fn()}
       />
     )
-    expect(
-      within(card).getByTestId('proposal-affected-traders')
-    ).toHaveTextContent('Alpha')
+    expect(within(card).getByTestId('proposal-affected-traders')).toHaveTextContent('Alpha')
 
     rerender(
       <ActionProposalCard
@@ -862,20 +839,14 @@ describe('T10 AC-02 card business structure', () => {
         onResolve={vi.fn()}
       />
     )
-    expect(
-      within(card).getByTestId('proposal-affected-traders')
-    ).toBeInTheDocument()
+    expect(within(card).getByTestId('proposal-affected-traders')).toBeInTheDocument()
 
     rerender(
       <ActionProposalCard
         proposal={makeProposal({
           affected_traders: [
             ...oneAlpha,
-            {
-              trader_id: 'tr-alpha',
-              trader_name: 'Alpha duplicate id',
-              is_running: true,
-            },
+            { trader_id: 'tr-alpha', trader_name: 'Alpha duplicate id', is_running: true },
           ],
         })}
         focusContext={focusAlpha}
@@ -889,18 +860,8 @@ describe('T10 AC-02 card business structure', () => {
       <ActionProposalCard
         proposal={makeProposal({
           affected_traders: [
-            {
-              trader_id: 'uuid-1111-alpha',
-              trader_name: 'SameName',
-              is_running: true,
-              runtime_status: 'running',
-            },
-            {
-              trader_id: 'uuid-2222-beta',
-              trader_name: 'SameName',
-              is_running: false,
-              runtime_status: 'stopped',
-            },
+            { trader_id: 'uuid-1111-alpha', trader_name: 'SameName', is_running: true, runtime_status: 'running' },
+            { trader_id: 'uuid-2222-beta', trader_name: 'SameName', is_running: false, runtime_status: 'stopped' },
           ],
         })}
         focusContext={{ view_mode: 'overview' }}
@@ -940,10 +901,7 @@ describe('T10 AC-02 card business structure', () => {
             code: 'strategy_running_version_hold',
             params: { trader_name: '交易员乙' },
           },
-          {
-            code: 'mystery_warning_code_xyz',
-            params: { raw: 'secret-param-value' },
-          },
+          { code: 'mystery_warning_code_xyz', params: { raw: 'secret-param-value' } },
         ],
       }),
     })
@@ -967,7 +925,9 @@ describe('T10 AC-02 card business structure', () => {
             { code: 'initial_balance_reset', params: {} },
             { code: 'PROPOSAL_STALE', params: {} },
           ],
-          resolutionWarnings: [{ code: 'initial_balance_reset', params: {} }],
+          resolutionWarnings: [
+            { code: 'initial_balance_reset', params: {} },
+          ],
         })}
         focusContext={focusAlpha}
         language="zh"
@@ -1025,11 +985,7 @@ describe('T10 AC-02 card business structure', () => {
         proposal={makeProposal({
           options: [
             { key: 'apply_shared', style: 'primary' },
-            {
-              key: 'fork_for_trader',
-              style: 'primary',
-              target_trader_id: 'tr-alpha',
-            },
+            { key: 'fork_for_trader', style: 'primary', target_trader_id: 'tr-alpha' },
             { key: 'confirm', style: 'primary' },
             { key: 'cancel' },
           ],
@@ -1040,12 +996,8 @@ describe('T10 AC-02 card business structure', () => {
       />
     )
     const buttons = within(card).getAllByRole('button')
-    expect(
-      buttons.filter((b) => b.getAttribute('data-variant') === 'default')
-    ).toHaveLength(1)
-    expect(
-      buttons.filter((b) => b.getAttribute('data-variant') === 'outline')
-    ).toHaveLength(1)
+    expect(buttons.filter((b) => b.getAttribute('data-variant') === 'default')).toHaveLength(1)
+    expect(buttons.filter((b) => b.getAttribute('data-variant') === 'outline')).toHaveLength(1)
   })
 
   it('does not preselect first fork target without focus match, disables fork until selected, and pins selection across language/focus', async () => {
@@ -1075,9 +1027,7 @@ describe('T10 AC-02 card business structure', () => {
     const trigger = within(card).getByTestId('proposal-fork-target-prop-a1')
     expect(trigger).toHaveTextContent('请选择交易员')
     expect(trigger).not.toHaveTextContent('AlphaOne')
-    const forkButton = within(card).getByRole('button', {
-      name: /复制独立策略/,
-    })
+    const forkButton = within(card).getByRole('button', { name: /复制独立策略/ })
     expect(forkButton).toBeDisabled()
     fireEvent.click(forkButton)
     expect(onResolve).not.toHaveBeenCalled()
@@ -1100,9 +1050,7 @@ describe('T10 AC-02 card business structure', () => {
     expect(card.textContent).not.toContain('tr-first-111')
     expect(card.textContent).not.toContain('tr-second-222')
 
-    fireEvent.click(
-      within(card).getByRole('button', { name: /Fork independent strategy/ })
-    )
+    fireEvent.click(within(card).getByRole('button', { name: /Fork independent strategy/ }))
     await waitFor(() =>
       expect(onResolve).toHaveBeenCalledWith(
         expect.objectContaining({ proposal_id: 'prop-a1' }),
@@ -1114,16 +1062,10 @@ describe('T10 AC-02 card business structure', () => {
 
   it('blocks confirmation for missing target_name, missing trade price, unknown status, and expiry while positive trade passes', () => {
     const onResolve = vi.fn().mockResolvedValue(undefined)
-    const cases: Array<{
-      name: string
-      overrides: Partial<Parameters<typeof makeProposal>[0]>
-    }> = [
+    const cases: Array<{ name: string; overrides: Partial<Parameters<typeof makeProposal>[0]> }> = [
       {
         name: 'blank target_name',
-        overrides: {
-          target_name: '   ',
-          diff: [{ field: 'leverage', before: '3', after: '5' }],
-        },
+        overrides: { target_name: '   ', diff: [{ field: 'leverage', before: '3', after: '5' }] },
       },
       {
         name: 'trade update_take_profit without target price',
@@ -1159,9 +1101,7 @@ describe('T10 AC-02 card business structure', () => {
       )
       const card = screen.getByTestId(`action-proposal-card-${pid}`)
       expect(
-        within(card).queryByRole('button', {
-          name: /确认执行|全部修改|复制独立策略/,
-        }),
+        within(card).queryByRole('button', { name: /确认执行|全部修改|复制独立策略/ }),
         item.name
       ).toBeNull()
       expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
@@ -1183,7 +1123,9 @@ describe('T10 AC-02 card business structure', () => {
         options: [{ key: 'confirm' }, { key: 'cancel' }],
       }),
     })
-    expect(screen.getByRole('button', { name: '确认执行' })).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: '确认执行' })
+    ).toBeEnabled()
   })
 
   it('never renders raw type codes, UUIDs, 数据依据, or normal success stage/operation/order ids', () => {
@@ -1240,9 +1182,7 @@ describe('T10 AC-02 card business structure', () => {
     ]) {
       expect(card.textContent).not.toContain(forbidden)
     }
-    expect(
-      within(card).queryByRole('button', { name: /Details|详情/ })
-    ).toBeNull()
+    expect(within(card).queryByRole('button', { name: /Details|详情/ })).toBeNull()
   })
 })
 
@@ -1396,9 +1336,7 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
     const card = screen.getByTestId('action-proposal-card-prop-secret-id-999')
     expect(card.textContent).toContain('失败')
     expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
-    expect(
-      within(card).queryByRole('button', { name: /确认执行|取消/ })
-    ).toBeNull()
+    expect(within(card).queryByRole('button', { name: /确认执行|取消/ })).toBeNull()
 
     const toggle = within(card).getByRole('button', { name: '详情' })
     expect(toggle).toHaveAttribute('type', 'button')
@@ -1430,12 +1368,14 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
     )
     const enToggle = within(card).getByRole('button', { name: 'Details' })
     expect(enToggle).toHaveAttribute('aria-expanded', 'true')
-    expect(
-      Array.from(card.querySelectorAll('dt')).map((el) => el.textContent)
-    ).toEqual(['Error code', 'Operation ID'])
-    expect(
-      Array.from(card.querySelectorAll('dd')).map((el) => el.textContent)
-    ).toEqual(['ACCOUNT_BUSY', 'op-safe_123'])
+    expect(Array.from(card.querySelectorAll('dt')).map((el) => el.textContent)).toEqual([
+      'Error code',
+      'Operation ID',
+    ])
+    expect(Array.from(card.querySelectorAll('dd')).map((el) => el.textContent)).toEqual([
+      'ACCOUNT_BUSY',
+      'op-safe_123',
+    ])
 
     fireEvent.click(enToggle)
     expect(enToggle).toHaveAttribute('aria-expanded', 'false')
@@ -1444,10 +1384,7 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
   })
 
   it.each([
-    [
-      'normal pending with operationId',
-      { status: 'pending', operationId: 'op-hide-1' },
-    ],
+    ['normal pending with operationId', { status: 'pending', operationId: 'op-hide-1' }],
     [
       'normal confirmed with operationId',
       { status: 'confirmed', stage: 'saved', operationId: 'op-hide-2' },
@@ -1487,7 +1424,8 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
       },
     ],
   ])('renders no Details button for %s', (_name, overrides) => {
-    const pid = (overrides as { proposal_id?: string }).proposal_id ?? 'prop-a1'
+    const pid =
+      (overrides as { proposal_id?: string }).proposal_id ?? 'prop-a1'
     renderCard({
       proposal: makeProposal({
         ...overrides,
@@ -1497,9 +1435,9 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
     expect(
       screen.queryByRole('button', { name: /^(详情|Details)$/ })
     ).toBeNull()
-    expect(
-      screen.getByTestId(`action-proposal-card-${pid}`).textContent
-    ).not.toContain('start failed: gate refused')
+    expect(screen.getByTestId(`action-proposal-card-${pid}`).textContent).not.toContain(
+      'start failed: gate refused'
+    )
   })
 
   it('details renders only operationId row when code absent and never leaks dirty strings in body', () => {
@@ -1513,12 +1451,12 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
     })
     let card = screen.getByTestId('action-proposal-card-prop-a1')
     fireEvent.click(within(card).getByRole('button', { name: 'Details' }))
-    expect(
-      Array.from(card.querySelectorAll('dt')).map((el) => el.textContent)
-    ).toEqual(['Operation ID'])
-    expect(
-      Array.from(card.querySelectorAll('dd')).map((el) => el.textContent)
-    ).toEqual(['op_only_1'])
+    expect(Array.from(card.querySelectorAll('dt')).map((el) => el.textContent)).toEqual([
+      'Operation ID',
+    ])
+    expect(Array.from(card.querySelectorAll('dd')).map((el) => el.textContent)).toEqual([
+      'op_only_1',
+    ])
     fireEvent.click(within(card).getByRole('button', { name: 'Details' }))
     expect(
       within(card).getByRole('button', { name: 'Details' })
@@ -1538,12 +1476,12 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
     card = screen.getByTestId('action-proposal-card-prop-a1')
     expect(card.textContent).not.toContain('MODEL_RATE_LIMITED')
     fireEvent.click(within(card).getByRole('button', { name: '详情' }))
-    expect(
-      Array.from(card.querySelectorAll('dt')).map((el) => el.textContent)
-    ).toEqual(['错误码'])
-    expect(
-      Array.from(card.querySelectorAll('dd')).map((el) => el.textContent)
-    ).toEqual(['MODEL_RATE_LIMITED'])
+    expect(Array.from(card.querySelectorAll('dt')).map((el) => el.textContent)).toEqual([
+      '错误码',
+    ])
+    expect(Array.from(card.querySelectorAll('dd')).map((el) => el.textContent)).toEqual([
+      'MODEL_RATE_LIMITED',
+    ])
     expect(card.textContent).toContain('请求受限')
   })
 
@@ -1566,15 +1504,9 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
       language: 'zh',
       proposal: makeProposal({ status: 'confirmed' }),
     })
-    expect(screen.getByTestId('proposal-status-badge')).toHaveTextContent(
-      '已确认'
-    )
-    expect(screen.getByTestId('proposal-status-badge').textContent).not.toBe(
-      '已执行'
-    )
-    expect(screen.getByTestId('proposal-status-badge').textContent).not.toBe(
-      '已成交'
-    )
+    expect(screen.getByTestId('proposal-status-badge')).toHaveTextContent('已确认')
+    expect(screen.getByTestId('proposal-status-badge').textContent).not.toBe('已执行')
+    expect(screen.getByTestId('proposal-status-badge').textContent).not.toBe('已成交')
 
     rerender(
       <ActionProposalCard
@@ -1584,9 +1516,7 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
         onResolve={vi.fn()}
       />
     )
-    expect(screen.getByTestId('proposal-status-badge')).toHaveTextContent(
-      'Confirmed'
-    )
+    expect(screen.getByTestId('proposal-status-badge')).toHaveTextContent('Confirmed')
   })
 
   it('pending_verification outcome banner has no success check, unknown filled quantity is never 0, shows verified filled and protection', () => {
@@ -1712,64 +1642,58 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
     'protection_unverified',
     'protection_unprotected',
     'protection_failed_closed',
-  ])(
-    'protection stage %s renders localized warning and mapped emergency stage without raw codes',
-    (stage) => {
-      const { rerender } = renderCard({
-        language: 'zh',
-        proposal: makeProposal({
+  ])('protection stage %s renders localized warning and mapped emergency stage without raw codes', (stage) => {
+    const { rerender } = renderCard({
+      language: 'zh',
+      proposal: makeProposal({
+        action_kind: 'trade.execute',
+        status: 'confirmed',
+        stage,
+        resultPayload: {
+          stage,
+          symbol: 'BTCUSDT',
+          operation_id: 'op-prot-1',
+          order_id: 'ord-prot-1',
+          protection: { status: 'unverified' },
+          emergency_close: { stage: 'not_needed_no_position', order_id: 'em-ord-1' },
+        },
+      }),
+    })
+    const card = screen.getByTestId('action-proposal-card-prop-a1')
+    let banner = within(card).getByTestId('proposal-outcome-banner')
+    expect(banner).toHaveAttribute('role', 'alert')
+    expect(banner.textContent).toContain('保护')
+    expect(banner.textContent).toContain('无剩余持仓需应急平仓')
+    expect(banner.textContent).not.toContain('not_needed_no_position')
+    expect(banner.textContent).not.toContain(stage)
+    expect(card.textContent).not.toContain('op-prot-1')
+    expect(card.textContent).not.toContain('ord-prot-1')
+    expect(card.textContent).not.toContain('em-ord-1')
+    expect(card.querySelector('svg.lucide-check-circle-2')).toBeNull()
+
+    rerender(
+      <ActionProposalCard
+        proposal={makeProposal({
           action_kind: 'trade.execute',
           status: 'confirmed',
           stage,
           resultPayload: {
             stage,
-            symbol: 'BTCUSDT',
-            operation_id: 'op-prot-1',
-            order_id: 'ord-prot-1',
-            protection: { status: 'unverified' },
-            emergency_close: {
-              stage: 'not_needed_no_position',
-              order_id: 'em-ord-1',
-            },
+            emergency_close: { stage: 'not_needed_no_position' },
           },
-        }),
-      })
-      const card = screen.getByTestId('action-proposal-card-prop-a1')
-      let banner = within(card).getByTestId('proposal-outcome-banner')
-      expect(banner).toHaveAttribute('role', 'alert')
-      expect(banner.textContent).toContain('保护')
-      expect(banner.textContent).toContain('无剩余持仓需应急平仓')
-      expect(banner.textContent).not.toContain('not_needed_no_position')
-      expect(banner.textContent).not.toContain(stage)
-      expect(card.textContent).not.toContain('op-prot-1')
-      expect(card.textContent).not.toContain('ord-prot-1')
-      expect(card.textContent).not.toContain('em-ord-1')
-      expect(card.querySelector('svg.lucide-check-circle-2')).toBeNull()
-
-      rerender(
-        <ActionProposalCard
-          proposal={makeProposal({
-            action_kind: 'trade.execute',
-            status: 'confirmed',
-            stage,
-            resultPayload: {
-              stage,
-              emergency_close: { stage: 'not_needed_no_position' },
-            },
-          })}
-          focusContext={focusAlpha}
-          language="en"
-          onResolve={vi.fn()}
-        />
-      )
-      banner = within(card).getByTestId('proposal-outcome-banner')
-      expect(banner.textContent).toContain(
-        'No remaining position for emergency close'
-      )
-      expect(banner.textContent.toLowerCase()).toContain('protection')
-      expect(banner.textContent).not.toContain('not_needed_no_position')
-    }
-  )
+        })}
+        focusContext={focusAlpha}
+        language="en"
+        onResolve={vi.fn()}
+      />
+    )
+    banner = within(card).getByTestId('proposal-outcome-banner')
+    expect(banner.textContent).toContain(
+      'No remaining position for emergency close'
+    )
+    expect(banner.textContent.toLowerCase()).toContain('protection')
+    expect(banner.textContent).not.toContain('not_needed_no_position')
+  })
 
   it('not_sent and non-executing prepared show not sent; executing or dispatching show progress without op id', () => {
     for (const [status, stage] of [
@@ -1805,10 +1729,7 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
           status,
           stage,
           operationId: 'op-exec-1',
-          resultPayload: {
-            ...(stage ? { stage } : {}),
-            operation_id: 'op-exec-1',
-          },
+          resultPayload: { ...(stage ? { stage } : {}), operation_id: 'op-exec-1' },
         }),
       })
       const banner = screen.getByTestId('proposal-outcome-banner')
@@ -1907,9 +1828,7 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
         onRecheckProposal={onRecheckProposal}
       />
     )
-    const busyButton = within(card).getByRole('button', {
-      name: /Checking|Re-check/,
-    })
+    const busyButton = within(card).getByRole('button', { name: /Checking|Re-check/ })
     expect(busyButton).toBeDisabled()
     expect(busyButton).toHaveAttribute('aria-busy', 'true')
 
@@ -1921,9 +1840,7 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
         onResolve={vi.fn()}
       />
     )
-    expect(
-      within(card).queryByRole('button', { name: /Re-check|Recheck/ })
-    ).toBeNull()
+    expect(within(card).queryByRole('button', { name: /Re-check|Recheck/ })).toBeNull()
     expect(within(card).queryByRole('button', { name: 'Confirm' })).toBeNull()
   })
 
@@ -2026,14 +1943,7 @@ describe('T10 R2 AC-02 trade size guard and same-name account disambiguation', (
     return { ...r, card }
   }
 
-  function tradeDiff(
-    extra: Array<{
-      field: string
-      before: string
-      after: string
-      unit?: string
-    }>
-  ) {
+  function tradeDiff(extra: Array<{ field: string; before: string; after: string; unit?: string }>) {
     return [
       { field: 'account', before: '', after: '账户甲 · gate · live' },
       { field: 'symbol', before: '', after: 'BTCUSDT' },
@@ -2370,10 +2280,7 @@ describe('T10 R2 AC-02 trade size guard and same-name account disambiguation', (
     ).toBeNull()
   })
 
-  function sharedForkCard(
-    withAccountContexts: boolean,
-    identicalAccountLabel = false
-  ) {
+  function sharedForkCard(withAccountContexts: boolean, identicalAccountLabel = false) {
     const ac: Record<string, { account_label: string }> = identicalAccountLabel
       ? {
           'tr-dup-alpha-1': { account_label: '同名账户（同名）' },
@@ -2388,11 +2295,7 @@ describe('T10 R2 AC-02 trade size guard and same-name account disambiguation', (
       action_kind: 'strategy.update',
       target_name: '同名共用策略',
       diff: [
-        {
-          field: 'ai_config.risk_control.btc_eth_max_leverage',
-          before: '5',
-          after: '7',
-        },
+        { field: 'ai_config.risk_control.btc_eth_max_leverage', before: '5', after: '7' },
       ],
       affected_traders: [
         {
@@ -2431,9 +2334,7 @@ describe('T10 R2 AC-02 trade size guard and same-name account disambiguation', (
     })
     expect(card.textContent).not.toContain('tr-dup-alpha-1')
     expect(card.textContent).not.toContain('tr-dup-beta-2')
-    const trigger = within(card).getByTestId(
-      'proposal-fork-target-prop-shared-fork-r2'
-    )
+    const trigger = within(card).getByTestId('proposal-fork-target-prop-shared-fork-r2')
     expect(trigger.textContent).toContain('请选择交易员')
     const forkBtn = within(card).getByRole('button', { name: /复制独立策略/ })
     expect(forkBtn).toHaveProperty('disabled', true)
@@ -2469,17 +2370,14 @@ describe('T10 R2 AC-02 trade size guard and same-name account disambiguation', (
   it('keeps fork disabled after selection and shows sameNameHint when labels still collide, never calling onResolve', () => {
     for (const mode of ['absent', 'colliding-account'] as const) {
       const onResolve = vi.fn().mockResolvedValue(undefined)
-      const p =
-        mode === 'absent' ? sharedForkCard(false) : sharedForkCard(true, true)
+      const p = mode === 'absent' ? sharedForkCard(false) : sharedForkCard(true, true)
       const { card, unmount } = renderCardWithEl({
         proposal: p,
         focusContext: { view_mode: 'overview' },
         language: 'zh',
         onResolve,
       })
-      const trigger = within(card).getByTestId(
-        'proposal-fork-target-prop-shared-fork-r2'
-      )
+      const trigger = within(card).getByTestId('proposal-fork-target-prop-shared-fork-r2')
       expect(trigger.textContent).toContain('请选择交易员')
       const forkBtn = within(card).getByRole('button', { name: /复制独立策略/ })
       expect(forkBtn).toHaveProperty('disabled', true)
@@ -2510,28 +2408,27 @@ describe('T10 R2 AC-03 wire code and result.operation_id 详情 guard', () => {
   }
 
   function parseFailed(overrides: Record<string, unknown>) {
-    return import('../../lib/api/agent').then(
-      ({ parseActionProposal }) =>
-        parseActionProposal({
-          proposal_id: 'prop-wire-details-r2',
-          action_kind: 'trader.start',
-          target_name: '短线',
-          diff: [{ field: 'is_running', before: 'stopped', after: 'running' }],
-          affected_traders: [],
-          warnings: [],
-          options: [{ key: 'confirm' }, { key: 'cancel' }],
-          expires_at: new Date(Date.now() + 290_000).toISOString(),
-          created_at: new Date(Date.now() - 10_000).toISOString(),
-          status: 'failed',
-          channel: 'web',
-          session_generation: 0,
-          object_type: 'trader',
-          object_id: 'tr-secret-999',
-          object_version: 1,
-          risk: 'high',
-          params: {},
-          ...overrides,
-        })! as MessageActionProposal
+    return import('../../lib/api/agent').then(({ parseActionProposal }) =>
+      parseActionProposal({
+        proposal_id: 'prop-wire-details-r2',
+        action_kind: 'trader.start',
+        target_name: '短线',
+        diff: [{ field: 'is_running', before: 'stopped', after: 'running' }],
+        affected_traders: [],
+        warnings: [],
+        options: [{ key: 'confirm' }, { key: 'cancel' }],
+        expires_at: new Date(Date.now() + 290_000).toISOString(),
+        created_at: new Date(Date.now() - 10_000).toISOString(),
+        status: 'failed',
+        channel: 'web',
+        session_generation: 0,
+        object_type: 'trader',
+        object_id: 'tr-secret-999',
+        object_version: 1,
+        risk: 'high',
+        params: {},
+        ...overrides,
+      })! as MessageActionProposal
     )
   }
 
@@ -2567,9 +2464,10 @@ describe('T10 R2 AC-03 wire code and result.operation_id 详情 guard', () => {
         onResolve={vi.fn()}
       />
     )
-    expect(
-      within(card).getByRole('button', { name: 'Details' })
-    ).toHaveAttribute('aria-expanded', 'true')
+    expect(within(card).getByRole('button', { name: 'Details' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
     expect(card.textContent).toContain('Error code')
     expect(card.textContent).toContain('ACCOUNT_BUSY')
     expect(card.textContent).toContain('op-1')
@@ -2596,10 +2494,7 @@ describe('T10 R2 AC-03 wire code and result.operation_id 详情 guard', () => {
         code: badCode,
         result: { stage: 'failed', operation_id: '../etc/passwd' },
       })
-      const { card, unmount } = renderCardWithEl({
-        proposal: p,
-        language: 'zh',
-      })
+      const { card, unmount } = renderCardWithEl({ proposal: p, language: 'zh' })
       expect(
         within(card).queryByRole('button', { name: /详情|Details/ })
       ).toBeNull()

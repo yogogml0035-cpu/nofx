@@ -1,13 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  act,
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { ActionProposalCard } from './ActionProposalCard'
 import { ToolTraceBar } from './ToolTraceBar'
 import { useCopilotChat } from './useCopilotChat'
@@ -19,23 +11,14 @@ import {
   formatCardDiffFieldLabel,
   formatCardDiffValue,
 } from './proposalV2Labels'
-import type {
-  ActionProposal,
-  MessageActionProposal,
-  ProposalWarning,
-} from '../../types'
+import type { ActionProposal, MessageActionProposal, ProposalWarning } from '../../types'
 
 const h = vi.hoisted(() => ({
   user: { id: 'u-1', email: 'a@b.c' } as { id: string; email: string } | null,
 }))
 
 vi.mock('../../contexts/AuthContext', () => ({
-  useAuth: () => ({
-    user: h.user,
-    token: h.user ? 'tok' : null,
-    isLoading: false,
-    logout: vi.fn(),
-  }),
+  useAuth: () => ({ user: h.user, token: h.user ? 'tok' : null, isLoading: false, logout: vi.fn() }),
 }))
 
 vi.mock('../../lib/api', () => ({
@@ -55,24 +38,16 @@ vi.mock('../../lib/api', () => ({
 
 import { api } from '../../lib/api'
 
-const focus = {
-  view_mode: 'trader' as const,
-  trader_id: 'tr-1',
-  trader_name: '短线Alpha',
-}
+const focus = { view_mode: 'trader' as const, trader_id: 'tr-1', trader_name: '短线Alpha' }
 
-function cardV2(
-  overrides: Record<string, unknown> = {}
-): MessageActionProposal {
+function cardV2(overrides: Record<string, unknown> = {}): MessageActionProposal {
   return {
     proposal_id: 'prop-ui-1',
     action_kind: 'trader.start',
     target_name: '短线Alpha',
     diff: [{ field: 'leverage', before: '3', after: '5' }],
     affected_traders: [],
-    warnings: [
-      { code: 'create_does_not_start', params: {} },
-    ] as ProposalWarning[],
+    warnings: [{ code: 'create_does_not_start', params: {} }] as ProposalWarning[],
     options: [
       { key: 'confirm', style: 'primary' },
       { key: 'cancel', style: 'secondary' },
@@ -103,29 +78,15 @@ beforeEach(() => {
     hydrated: false,
     streamController: null,
   })
-  vi.mocked(api.getStopContext)
-    .mockReset()
-    .mockRejectedValue(new Error('no preview'))
+  vi.mocked(api.getStopContext).mockReset().mockRejectedValue(new Error('no preview'))
   vi.mocked(api.getStopOperation).mockReset()
-  vi.mocked(api.getAgentSession)
-    .mockReset()
-    .mockResolvedValue({ session_version: 0, channel: 'web', tasks: [] })
-  vi.mocked(api.createAgentTask).mockReset().mockResolvedValue({
-    task_id: 'task-1',
-    state: 'queued',
-    session_version: 0,
-  })
-  vi.mocked(api.subscribeAgentTaskEvents)
-    .mockReset()
-    .mockResolvedValue(undefined)
+  vi.mocked(api.getAgentSession).mockReset().mockResolvedValue({ session_version: 0, channel: 'web', tasks: [] })
+  vi.mocked(api.createAgentTask).mockReset().mockResolvedValue({ task_id: 'task-1', state: 'queued', session_version: 0 })
+  vi.mocked(api.subscribeAgentTaskEvents).mockReset().mockResolvedValue(undefined)
   vi.mocked(api.getAgentTaskEvents).mockReset()
   vi.mocked(api.confirmAgentProposal).mockReset()
   vi.mocked(api.cancelAgentProposal).mockReset()
-  vi.mocked(api.clearAgentSession).mockReset().mockResolvedValue({
-    cleared: true,
-    session_version: 1,
-    cancelled_tasks: 0,
-  })
+  vi.mocked(api.clearAgentSession).mockReset().mockResolvedValue({ cleared: true, session_version: 1, cancelled_tasks: 0 })
 })
 
 describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch', () => {
@@ -134,12 +95,7 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
     vi.stubGlobal('fetch', fetchSpy)
     const p = cardV2()
     const { rerender } = render(
-      <ActionProposalCard
-        proposal={p}
-        focusContext={focus}
-        language="zh"
-        onResolve={vi.fn()}
-      />
+      <ActionProposalCard proposal={p} focusContext={focus} language="zh" onResolve={vi.fn()} />
     )
     const card = screen.getByTestId('action-proposal-card-prop-ui-1')
     expect(card).toHaveTextContent('确认启动交易员')
@@ -149,12 +105,7 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
     expect(card.textContent).not.toContain('trader.start')
 
     rerender(
-      <ActionProposalCard
-        proposal={p}
-        focusContext={focus}
-        language="en"
-        onResolve={vi.fn()}
-      />
+      <ActionProposalCard proposal={p} focusContext={focus} language="en" onResolve={vi.fn()} />
     )
     expect(card).toHaveTextContent('Confirm starting trader')
     expect(card).toHaveTextContent('短线Alpha')
@@ -180,10 +131,7 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
 
     rerender(
       <ActionProposalCard
-        proposal={cardV2({
-          status: 'pending',
-          options: [{ key: 'mystery_option' }],
-        } as never)}
+        proposal={cardV2({ status: 'pending', options: [{ key: 'mystery_option' }] } as never)}
         focusContext={focus}
         language="en"
         onResolve={vi.fn()}
@@ -198,19 +146,10 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
       status: 'failed',
       code: 'ACCOUNT_BUSY',
       params: { occupant_name: '长线', with_positions: true },
-      result: {
-        code: 'ACCOUNT_BUSY',
-        stage: 'failed',
-        error: 'raw-ish legacy sentence',
-      },
+      result: { code: 'ACCOUNT_BUSY', stage: 'failed', error: 'raw-ish legacy sentence' },
     })
     const { rerender } = render(
-      <ActionProposalCard
-        proposal={p}
-        focusContext={focus}
-        language="zh"
-        onResolve={vi.fn()}
-      />
+      <ActionProposalCard proposal={p} focusContext={focus} language="zh" onResolve={vi.fn()} />
     )
     const card = screen.getByTestId('action-proposal-card-prop-ui-1')
     expect(card).toHaveTextContent('长线')
@@ -218,9 +157,7 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
     expect(card).not.toHaveTextContent('请先停止')
     expect(card).not.toHaveTextContent('raw-ish legacy sentence')
     expect(card.innerHTML).not.toContain('occupant_owner_user_id')
-    expect(
-      within(card).queryByRole('button', { name: /Confirm|确认|Cancel|取消/ })
-    ).toBeNull()
+    expect(within(card).queryByRole('button', { name: /Confirm|确认|Cancel|取消/ })).toBeNull()
     expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
     for (const b of within(card).queryAllByRole('button')) {
       expect(b).toHaveTextContent('详情')
@@ -228,12 +165,7 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
     expect(card).not.toHaveTextContent('Expires at')
 
     rerender(
-      <ActionProposalCard
-        proposal={p}
-        focusContext={focus}
-        language="en"
-        onResolve={vi.fn()}
-      />
+      <ActionProposalCard proposal={p} focusContext={focus} language="en" onResolve={vi.fn()} />
     )
     expect(card).toHaveTextContent('长线')
     expect(card).toHaveTextContent('open positions')
@@ -289,10 +221,7 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
           status: 'failed',
           code: 'delivery_unconfirmed',
           params: {},
-          result: {
-            stage: 'delivery_unconfirmed',
-            code: 'delivery_unconfirmed',
-          },
+          result: { stage: 'delivery_unconfirmed', code: 'delivery_unconfirmed' },
         })}
         focusContext={focus}
         language="zh"
@@ -309,11 +238,7 @@ describe('T08 ToolTraceBar v2 kind grouping, failure badges and language switch'
     const tools = [
       { call_id: 'call-aaa', kind: 'positions', state: 'completed' },
       { call_id: 'call-bbb', kind: 'positions', state: 'failed' },
-      {
-        call_id: 'call-ccc',
-        kind: 'weird_unregistered_tool_xyz',
-        state: 'unknown',
-      },
+      { call_id: 'call-ccc', kind: 'weird_unregistered_tool_xyz', state: 'unknown' },
     ] as never
     const { rerender } = render(
       <ToolTraceBar toolCalls={tools} language="zh" />
@@ -364,15 +289,7 @@ describe('T08 useCopilotChat language switch isolation and structured error reco
           onConsumePendingAsk: vi.fn(),
           onRefreshScopes: vi.fn(),
           language: props.language,
-          models: [
-            {
-              id: 'm1',
-              name: 'M1',
-              provider: 'openai',
-              enabled: true,
-              usable: true,
-            },
-          ],
+          models: [{ id: 'm1', name: 'M1', provider: 'openai', enabled: true, usable: true }],
           modelsState: 'loaded',
         }),
       { initialProps: { language: initialLanguage } }
@@ -382,9 +299,7 @@ describe('T08 useCopilotChat language switch isolation and structured error reco
   it('toggling language triggers ZERO session re-fetches and keeps target/expires/free text/draft intact', async () => {
     const { result, rerender } = renderChat('zh')
     await waitFor(() => expect(api.getAgentSession).toHaveBeenCalledTimes(1))
-    await waitFor(() =>
-      expect(useAgentChatStore.getState().hydrated).toBe(true)
-    )
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
 
     act(() => {
       useAgentChatStore.getState().setDraftText('未发送的草稿文字')
@@ -406,40 +321,26 @@ describe('T08 useCopilotChat language switch isolation and structured error reco
     })
     expect(api.getAgentSession).toHaveBeenCalledTimes(1)
     expect(useAgentChatStore.getState().draftText).toBe('未发送的草稿文字')
-    expect(useAgentChatStore.getState().messages[0].text).toBe(
-      '自由回答原文 Keep free text verbatim'
+    expect(useAgentChatStore.getState().messages[0].text).toBe('自由回答原文 Keep free text verbatim')
+    expect(useAgentChatStore.getState().messages[0].proposals?.[0].target_name).toBe('短线Alpha')
+    expect(useAgentChatStore.getState().messages[0].proposals?.[0].expires_at).toBe(
+      '2099-01-01T00:05:00Z'
     )
-    expect(
-      useAgentChatStore.getState().messages[0].proposals?.[0].target_name
-    ).toBe('短线Alpha')
-    expect(
-      useAgentChatStore.getState().messages[0].proposals?.[0].expires_at
-    ).toBe('2099-01-01T00:05:00Z')
   })
 
   it('bare PROPOSAL_EXECUTION_FAILED keeps status, locks with reconcileRequired, and reconcile re-check keeps lock while server pending', async () => {
     const { result } = renderChat('en')
-    await waitFor(() =>
-      expect(useAgentChatStore.getState().hydrated).toBe(true)
-    )
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
     const p = cardV2()
     act(() => {
       useAgentChatStore.setState({
         activeUserId: 'u-1',
         hydrated: true,
-        messages: [
-          { id: 'b1', role: 'bot', text: '', time: '12:00', proposals: [p] },
-        ],
+        messages: [{ id: 'b1', role: 'bot', text: '', time: '12:00', proposals: [p] }],
       })
     })
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
-      new AgentApiError(
-        'Request failed (500)',
-        500,
-        'PROPOSAL_EXECUTION_FAILED',
-        undefined,
-        {}
-      )
+      new AgentApiError('Request failed (500)', 500, 'PROPOSAL_EXECUTION_FAILED', undefined, {})
     )
     await act(async () => {
       await result.current.handleResolveProposal(p, p.options[0])
@@ -465,31 +366,21 @@ describe('T08 useCopilotChat language switch isolation and structured error reco
 
   it('POSITION_REF_STALE 409 is never misclassified as blanket 409 alreadyResolved', async () => {
     const { result } = renderChat('en')
-    await waitFor(() =>
-      expect(useAgentChatStore.getState().hydrated).toBe(true)
-    )
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
     const p = cardV2()
     act(() => {
       useAgentChatStore.setState({
         activeUserId: 'u-1',
         hydrated: true,
-        messages: [
-          { id: 'b1', role: 'bot', text: '', time: '12:00', proposals: [p] },
-        ],
+        messages: [{ id: 'b1', role: 'bot', text: '', time: '12:00', proposals: [p] }],
       })
     })
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
-      new AgentApiError(
-        'Request failed (409)',
-        409,
-        'POSITION_REF_STALE',
-        undefined,
-        {
-          lifecycle_id: 'lc-1',
-          revision: 1,
-          current_revision: 2,
-        }
-      )
+      new AgentApiError('Request failed (409)', 409, 'POSITION_REF_STALE', undefined, {
+        lifecycle_id: 'lc-1',
+        revision: 1,
+        current_revision: 2,
+      })
     )
     await act(async () => {
       await result.current.handleResolveProposal(p, p.options[0])
@@ -504,14 +395,8 @@ describe('T08 useCopilotChat language switch isolation and structured error reco
 
 describe('T08 no-user memory isolation', () => {
   it('clears in-memory messages/draft and performs zero storage reads/writes when logged out', async () => {
-    localStorage.setItem(
-      'nofxi-agent-chat-draft:u-prev',
-      'previous user secret draft'
-    )
-    localStorage.setItem(
-      'nofxi-agent-chat:u-prev',
-      JSON.stringify([{ id: 'm', text: 'prev' }])
-    )
+    localStorage.setItem('nofxi-agent-chat-draft:u-prev', 'previous user secret draft')
+    localStorage.setItem('nofxi-agent-chat:u-prev', JSON.stringify([{ id: 'm', text: 'prev' }]))
     useAgentChatStore.setState({
       activeUserId: undefined,
       messages: [{ id: 'stale', role: 'bot', text: 'stale', time: '' }],
@@ -540,16 +425,13 @@ describe('T08 no-user memory isolation', () => {
       expect(useAgentChatStore.getState().messages).toEqual([])
       expect(useAgentChatStore.getState().draftText).toBe('')
     })
-    const chatReads = getSpy.mock.calls.filter(([k]) =>
-      String(k).startsWith('nofxi-agent-chat')
-    )
-    const chatWrites = setSpy.mock.calls.filter(([k]) =>
-      String(k).startsWith('nofxi-agent-chat')
-    )
+    const chatReads = getSpy.mock.calls.filter(([k]) => String(k).startsWith('nofxi-agent-chat'))
+    const chatWrites = setSpy.mock.calls.filter(([k]) => String(k).startsWith('nofxi-agent-chat'))
     expect(chatReads).toEqual([])
     expect(chatWrites).toEqual([])
   })
 })
+
 
 describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
   it('switching logged-in user A to user B never exposes A draft or messages and switching to no-user never fetches session', async () => {
@@ -564,35 +446,19 @@ describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
           onConsumePendingAsk: vi.fn(),
           onRefreshScopes: vi.fn(),
           language: props.lang,
-          models: [
-            {
-              id: 'm1',
-              name: 'M1',
-              provider: 'openai',
-              enabled: true,
-              usable: true,
-            },
-          ],
+          models: [{ id: 'm1', name: 'M1', provider: 'openai', enabled: true, usable: true }],
           modelsState: 'loaded',
         }),
       { initialProps: { lang: 'zh' as 'zh' | 'en' } }
     )
-    await waitFor(() =>
-      expect(useAgentChatStore.getState().activeUserId).toBe('u-a')
-    )
+    await waitFor(() => expect(useAgentChatStore.getState().activeUserId).toBe('u-a'))
     expect(useAgentChatStore.getState().draftText).toBe('draft-A-secret')
 
     h.user = { id: 'u-b', email: 'b@x.test' }
     rerender({ lang: 'en' })
-    await waitFor(() =>
-      expect(useAgentChatStore.getState().activeUserId).toBe('u-b')
-    )
-    await waitFor(() =>
-      expect(useAgentChatStore.getState().draftText).toBe('draft-B-own')
-    )
-    expect(useAgentChatStore.getState().draftText).not.toContain(
-      'draft-A-secret'
-    )
+    await waitFor(() => expect(useAgentChatStore.getState().activeUserId).toBe('u-b'))
+    await waitFor(() => expect(useAgentChatStore.getState().draftText).toBe('draft-B-own'))
+    expect(useAgentChatStore.getState().draftText).not.toContain('draft-A-secret')
 
     const callsBeforeLogout = vi.mocked(api.getAgentSession).mock.calls.length
     h.user = null
@@ -604,9 +470,7 @@ describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    expect(vi.mocked(api.getAgentSession).mock.calls.length).toBe(
-      callsBeforeLogout
-    )
+    expect(vi.mocked(api.getAgentSession).mock.calls.length).toBe(callsBeforeLogout)
     expect(result.current.focusDetached).toBe(false)
   })
 
@@ -622,53 +486,24 @@ describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
       expect(labels.formatToolKindLabel('totally_unknown_kind', lang)).toBe(
         labels.formatToolKindLabel('other', lang)
       )
-      const pv2 = (
-        translations[lang] as unknown as {
-          workspace: { proposalV2: Record<string, Record<string, string>> }
-        }
-      ).workspace.proposalV2
+      const pv2 = (translations[lang] as unknown as { workspace: { proposalV2: Record<string, Record<string, string>> } }).workspace.proposalV2
       for (const code of Object.keys(pv2.warnings)) {
         if (code === 'token_budget_notice_observed') continue
         const text = labels.formatProposalWarning(
-          {
-            code,
-            params: {
-              kind: 'trader',
-              field: 'leverage',
-              occupant_name: '长线',
-              trader_name: '短线',
-              other_trader_name: '网格',
-              before: '1',
-              after: '2',
-              notional: '5000',
-              tag: 'm',
-              count: 3,
-              basis: 'observed',
-            },
-          },
+          { code, params: { kind: 'trader', field: 'leverage', occupant_name: '长线', trader_name: '短线', other_trader_name: '网格', before: '1', after: '2', notional: '5000', tag: 'm', count: 3, basis: 'observed' } },
           lang
         )
         expect(text).not.toMatch(/\{[a-z_]+\}/)
       }
       for (const code of Object.keys(pv2.reasons)) {
-        const text = labels.formatProposalReason(
-          code,
-          { occupant_name: '长线' },
-          lang
-        )
+        const text = labels.formatProposalReason(code, { occupant_name: '长线' }, lang)
         expect(text).not.toMatch(/\{[a-z_]+\}/)
       }
       for (const key of Object.keys(pv2.reasonKeys)) {
-        const text = labels.formatProposalReason(
-          'PROPOSAL_EXECUTION_FAILED',
-          { reason_key: key, safe_reason: 'cap exceeded 5%' },
-          lang
-        )
+        const text = labels.formatProposalReason('PROPOSAL_EXECUTION_FAILED', { reason_key: key, safe_reason: 'cap exceeded 5%' }, lang)
         expect(text).not.toMatch(/\{[a-z_]+\}/)
       }
-      expect(
-        labels.formatDiffFieldLabel('totally_unknown_field', lang)
-      ).not.toContain('totally_unknown_field')
+      expect(labels.formatDiffFieldLabel('totally_unknown_field', lang)).not.toContain('totally_unknown_field')
     }
   })
 })
@@ -720,9 +555,9 @@ describe('T10 copilotUi whitelist maps and template completeness', () => {
         expect(
           labels.formatCardOptionLabel(opt, 2, 'Alpha', lang)
         ).not.toContain('{')
-        expect(labels.formatCardOptionDescription(opt, 2, lang)).not.toContain(
-          '{'
-        )
+        expect(
+          labels.formatCardOptionDescription(opt, 2, lang)
+        ).not.toContain('{')
       }
       expect(
         labels.formatCardOptionLabel(
@@ -770,11 +605,7 @@ describe('T10 copilotUi whitelist maps and template completeness', () => {
         for (const params of [richParams, {}]) {
           const text = labels.formatCardErrorReason(
             {
-              ...cardV2({
-                status: 'failed',
-                errorCode: code,
-                reasonParams: params,
-              }),
+              ...cardV2({ status: 'failed', errorCode: code, reasonParams: params }),
             } as never,
             lang
           )
@@ -804,7 +635,9 @@ describe('T10 R2 C9 stage truth under status=failed (buildCardOutcomeView)', () 
           }),
           lang
         )
-        expect(view.title).toBe(t('copilotUi.card.outcome.notSentTitle', lang))
+        expect(view.title).toBe(
+          t('copilotUi.card.outcome.notSentTitle', lang)
+        )
         expect(view.body).toBe(t('copilotUi.card.outcome.notSentBody', lang))
         expect(view.tone).toBe('warning')
         expect(view.tone).not.toBe('success')
@@ -876,17 +709,13 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
     cards: Array<Record<string, unknown>>,
     initialLang: 'zh' | 'en' = 'zh'
   ) {
-    const [
-      { WorkspaceCopilotPanel },
-      { MemoryRouter },
-      { SWRConfig },
-      agentMod,
-    ] = await Promise.all([
-      import('./WorkspaceCopilotPanel'),
-      import('react-router-dom'),
-      import('swr'),
-      import('../../lib/api/agent'),
-    ])
+    const [{ WorkspaceCopilotPanel }, { MemoryRouter }, { SWRConfig }, agentMod] =
+      await Promise.all([
+        import('./WorkspaceCopilotPanel'),
+        import('react-router-dom'),
+        import('swr'),
+        import('../../lib/api/agent'),
+      ])
     const taskId = 'task-1'
     const sseText = sseBody(taskId, cards)
     const fetchMock = vi.fn().mockImplementation((url: unknown) => {
@@ -976,9 +805,7 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
       params: { occupant_name: '长线' },
       result: { stage: 'failed', operation_id: 'op-1' },
     }
-    const { rerender, fetchMock, renderTree } = await renderPanelWithSse([
-      wireCard,
-    ])
+    const { rerender, fetchMock, renderTree } = await renderPanelWithSse([wireCard])
     const card = await screen.findByTestId(
       'action-proposal-card-prop-t10r2-sse-code',
       undefined,
@@ -1047,7 +874,9 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
     )
     expect(card.textContent).toMatch(/未发出|未送达|未发送/)
     expect(card.textContent).not.toContain('已成交')
-    expect(within(card).queryByRole('button', { name: '确认执行' })).toBeNull()
+    expect(
+      within(card).queryByRole('button', { name: '确认执行' })
+    ).toBeNull()
     expect(within(card).queryByRole('button', { name: '取消' })).toBeNull()
     expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
     expect(card.querySelector('svg.lucide-check-circle-2')).toBeNull()
@@ -1067,26 +896,13 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
       status: 'failed',
       code: 'ACCOUNT_BUSY',
       params: { occupant_name: '长线', with_positions: true },
-      result: {
-        code: 'ACCOUNT_BUSY',
-        stage: 'failed',
-        error: 'raw-ish legacy sentence',
-      },
+      result: { code: 'ACCOUNT_BUSY', stage: 'failed', error: 'raw-ish legacy sentence' },
     })
     const { container } = render(
-      <ActionProposalCard
-        proposal={p}
-        focusContext={focus}
-        language="zh"
-        onResolve={onResolve}
-      />
+      <ActionProposalCard proposal={p} focusContext={focus} language="zh" onResolve={onResolve} />
     )
-    const card = container.querySelector(
-      '[data-testid^="action-proposal-card-"]'
-    ) as HTMLElement
-    expect(
-      within(card).queryByRole('button', { name: /Confirm|确认|Cancel|取消/ })
-    ).toBeNull()
+    const card = container.querySelector('[data-testid^="action-proposal-card-"]') as HTMLElement
+    expect(within(card).queryByRole('button', { name: /Confirm|确认|Cancel|取消/ })).toBeNull()
     expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
     const toggle = within(card).getByRole('button', { name: '详情' })
     fireEvent.click(toggle)
