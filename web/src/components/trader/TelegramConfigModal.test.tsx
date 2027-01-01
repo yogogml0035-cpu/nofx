@@ -1,6 +1,7 @@
 import '@/components/ui/test-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -256,5 +257,77 @@ describe('TelegramConfigModal shadcn controls and masked bot token', () => {
     await waitFor(() =>
       expect(api.updateTelegramModel).toHaveBeenCalledWith('m2')
     )
+  })
+})
+
+describe('TelegramConfigModal binding command guidance', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(api.getTelegramConfig).mockResolvedValue(pendingConfig)
+    vi.mocked(api.getModelConfigs).mockResolvedValue([enabledModel])
+  })
+
+  const codeTexts = () =>
+    Array.from(document.querySelectorAll('code')).map((el) => el.textContent)
+
+  it('guides full /start <token> without bare /start code chip in en and zh', async () => {
+    const { unmount } = renderModal()
+    await screen.findByRole('button', { name: /Check Status/i })
+    expect(codeTexts()).not.toContain('/start')
+    expect(
+      screen.getByText('Generate a bind token below and copy the command')
+    ).toBeInTheDocument()
+    const banner = screen.getByText(/Waiting for/)
+    expect(banner.textContent).toContain('/start <token>')
+    expect(banner.textContent).not.toContain('/start...')
+    unmount()
+
+    render(<TelegramConfigModal onClose={() => {}} language="zh" />)
+    await screen.findByRole('button', { name: /检查绑定状态/ })
+    expect(codeTexts()).not.toContain('/start')
+    expect(
+      screen.getByText('点击下方生成绑定令牌并复制命令')
+    ).toBeInTheDocument()
+    const zhBanner = screen.getByText(/等待发送绑定命令/)
+    expect(zhBanner.textContent).toContain('/start <token>')
+    expect(zhBanner.textContent).not.toMatch(/[{}]/)
+  })
+
+  it('noStartReceived toast asks for full /start <token> command in en and zh', async () => {
+    const { unmount } = renderModal()
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Check Status/i })
+    )
+    await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
+    const enMsg = String(vi.mocked(toast.info).mock.calls[0][0])
+    expect(enMsg).toContain('/start <token>')
+    expect(enMsg).not.toMatch(/[{}]/)
+    unmount()
+
+    render(<TelegramConfigModal onClose={() => {}} language="zh" />)
+    fireEvent.click(await screen.findByRole('button', { name: /检查绑定状态/ }))
+    await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(2))
+    const zhMsg = String(vi.mocked(toast.info).mock.calls[1][0])
+    expect(zhMsg).toContain('/start <token>')
+    expect(zhMsg).not.toMatch(/[{}]/)
+  })
+
+  it('hides pending prompts when config becomes bound at step 1', async () => {
+    vi.mocked(api.getTelegramConfig)
+      .mockResolvedValueOnce(pendingConfig)
+      .mockResolvedValueOnce({ ...pendingConfig, is_bound: true })
+    vi.mocked(api.updateTelegramConfig).mockResolvedValue(undefined as never)
+    renderModal()
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Reconfigure Token/i })
+    )
+    fireEvent.change(screen.getByPlaceholderText(TOKEN_PLACEHOLDER), {
+      target: { value: VALID_TOKEN },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
+    await waitFor(() => expect(api.getTelegramConfig).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(screen.queryByRole('button', { name: /Check Status/i })).toBeNull()
+    expect(screen.queryByText(/Waiting for|等待/)).toBeNull()
   })
 })
