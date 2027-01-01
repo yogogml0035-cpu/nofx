@@ -900,11 +900,11 @@ export function StrategyStudioPage() {
                     {tr('strategyType')}
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Button type="button" variant="outline" onClick={() => handleStrategyTypeChange('ai_trading')} disabled={selectedStrategy?.is_default} aria-pressed={!editingConfig.strategy_type || editingConfig.strategy_type === 'ai_trading'} className={`h-auto whitespace-normal p-4 text-left ${!editingConfig.strategy_type || editingConfig.strategy_type === 'ai_trading' ? 'border-primary bg-accent/50' : 'border-border bg-card'}`}>
+                    <Button type="button" variant="outline" onClick={() => handleStrategyTypeChange('ai_trading')} disabled={selectedStrategy?.is_default} aria-pressed={!editingConfig.strategy_type || editingConfig.strategy_type === 'ai_trading'} className={`h-auto flex-col items-start gap-1 whitespace-normal p-4 text-left ${!editingConfig.strategy_type || editingConfig.strategy_type === 'ai_trading' ? 'border-primary bg-accent/50' : 'border-border bg-card'}`}>
                       <span className="block text-sm font-medium text-foreground">{tr('aiTrading')}</span>
                       <span className="mt-1 block text-xs font-normal text-muted-foreground">{tr('aiTradingDesc')}</span>
                     </Button>
-                    <Button type="button" variant="outline" onClick={() => handleStrategyTypeChange('grid_trading')} disabled={selectedStrategy?.is_default} aria-pressed={editingConfig.strategy_type === 'grid_trading'} className={`h-auto whitespace-normal p-4 text-left ${editingConfig.strategy_type === 'grid_trading' ? 'border-primary bg-accent/50' : 'border-border bg-card'}`}>
+                    <Button type="button" variant="outline" onClick={() => handleStrategyTypeChange('grid_trading')} disabled={selectedStrategy?.is_default} aria-pressed={editingConfig.strategy_type === 'grid_trading'} className={`h-auto flex-col items-start gap-1 whitespace-normal p-4 text-left ${editingConfig.strategy_type === 'grid_trading' ? 'border-primary bg-accent/50' : 'border-border bg-card'}`}>
                       <span className="block text-sm font-medium text-foreground">{tr('gridTrading')}</span>
                       <span className="mt-1 block text-xs font-normal text-muted-foreground">{tr('gridTradingDesc')}</span>
                     </Button>

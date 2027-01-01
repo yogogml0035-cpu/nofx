@@ -39,6 +39,7 @@ import { describeModelConfigError } from '../../lib/modelConfigErrors'
 import { confirmToast } from '../../lib/notify'
 import { toast } from 'sonner'
 import type { StartConfirmRequest, StartContextResponse } from '../../types'
+import './ConfigPage.css'
 
 interface AITradersPageProps {
   onTraderSelect?: (traderId: string) => void
