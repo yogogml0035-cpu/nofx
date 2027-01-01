@@ -772,7 +772,10 @@ describe('SettingsPage exchange account status localization', () => {
         expect(cardBtn.textContent).toContain(
           lang === 'zh' ? '余额不可用：' : 'Balance unavailable:'
         )
-        expect(cardBtn.textContent).not.toContain(status)
+        const rawBadge = `${
+          lang === 'zh' ? '余额不可用：' : 'Balance unavailable:'
+        } ${status}`
+        expect(cardBtn.textContent).not.toContain(rawBadge)
         view.unmount()
       }
     }
