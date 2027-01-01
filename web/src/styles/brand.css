@@ -288,37 +288,6 @@ html {
 }
 
 /* Config: common visual language for trading accounts, AI wallets and automation. */
-.nofx-shell .config-page {
-  background: var(--canvas);
-  color: var(--ink);
-  font-family: var(--font-sans);
-  padding: 40px 32px 56px;
-  font-size: 14px;
-}
-.nofx-shell .config-page-heading {
-  max-width: 1600px;
-  margin: 0 auto 32px;
-}
-.nofx-shell .config-page-heading h1 {
-  font-size: 32px;
-  font-weight: 600;
-}
-.nofx-shell .config-page-heading p {
-  font-size: 14px;
-  color: var(--muted);
-}
-.nofx-shell .config-eyebrow {
-  color: var(--brand);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
-.nofx-shell .config-content-heading h2 {
-  font-size: 22px;
-}
-.nofx-shell .config-content-heading p {
-  font-size: 13px;
-  color: var(--muted);
-}
 .nofx-shell .config-card {
   border-color: var(--line);
   border-radius: 16px;
@@ -389,66 +358,12 @@ html {
   background: #edf8f2;
   color: #268058;
 }
-.nofx-shell .config-account-balance {
-  font-size: 12px;
-  margin: 6px 16px 12px;
-  color: var(--muted);
-}
-.nofx-shell .config-account-balance strong {
-  font-size: 27px;
-  color: var(--ink);
-  font-weight: 600;
-  letter-spacing: -0.8px;
-}
-.nofx-shell .config-account-available {
-  color: var(--muted);
-}
-.nofx-shell .config-wallet-info {
-  color: var(--muted);
-  font-size: 12px;
-  padding: 2px 16px 16px;
-}
-.nofx-shell .config-wallet-info strong {
-  font-size: 18px;
-  color: var(--ink);
-}
-.nofx-shell .config-wallet-info code {
-  color: #7c879a;
-}
-.nofx-shell .config-connection-foot {
-  padding: 12px 16px;
-  border-color: var(--line);
-  color: #77859a;
-  background: #f8faff;
-  font-size: 11px;
-}
-.nofx-shell .config-connection-foot button {
-  color: var(--brand);
-  font-size: 12px;
-  font-weight: 500;
-}
 .nofx-shell .config-card > footer {
   font-size: 12px;
   color: var(--muted);
   border-color: var(--line);
   background: #fff;
   padding: 16px 24px;
-}
-.nofx-shell .config-page .config-primary {
-  color: white;
-  background: var(--brand);
-  border-color: var(--brand);
-  border-radius: 9px;
-  padding: 12px 18px;
-  font-size: 13px;
-}
-.nofx-shell .config-refresh {
-  border-color: var(--line);
-  color: #637087;
-  font-size: 12px;
-}
-.nofx-shell .config-page .config-primary:hover {
-  background: var(--brand-hover);
 }
 .nofx-shell .nofx-settings {
   padding-top: 110px;
@@ -800,17 +715,6 @@ html {
 
 .nofx-shell .nofx-strategy-heading {
   width: 100%;
-}
-.nofx-shell .config-next {
-  background: #edf2ff;
-  border-color: #dce6fc;
-}
-.nofx-shell .config-next button {
-  border-color: var(--line);
-  color: var(--ink);
-}
-.nofx-shell .config-next small {
-  color: var(--muted);
 }
 .nofx-nav-language {
   display: inline-flex;
