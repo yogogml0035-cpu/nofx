@@ -1318,13 +1318,36 @@ describe('R2B mobile non-full protection summary', () => {
   for (const lang of ['zh', 'en'] as const) {
     it(`global and lifecycle unreadable sources ${lang} both render in mobile summary`, async () => {
       const { t, buildPositionCoverageDisplay } = await loadHelpers()
-      const pos = { ...healthyPos(), protection_status: 'unreadable' as const, protection_coverage_valid: false }
+      const pos = { ...healthyPos(), stop_loss: 3500, protection_status: 'unreadable' as const, protection_coverage_valid: false }
       const ctx = ctxFor(pos)
+      const fullView = buildPositionCoverageDisplay(pos, { language: lang, lp: ctx.positions[0] })
+      expect(fullView.sl.state).toBe('full')
+      expect(fullView.tp.state).toBe('full')
+      expect(fullView.sl.state).not.toBe('unreadable')
+      expect(fullView.tp.state).not.toBe('unreadable')
       const { unmount } = renderTab({ positions: [pos], startContext: ctx, language: lang })
-      let box = screen.getByTestId('mobile-shortfall-box')
-      assertBadge(within(box).getByTestId('sl-gap-mobile'), t('workspace.positions.coverage.slUnreadable', lang))
-      assertBadge(within(box).getByTestId('tp-shortfall-mobile'), t('workspace.positions.coverage.tpUnreadable', lang))
+      expect(screen.queryByTestId('sl-gap-mobile')).toBeNull()
+      expect(screen.queryByTestId('mobile-shortfall-box')).toBeNull()
+      expect(screen.queryByText(t('workspace.positions.coverage.slUnreadable', lang))).toBeNull()
+      expect(screen.queryByText(t('workspace.positions.coverage.slFull', lang))).not.toBeNull()
+      expect(screen.queryByText(t('workspace.positions.coverage.tpFull', lang))).not.toBeNull()
       unmount()
+      const noProofPos = {
+        ...healthyPos(), stop_loss: 0, take_profit: 0,
+        stop_loss_covered_quantity: 0, take_profit_covered_quantity: 0,
+        observed_stop_loss_price: 0, observed_take_profit_price: 0,
+        protection_status: 'unreadable' as const, protection_coverage_valid: false, issues: [],
+      }
+      const noProofCtx = ctxFor(noProofPos)
+      const noProofView = buildPositionCoverageDisplay(noProofPos, { language: lang, lp: noProofCtx.positions[0] })
+      expect(noProofView.sl.state).toBe('unreadable')
+      expect(noProofView.tp.state).toBe('unreadable')
+      const noProofRender = renderTab({ positions: [noProofPos], startContext: noProofCtx, language: lang })
+      let box = screen.queryByTestId('mobile-shortfall-box') as HTMLElement
+      expect(box).not.toBeNull()
+      expect(within(box).queryByTestId('sl-gap-mobile')?.textContent).toBe(t('workspace.positions.coverage.slUnreadable', lang))
+      expect(within(box).queryByTestId('tp-shortfall-mobile')?.textContent).toBe(t('workspace.positions.coverage.tpUnreadable', lang))
+      noProofRender.unmount()
       const lpBase = healthyPos()
       const ctx2 = ctxFor(lpBase)
       const lp0 = ctx2.positions[0]
@@ -1336,4 +1359,56 @@ describe('R2B mobile non-full protection summary', () => {
       assertBadge(within(box).getByTestId('tp-shortfall-mobile'), t('workspace.positions.coverage.tpUnreadable', lang))
     })
   }
+})
+
+it('T11 R2 DOM zh: untyped global unreadable renders full SL without sl-gap-mobile', () => {
+  const pos: Position = {
+    ...positions[1], symbol: 'ETHUSDT', side: 'short', quantity: 1.285, position_quantity: 1.285,
+    stop_loss: 3500, stop_loss_covered_quantity: 1.285, observed_stop_loss_price: 3500,
+    take_profit: 0, take_profit_covered_quantity: 0, observed_take_profit_price: 0,
+    protection_status: 'unreadable', protection_coverage_valid: false,
+    protection_captured_at_ms: Date.now() - 5000, protection_stale_after_ms: 90_000, issues: [],
+  }
+  const baseLp = startContext.positions[0]
+  const ctx: StartContextResponse = {
+    ...startContext,
+    positions: [{
+      ...baseLp, symbol: pos.symbol, side: pos.side, quantity: pos.quantity,
+      protection: { ...baseLp.protection, status: 'unreadable', readable: true, issues: [] },
+    }],
+  }
+  const r = renderTab({ positions: [pos], startContext: ctx, language: 'zh' })
+  expect(screen.queryByText('止损足额')).not.toBeNull()
+  expect(screen.queryByText('止盈不可读')).not.toBeNull()
+  expect(screen.queryByText('止损不可读')).toBeNull()
+  expect(screen.queryByTestId('sl-gap-mobile')).toBeNull()
+  const box = screen.queryByTestId('mobile-shortfall-box') as HTMLElement
+  expect(within(box).queryByTestId('tp-shortfall-mobile')?.textContent).toBe('止盈不可读')
+  r.unmount()
+})
+
+it('T11 R2 DOM en: untyped global unreadable renders full SL without sl-gap-mobile', () => {
+  const pos: Position = {
+    ...positions[1], symbol: 'ETHUSDT', side: 'short', quantity: 1.285, position_quantity: 1.285,
+    stop_loss: 3500, stop_loss_covered_quantity: 1.285, observed_stop_loss_price: 3500,
+    take_profit: 0, take_profit_covered_quantity: 0, observed_take_profit_price: 0,
+    protection_status: 'unreadable', protection_coverage_valid: false,
+    protection_captured_at_ms: Date.now() - 5000, protection_stale_after_ms: 90_000, issues: [],
+  }
+  const baseLp = startContext.positions[0]
+  const ctx: StartContextResponse = {
+    ...startContext,
+    positions: [{
+      ...baseLp, symbol: pos.symbol, side: pos.side, quantity: pos.quantity,
+      protection: { ...baseLp.protection, status: 'unreadable', readable: true, issues: [] },
+    }],
+  }
+  const r = renderTab({ positions: [pos], startContext: ctx, language: 'en' })
+  expect(screen.queryByText('SL covered')).not.toBeNull()
+  expect(screen.queryByText('TP unreadable')).not.toBeNull()
+  expect(screen.queryByText('SL unreadable')).toBeNull()
+  expect(screen.queryByTestId('sl-gap-mobile')).toBeNull()
+  const box = screen.queryByTestId('mobile-shortfall-box') as HTMLElement
+  expect(within(box).queryByTestId('tp-shortfall-mobile')?.textContent).toBe('TP unreadable')
+  r.unmount()
 })

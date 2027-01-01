@@ -462,3 +462,186 @@ describe('W-04 per-side unreadable with global protection_status', () => {
     expect(partialSl.tp.state).toBe('unreadable')
   })
 })
+
+it('T11 R2 Case A: full SL proof stays full under global unreadable with empty issues', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 3500,
+    stop_loss_covered_quantity: 1.285,
+    take_profit: 0,
+    take_profit_covered_quantity: 0,
+    protection_status: 'unreadable',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [],
+  }
+  const zh = buildPositionCoverageDisplay(pos, { language: 'zh', nowMs: NOW })
+  expect(zh.sl.state).toBe('full')
+  expect(zh.sl.label).toBe('止损足额')
+  expect(zh.sl.coveredText).toBe('1.285 / 1.285 ETH')
+  expect(zh.tp.state).toBe('unreadable')
+  const en = buildPositionCoverageDisplay(pos, { language: 'en', nowMs: NOW })
+  expect(en.sl.state).toBe('full')
+  expect(en.tp.state).toBe('unreadable')
+})
+
+it('T11 R2 Case B: full SL proof survives untyped global unreadable_quantity issue', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 3500,
+    stop_loss_covered_quantity: 1.285,
+    take_profit: 0,
+    take_profit_covered_quantity: 0,
+    protection_status: 'unreadable',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [{ code: 'unreadable_quantity', params: {} }],
+  }
+  const view = buildPositionCoverageDisplay(pos, { language: 'zh', nowMs: NOW })
+  expect(view.sl.state).toBe('full')
+  expect(view.sl.label).toBe('止损足额')
+  expect(view.sl.coveredText).toBe('1.285 / 1.285 ETH')
+  expect(view.tp.state).toBe('unreadable')
+})
+
+it('T11 R2 Case C: local SL coverage_short proof survives global unreadable without TP issue', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 3500,
+    stop_loss_covered_quantity: 0.64,
+    observed_stop_loss_price: 3450,
+    take_profit: 2900,
+    take_profit_covered_quantity: 1.285,
+    protection_status: 'unreadable',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [{ code: 'coverage_short', params: { kind: 'stop_loss' } }],
+  }
+  const view = buildPositionCoverageDisplay(pos, { language: 'zh', nowMs: NOW })
+  expect(view.sl.state).toBe('short')
+  expect(view.sl.state).not.toBe('unreadable')
+  expect(view.sl.coveredText).toBe('0.64 / 1.285 ETH')
+  expect(view.sl.coveredText).toContain('0.64')
+})
+
+it('T11 R2 Case D: full TP proof stays full while proofless SL is unreadable', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 0,
+    stop_loss_covered_quantity: 0,
+    take_profit: 2900,
+    take_profit_covered_quantity: 1.285,
+    protection_status: 'unreadable',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [],
+  }
+  const zh = buildPositionCoverageDisplay(pos, { language: 'zh', nowMs: NOW })
+  expect(zh.tp.state).toBe('full')
+  expect(zh.tp.coveredText).toBe('1.285 / 1.285 ETH')
+  expect(zh.sl.state).toBe('unreadable')
+  const en = buildPositionCoverageDisplay(pos, { language: 'en', nowMs: NOW })
+  expect(en.tp.state).toBe('full')
+  expect(en.sl.state).toBe('unreadable')
+})
+
+it('T11 R2 positive control: typed SL unreadable_quantity wins over full SL qty', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 3500,
+    stop_loss_covered_quantity: 1.285,
+    take_profit: 2900,
+    take_profit_covered_quantity: 1.285,
+    protection_status: 'unreadable',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [{ code: 'unreadable_quantity', params: { kind: 'stop_loss' } }],
+  }
+  const lp = makeLp({}, { status: 'unreadable' }, ['take_over', 'add_protection', 'close'])
+  const view = buildPositionCoverageDisplay(pos, {
+    language: 'zh', nowMs: NOW, lp, hasAddProtectionHandler: true,
+  })
+  expect(view.sl.state).toBe('unreadable')
+  expect(view.sl.label).toBe('止损不可读')
+  expect(view.addProtectionAllowed).toBe(false)
+})
+
+it('T11 R2 positive control: global unreadable without side proof stays unreadable', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 0,
+    stop_loss_covered_quantity: 0,
+    take_profit: 0,
+    take_profit_covered_quantity: 0,
+    protection_status: 'unreadable',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [],
+  }
+  const lp = makeLp({}, { status: 'unreadable' }, ['take_over', 'add_protection', 'close'])
+  const view = buildPositionCoverageDisplay(pos, {
+    language: 'en', nowMs: NOW, lp, hasAddProtectionHandler: true,
+  })
+  expect(view.sl.state).toBe('unreadable')
+  expect(view.sl.label).toBe('SL unreadable')
+  expect(view.addProtectionAllowed).toBe(false)
+})
+
+it('T11 R2 positive control: lp readable false keeps side unreadable and blocks add', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 3500,
+    stop_loss_covered_quantity: 0.64,
+    take_profit: 2900,
+    take_profit_covered_quantity: 1.285,
+    protection_status: 'both_active',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [{ code: 'coverage_short', params: { kind: 'stop_loss' } }],
+  }
+  const lp = makeLp({}, { readable: false, status: 'unreadable' }, ['take_over', 'add_protection', 'close'])
+  const view = buildPositionCoverageDisplay(pos, {
+    language: 'zh', nowMs: NOW, lp, hasAddProtectionHandler: true,
+  })
+  expect(view.sl.state).toBe('unreadable')
+  expect(view.addProtectionAllowed).toBe(false)
+})
+
+it('T11 R2 positive control: partial TP 0.64 of 1.285 keeps short evidence and blocks add', () => {
+  const pos: CoverageDisplayPosition = {
+    symbol: 'ETHUSDT',
+    side: 'short',
+    position_quantity: 1.285,
+    stop_loss: 3500,
+    stop_loss_covered_quantity: 1.285,
+    take_profit: 2900,
+    take_profit_covered_quantity: 0.64,
+    observed_take_profit_price: 2900,
+    protection_status: 'sl_only',
+    protection_coverage_valid: false,
+    protection_captured_at_ms: NOW - 1000,
+    issues: [{ code: 'coverage_short', params: { kind: 'take_profit' } }],
+  }
+  const lp = makeLp({}, {}, ['take_over', 'add_protection', 'close'])
+  const view = buildPositionCoverageDisplay(pos, {
+    language: 'zh', nowMs: NOW, lp, hasAddProtectionHandler: true,
+  })
+  expect(view.tp.state).toBe('short')
+  expect(view.tp.coveredText).toBe('0.64 / 1.285 ETH')
+  expect(view.sl.state).toBe('full')
+  expect(view.addProtectionAllowed).toBe(false)
+})
