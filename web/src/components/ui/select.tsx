@@ -271,6 +271,13 @@ export function Combobox({
   }
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229 ||
+      event.keyCode === 229
+    ) {
+      return
+    }
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault()
