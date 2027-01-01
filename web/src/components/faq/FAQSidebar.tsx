@@ -15,7 +15,7 @@ export function FAQSidebar({
   onItemClick,
 }: FAQSidebarProps) {
   return (
-    <nav className="sticky top-24 h-[calc(100vh-120px)] overflow-y-auto pr-2">
+    <nav className="sticky top-24 max-h-[calc(100vh-120px)] overflow-y-auto pr-2">
       <div className="space-y-5">
         {categories.map((category) => (
           <div key={category.id}>

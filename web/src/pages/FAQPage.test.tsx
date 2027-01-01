@@ -169,6 +169,7 @@ describe('FAQPage About & Notices (T13 AC-03)', () => {
     expect(
       screen.getByRole('button', { name: t('faqClearInput', 'en') })
     ).toBeInTheDocument()
+    expect(document.querySelector('aside nav')?.className).toContain('max-h-')
   })
 
   it('navigating from a settings route link to /faq#about focuses #about', async () => {
