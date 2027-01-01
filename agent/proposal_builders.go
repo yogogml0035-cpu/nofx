@@ -1202,7 +1202,7 @@ func BuildStartCardMutexWarnings(ctx context.Context, st *store.Store, uid, chan
 	if strings.TrimSpace(channel) == "" {
 		channel = store.AgentTaskChannelWeb
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	_, _ = st.ActionProposal().ExpireDue(cctx, time.Now().UTC())
 	pending, err := st.ActionProposal().ListPendingByAction(cctx, uid, channel, ProposalActionTraderStart, generation, tr.ID, 50)
