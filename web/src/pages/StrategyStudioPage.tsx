@@ -15,7 +15,6 @@ import {
   Activity,
   Save,
   Loader2,
-  Bot,
   Download,
   Upload,
 } from 'lucide-react'
@@ -38,6 +37,17 @@ import { MarketContextEditor } from '../components/strategy/MarketContextEditor'
 import { TokenEstimateBar } from '../components/strategy/TokenEstimateBar'
 import { StrategyVersionHint } from '../components/strategy/StrategyVersionHint'
 import { t } from '../i18n/translations'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
 
@@ -114,6 +124,8 @@ export function StrategyStudioPage() {
   const aiConfigCacheRef = useRef<Record<string, AIStrategyConfig>>({})
   const selectedStrategyIDRef = useRef<string>('')
   const hasChangesRef = useRef(false)
+  const savingRef = useRef(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const toggleSection = (section: keyof typeof expandedSections) => {
     setExpandedSections((prev) => ({
@@ -123,7 +135,7 @@ export function StrategyStudioPage() {
   }
 
   // Fetch strategies
-  const fetchStrategies = useCallback(async () => {
+  const fetchStrategies = useCallback(async (options?: { forceReloadSelected?: boolean }) => {
     if (!token) return
     try {
       const response = await fetch(`${API_BASE}/api/strategies`, {
@@ -132,28 +144,34 @@ export function StrategyStudioPage() {
       if (!response.ok) throw new Error('Failed to fetch strategies')
       const data = await response.json()
       const nextStrategies: Strategy[] = data.strategies || []
-      setStrategies(nextStrategies)
-
       const preservedSelection = selectedStrategyIDRef.current
         ? nextStrategies.find((s) => s.id === selectedStrategyIDRef.current)
         : null
       const firstUserStrategy = nextStrategies.find((s) => !s.is_default)
       const nextSelected =
         preservedSelection || firstUserStrategy || nextStrategies[0] || null
+      const keepLocalDraft =
+        !options?.forceReloadSelected &&
+        hasChangesRef.current &&
+        Boolean(preservedSelection)
 
-      setSelectedStrategy(nextSelected)
-      selectedStrategyIDRef.current = nextSelected?.id || ''
-
-      if (!hasChangesRef.current || !preservedSelection) {
-        setEditingConfig(
-          nextSelected?.config
-            ? normalizeStrategyConfig(nextSelected.config)
-            : null
-        )
-      }
+      setStrategies(nextStrategies)
       if (!nextSelected) {
+        selectedStrategyIDRef.current = ''
+        setSelectedStrategy(null)
         setEditingConfig(null)
+        hasChangesRef.current = false
         setHasChanges(false)
+      } else if (!keepLocalDraft) {
+        selectedStrategyIDRef.current = nextSelected.id
+        setSelectedStrategy(nextSelected)
+        setEditingConfig(
+          nextSelected.config ? normalizeStrategyConfig(nextSelected.config) : null
+        )
+        if (options?.forceReloadSelected) {
+          hasChangesRef.current = false
+          setHasChanges(false)
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error')
@@ -248,7 +266,9 @@ export function StrategyStudioPage() {
           updated_at: now,
         }
         setSelectedStrategy(newStrategy)
+        selectedStrategyIDRef.current = newStrategy.id
         setEditingConfig(defaultConfig)
+        hasChangesRef.current = false
         setHasChanges(false)
       }
     } catch (err) {
@@ -269,8 +289,10 @@ export function StrategyStudioPage() {
         const traderList = await tradersResp.json()
         const using = traderList.filter((t: any) => t.strategy_id === id)
         if (using.length > 0) {
-          const names = using.map((t: any) => t.trader_name).join(', ')
-          notify.error(`Strategy is in use by: ${names}`)
+          const names = using.map((t: any) => t.trader_name).filter(Boolean).join(', ')
+          notify.error(
+            t('strategyStudio.inUseBy', language, { names })
+          )
           return
         }
       }
@@ -297,8 +319,10 @@ export function StrategyStudioPage() {
       }
       notify.success(tr('strategyDeleted'))
       if (selectedStrategy?.id === id) {
+        selectedStrategyIDRef.current = ''
         setSelectedStrategy(null)
         setEditingConfig(null)
+        hasChangesRef.current = false
         setHasChanges(false)
       }
       await fetchStrategies()
@@ -399,13 +423,35 @@ export function StrategyStudioPage() {
   // Save strategy
   const handleSaveStrategy = async () => {
     if (!token || !selectedStrategy || !editingConfig) return
+    if (selectedStrategy.is_default || isSaving || savingRef.current) return
+    savingRef.current = true
+    const boundTraders = selectedStrategy.affected_traders ?? []
+    if (boundTraders.length > 1) {
+      const names =
+        boundTraders
+          .map((item) => (typeof item.name === 'string' ? item.name.trim() : ''))
+          .filter(Boolean)
+          .join(language === 'zh' ? '、' : ', ') ||
+        (language === 'zh' ? '受影响交易员' : 'bound traders')
+      const ok = await confirmToast(
+        t('strategyStudio.sharedSaveMessage', language, {
+          traders: names,
+          next: selectedStrategy.version + 1,
+        }),
+        {
+          title: t('strategyStudio.sharedSaveTitle', language),
+          okText: tr('save'),
+          cancelText: tr('cancel'),
+        }
+      )
+      if (!ok) {
+        savingRef.current = false
+        return
+      }
+    }
     setIsSaving(true)
     try {
-      // Always sync the config language with the current interface language
-      const configWithLanguage = {
-        ...normalizeStrategyConfig(editingConfig),
-        language: language as 'zh' | 'en',
-      }
+      const configToSave = normalizeStrategyConfig(editingConfig)
       const response = await fetch(
         `${API_BASE}/api/strategies/${selectedStrategy.id}`,
         {
@@ -417,7 +463,7 @@ export function StrategyStudioPage() {
           body: JSON.stringify({
             name: selectedStrategy.name,
             description: selectedStrategy.description,
-            config: configWithLanguage,
+            config: configToSave,
             expected_version: selectedStrategy.version,
           }),
         }
@@ -425,6 +471,8 @@ export function StrategyStudioPage() {
       let payload: {
         error?: string
         error_key?: string
+        code?: string
+        current_version?: number
         error_params?: { field?: string; reason?: string }
         warnings?: string[]
       } | null = null
@@ -433,10 +481,16 @@ export function StrategyStudioPage() {
       } catch {
         payload = null
       }
-      if (!response.ok && payload?.error_key === 'STRATEGY_VERSION_CONFLICT') {
+      if (
+        !response.ok &&
+        (payload?.error_key === 'STRATEGY_VERSION_CONFLICT' ||
+          payload?.code === 'STRATEGY_VERSION_CONFLICT')
+      ) {
         // An older page never overwrites a newer save: reload the latest
         // version and let the user review it.
-        await fetchStrategies()
+        hasChangesRef.current = false
+        setHasChanges(false)
+        await fetchStrategies({ forceReloadSelected: true })
         setError(t('strategy.version.refreshRequired', language))
         return
       }
@@ -449,6 +503,7 @@ export function StrategyStudioPage() {
             : payload?.error || 'Failed to save strategy'
         )
       }
+      hasChangesRef.current = false
       setHasChanges(false)
       notify.success(tr('strategySaved'))
       if (Array.isArray(payload?.warnings) && payload.warnings.length > 0) {
@@ -458,6 +513,7 @@ export function StrategyStudioPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error')
     } finally {
+      savingRef.current = false
       setIsSaving(false)
     }
   }
@@ -474,6 +530,7 @@ export function StrategyStudioPage() {
         [section]: value,
       }
     })
+    hasChangesRef.current = true
     setHasChanges(true)
   }
 
@@ -491,6 +548,7 @@ export function StrategyStudioPage() {
         },
       }
     })
+    hasChangesRef.current = true
     setHasChanges(true)
   }
 
@@ -543,22 +601,37 @@ export function StrategyStudioPage() {
       }
     })
 
+    hasChangesRef.current = true
     setHasChanges(true)
+  }
+
+  const handleSelectStrategy = (strategy: Strategy) => {
+    setSelectedStrategy(strategy)
+    selectedStrategyIDRef.current = strategy.id
+    setEditingConfig(
+      strategy.config ? normalizeStrategyConfig(strategy.config) : null
+    )
+    hasChangesRef.current = false
+    setHasChanges(false)
   }
 
   // ai_trading 策略缺少 ai_config 时（类型切换后无可恢复配置、遗留平铺字段被
   // normalize 剥离、或导入的配置不完整），币种来源等分区会渲染成空且不可编辑。
   // 这里统一拉取后端默认配置补齐，与新建策略走同一条路径。
-  useEffect(() => {
-    if (!token) return
-    if (editingConfig?.strategy_type !== 'ai_trading') return
-    if (editingConfig.ai_config) return
+  const needsAiConfig =
+    Boolean(token) &&
+    !selectedStrategy?.is_default &&
+    editingConfig?.strategy_type === 'ai_trading' &&
+    !editingConfig.ai_config
 
+  useEffect(() => {
+    if (!needsAiConfig || !token) return
     let cancelled = false
+    const strategyLang = editingConfig?.language === 'en' ? 'en' : 'zh'
     void (async () => {
       try {
         const response = await fetch(
-          `${API_BASE}/api/strategies/default-config?lang=${language}`,
+          `${API_BASE}/api/strategies/default-config?lang=${strategyLang}`,
           { headers: { Authorization: `Bearer ${token}` } }
         )
         if (!response.ok) return
@@ -576,14 +649,14 @@ export function StrategyStudioPage() {
     return () => {
       cancelled = true
     }
-  }, [token, language, editingConfig?.strategy_type, editingConfig?.ai_config])
+  }, [needsAiConfig, token, editingConfig?.language])
 
   const tr = (key: string) => t(`strategyStudio.${key}`, language)
 
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
-        <Loader2 className="h-6 w-6 animate-spin text-nofx-gold" />
+        <Loader2 className="h-6 w-6 animate-spin text-primary" />
       </div>
     )
   }
@@ -593,163 +666,104 @@ export function StrategyStudioPage() {
   const currentAIConfig = editingConfig ? getAIConfig(editingConfig) : null
 
   const configSections = [
-    // Grid Config - only for grid_trading
     {
       key: 'gridConfig' as const,
       icon: Activity,
-      iconClassName: 'text-nofx-success',
+      iconClassName: 'text-primary',
       title: tr('gridConfig'),
       forStrategyType: 'grid_trading' as const,
       content: editingConfig?.grid_config && (
-        <GridConfigEditor
-          config={editingConfig.grid_config}
-          onChange={(gridConfig) => updateConfig('grid_config', gridConfig)}
-          disabled={selectedStrategy?.is_default}
-          language={language}
-        />
+        <GridConfigEditor config={editingConfig.grid_config} onChange={(gridConfig) => updateConfig('grid_config', gridConfig)} disabled={selectedStrategy?.is_default} language={language} />
       ),
     },
-    // AI Trading sections
     {
       key: 'coinSource' as const,
       icon: Target,
-      iconClassName: 'text-nofx-gold',
+      iconClassName: 'text-primary',
       title: tr('coinSource'),
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
-        <CoinSourceEditor
-          config={currentAIConfig.coin_source}
-          onChange={(coinSource) => updateAIConfig('coin_source', coinSource)}
-          disabled={selectedStrategy?.is_default}
-          language={language}
-        />
+        <CoinSourceEditor config={currentAIConfig.coin_source} onChange={(coinSource) => updateAIConfig('coin_source', coinSource)} disabled={selectedStrategy?.is_default} language={language} />
       ),
     },
     {
       key: 'indicators' as const,
       icon: BarChart3,
-      iconClassName: 'text-nofx-success',
+      iconClassName: 'text-primary',
       title: tr('indicators'),
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
-        <IndicatorEditor
-          config={currentAIConfig.indicators}
-          onChange={(indicators) => updateAIConfig('indicators', indicators)}
-          disabled={selectedStrategy?.is_default}
-          language={language}
-        />
+        <IndicatorEditor config={currentAIConfig.indicators} onChange={(indicators) => updateAIConfig('indicators', indicators)} disabled={selectedStrategy?.is_default} language={language} />
       ),
     },
     {
       key: 'riskControl' as const,
       icon: Shield,
-      iconClassName: 'text-nofx-danger',
+      iconClassName: 'text-muted-foreground',
       title: tr('riskControl'),
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
-        <RiskControlEditor
-          config={currentAIConfig.risk_control}
-          onChange={(riskControl) =>
-            updateAIConfig('risk_control', riskControl)
-          }
-          disabled={selectedStrategy?.is_default}
-          language={language}
-        />
+        <RiskControlEditor config={currentAIConfig.risk_control} onChange={(riskControl) => updateAIConfig('risk_control', riskControl)} disabled={selectedStrategy?.is_default} language={language} />
       ),
     },
     {
       key: 'customPrompt' as const,
       icon: Settings,
-      iconClassName: 'text-nofx-text-muted',
+      iconClassName: 'text-muted-foreground',
       title: language === 'zh' ? '策略说明' : 'Strategy prompt',
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
         <div className="space-y-3">
-          <p className="text-xs leading-5 text-nofx-text-muted">
-            {language === 'zh'
-              ? '写策略很简单：点一句话模板，或直接写一句你的交易想法。'
-              : 'Strategy writing is simple: click a one-line template or type one trading idea.'}
-          </p>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            {(language === 'zh'
-              ? strategyPromptTemplates
-              : strategyPromptTemplatesEn
-            ).map((template) => (
-              <button
-                key={template}
-                type="button"
-                disabled={selectedStrategy?.is_default}
-                onClick={() => updateAIConfig('custom_prompt', template)}
-                className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper px-2 py-2 text-[11px] font-semibold text-nofx-text-muted transition hover:border-[rgba(25,36,52,0.28)] hover:text-nofx-text disabled:cursor-not-allowed disabled:opacity-50"
-              >
+            {(language === 'zh' ? strategyPromptTemplates : strategyPromptTemplatesEn).map((template) => (
+              <Button key={template} type="button" variant="outline" size="sm" disabled={selectedStrategy?.is_default} onClick={() => updateAIConfig('custom_prompt', template)} className="h-auto whitespace-normal break-words px-2 py-2 text-[11px]">
                 {template}
-              </button>
+              </Button>
             ))}
           </div>
-          <textarea
+          <Textarea
             value={currentAIConfig.custom_prompt || ''}
             onChange={(e) => updateAIConfig('custom_prompt', e.target.value)}
             disabled={selectedStrategy?.is_default}
-            placeholder={
-              language === 'zh'
-                ? '例如：只做强趋势突破；避开财报/重大新闻；优先选择成交额高、波动清晰的标的。'
-                : 'Example: trade only strong trend breakouts; avoid major news; prefer high-volume clean setups.'
-            }
-            className="h-36 w-full resize-none rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 font-mono text-xs text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50 disabled:opacity-50"
+            placeholder={language === 'zh' ? '例如：只做强趋势突破；避开财报/重大新闻；优先选择成交额高、波动清晰的标的。' : 'Example: trade only strong trend breakouts; avoid major news; prefer high-volume clean setups.'}
+            aria-label={tr('customPrompt')}
+            className="h-36 resize-none bg-background font-mono text-xs"
           />
         </div>
       ),
     },
   ].filter((section) => section.forStrategyType === currentStrategyType)
 
+  const boundTraders = selectedStrategy?.affected_traders ?? []
+  const boundNames = boundTraders.map((item) => item.name).filter((name): name is string => Boolean(name && name.trim()))
+
   return (
-    <div className="nofx-strategy">
+    <div className="nofx-strategy bg-background pb-12 text-foreground">
       <div className="nofx-strategy-heading">
-        <h1 className="text-lg font-bold text-nofx-text">{tr('title')}</h1>
-        <p className="mt-1 text-xs text-nofx-text-muted">{tr('subtitle')}</p>
+        <h1 className="text-lg font-semibold text-foreground">{tr('title')}</h1>
       </div>
 
       {error && (
-        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 px-4 py-2 text-sm text-nofx-danger">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="shrink-0 hover:underline"
-          >
-            ×
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-2 text-sm text-foreground">
+          <span className="min-w-0 break-words">{error}</span>
+          <button type="button" onClick={() => setError(null)} aria-label={tr('closeError')} title={tr('closeError')} className="shrink-0 rounded px-1.5 py-0.5 text-xs font-medium text-foreground hover:bg-accent">
+            <span aria-hidden="true">×</span>
           </button>
         </div>
       )}
 
       <div className="grid items-start gap-4 lg:grid-cols-[224px_minmax(0,1fr)]">
-        {/* Left Column - Strategy List */}
-        <aside className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-3">
+        <aside className="min-w-0 rounded-lg border border-border bg-card p-3 text-card-foreground">
           <div className="mb-2 flex items-center justify-between px-1">
-            <span className="text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
-              {tr('strategies')}
-            </span>
+            <span className="text-xs font-medium text-muted-foreground">{tr('strategies')}</span>
             <div className="flex items-center gap-1">
-              <label
-                className="cursor-pointer rounded-md p-1.5 text-nofx-text-muted transition-colors hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text"
-                title={tr('importStrategy')}
-              >
+              <Button type="button" variant="ghost" size="icon" onClick={() => fileInputRef.current?.click()} title={tr('importStrategy')} aria-label={tr('importStrategy')} className="h-8 w-8">
                 <Upload className="h-4 w-4" />
-                <input
-                  type="file"
-                  accept=".json"
-                  onChange={handleImportStrategy}
-                  className="hidden"
-                />
-              </label>
-              <button
-                type="button"
-                onClick={handleCreateStrategy}
-                className="rounded-md p-1.5 text-nofx-gold transition-colors hover:bg-nofx-gold/10"
-                title={tr('newStrategyTooltip')}
-              >
+              </Button>
+              <input ref={fileInputRef} type="file" accept=".json" onChange={handleImportStrategy} className="sr-only" tabIndex={-1} />
+              <Button type="button" variant="ghost" size="icon" onClick={handleCreateStrategy} title={tr('newStrategyTooltip')} aria-label={tr('newStrategyTooltip')} className="h-8 w-8">
                 <Plus className="h-4 w-4" />
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -757,66 +771,36 @@ export function StrategyStudioPage() {
             {strategies.map((strategy) => (
               <div
                 key={strategy.id}
-                onClick={() => {
-                  setSelectedStrategy(strategy)
-                  setEditingConfig(normalizeStrategyConfig(strategy.config))
-                  setHasChanges(false)
-                }}
-                className={`group cursor-pointer rounded-lg border px-3 py-2.5 transition ${
-                  selectedStrategy?.id === strategy.id
-                    ? 'border-nofx-gold bg-nofx-gold/10'
-                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:border-[rgba(25,36,52,0.24)]'
-                }`}
+                className={`rounded-lg border px-3 py-2.5 transition-colors ${selectedStrategy?.id === strategy.id ? 'border-primary bg-accent/50' : 'border-border bg-background hover:bg-accent/20'}`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="line-clamp-2 text-sm text-nofx-text">
-                    {strategy.name}
-                  </span>
-                  <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        handleExportStrategy(strategy)
-                      }}
-                      className="rounded-md p-1 text-nofx-text-muted transition-colors hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text"
-                      title={tr('export')}
-                    >
-                      <Download className="h-3 w-3" />
-                    </button>
+                  <button
+                    type="button"
+                    aria-pressed={selectedStrategy?.id === strategy.id}
+                    onClick={() => handleSelectStrategy(strategy)}
+                    className="min-w-0 flex-1 rounded text-left"
+                  >
+                    <span className={`line-clamp-2 block break-words text-sm ${selectedStrategy?.id === strategy.id ? 'font-semibold text-foreground' : 'text-foreground'}`}>{strategy.name}</span>
+                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button type="button" variant="ghost" size="icon" onClick={() => handleExportStrategy(strategy)} title={tr('export')} aria-label={language === 'zh' ? '导出策略' : 'Export strategy'} className="h-7 w-7">
+                      <Download className="h-3.5 w-3.5" />
+                    </Button>
                     {!strategy.is_default && (
                       <>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleDuplicateStrategy(strategy.id)
-                          }}
-                          className="rounded-md p-1 text-nofx-text-muted transition-colors hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text"
-                          title={tr('duplicate')}
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleDeleteStrategy(strategy.id)
-                          }}
-                          className="rounded-md p-1 text-nofx-danger transition-colors hover:bg-nofx-danger/10"
-                          title={tr('deleteTooltip')}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
+                        <Button type="button" variant="ghost" size="icon" onClick={() => handleDuplicateStrategy(strategy.id)} title={tr('duplicate')} aria-label={language === 'zh' ? '复制策略' : 'Duplicate strategy'} className="h-7 w-7">
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button type="button" variant="ghost" size="icon" onClick={() => { void handleDeleteStrategy(strategy.id) }} title={tr('deleteTooltip')} aria-label={language === 'zh' ? '删除策略' : 'Delete strategy'} className="h-7 w-7">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
                       </>
                     )}
                   </div>
                 </div>
                 {strategy.is_default && (
-                  <div className="mt-1 flex flex-wrap items-center gap-1">
-                    <span className="rounded-sm bg-nofx-gold/10 px-1.5 py-0.5 text-[10px] font-medium text-nofx-gold">
-                      {tr('default')}
-                    </span>
+                  <div className="mt-1">
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{tr('default')}</span>
                   </div>
                 )}
               </div>
@@ -824,61 +808,73 @@ export function StrategyStudioPage() {
           </div>
         </aside>
 
-        {/* Middle Column - Config Editor */}
         <div className="min-w-0 space-y-4">
           {selectedStrategy && editingConfig ? (
             <>
-              <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+              <section className="rounded-lg border border-border bg-card p-4 text-card-foreground">
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="min-w-0 flex-1">
-                    <input
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <Input
                       type="text"
                       value={selectedStrategy.name}
                       onChange={(e) => {
-                        setSelectedStrategy({
-                          ...selectedStrategy,
-                          name: e.target.value,
-                        })
+                        setSelectedStrategy({ ...selectedStrategy, name: e.target.value })
+                        hasChangesRef.current = true
                         setHasChanges(true)
                       }}
                       disabled={selectedStrategy.is_default}
-                      className="w-full border-none bg-transparent text-lg font-bold text-nofx-text outline-hidden"
+                      aria-label={language === 'zh' ? '策略名称' : 'Strategy name'}
+                      className="bg-background text-lg font-semibold"
                     />
-                    <textarea
+                    <Textarea
                       value={selectedStrategy.description || ''}
                       onChange={(e) => {
-                        setSelectedStrategy({
-                          ...selectedStrategy,
-                          description: e.target.value,
-                        })
+                        setSelectedStrategy({ ...selectedStrategy, description: e.target.value })
+                        hasChangesRef.current = true
                         setHasChanges(true)
                       }}
                       disabled={selectedStrategy.is_default}
                       placeholder={tr('addDescription')}
+                      aria-label={language === 'zh' ? '策略描述' : 'Strategy description'}
                       rows={1}
-                      className="mt-1 w-full resize-none overflow-hidden border-none bg-transparent text-xs leading-relaxed text-nofx-text-muted outline-hidden placeholder:text-nofx-text-muted/50 [field-sizing:content]"
+                      className="resize-none overflow-hidden bg-background text-xs text-muted-foreground [field-sizing:content]"
                     />
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Label htmlFor="strategy-config-language" className="text-xs font-medium text-muted-foreground">
+                        {t('strategyStudio.configLanguage', language)}
+                      </Label>
+                      <Select
+                        value={editingConfig.language ?? 'zh'}
+                        onValueChange={(value) => updateConfig('language', value as 'zh' | 'en')}
+                        disabled={selectedStrategy.is_default}
+                      >
+                        <SelectTrigger id="strategy-config-language" size="sm" disabled={selectedStrategy.is_default} aria-label={t('strategyStudio.configLanguage', language)} className="w-32 bg-card">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="zh">中文</SelectItem>
+                          <SelectItem value="en">English</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
                     {hasChanges && (
-                      <div className="mt-2 text-xs text-nofx-gold">
-                        ● {tr('unsaved')}
+                      <div className="text-xs font-medium text-primary">● {tr('unsaved')}</div>
+                    )}
+                    {boundTraders.length > 1 && (
+                      <div data-testid="shared-strategy-notice" className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">
+                        <span className="font-medium text-muted-foreground">
+                          {t('strategyStudio.sharedBadge', language, { count: boundTraders.length })}
+                        </span>
+                        <span className="break-words">{boundNames.join(language === 'zh' ? '、' : ', ')}</span>
                       </div>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     {!selectedStrategy.is_default && (
-                      <button
-                        type="button"
-                        onClick={handleSaveStrategy}
-                        disabled={isSaving || !hasChanges}
-                        className="inline-flex items-center gap-1 rounded-lg bg-nofx-gold px-3 py-1.5 text-xs font-medium text-nofx-bg hover:bg-nofx-gold-highlight disabled:cursor-not-allowed disabled:opacity-45"
-                      >
-                        {isSaving ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Save className="h-4 w-4" />
-                        )}
+                      <Button type="button" size="sm" onClick={() => { void handleSaveStrategy() }} disabled={isSaving || !hasChanges} aria-busy={isSaving}>
+                        {isSaving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
                         {isSaving ? tr('saving') : tr('save')}
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </div>
@@ -891,66 +887,27 @@ export function StrategyStudioPage() {
               />
 
               {currentStrategyType === 'ai_trading' && (
-                <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
-                  <div className="mb-3 text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
-                    {tr('tokenEstimate')}
-                  </div>
-                  <TokenEstimateBar
-                    config={editingConfig}
-                    language={language}
-                    strategyId={selectedStrategy?.id}
-                  />
+                <section className="rounded-lg border border-border bg-card p-4 text-card-foreground">
+                  <div className="mb-3 text-xs font-medium text-muted-foreground">{tr('tokenEstimate')}</div>
+                  <TokenEstimateBar config={editingConfig} language={language} strategyId={selectedStrategy?.id} />
                 </section>
               )}
 
               {editingConfig && (
-                <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
-                  <div className="mb-3 flex items-center gap-2 text-sm font-medium text-nofx-text">
-                    <Zap className="h-4 w-4 text-nofx-gold" />
+                <section className="rounded-lg border border-border bg-card p-4 text-card-foreground">
+                  <div className="mb-3 flex items-center gap-2 text-sm font-medium text-foreground">
+                    <Zap className="h-4 w-4 text-primary" aria-hidden="true" />
                     {tr('strategyType')}
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={() => handleStrategyTypeChange('ai_trading')}
-                      disabled={selectedStrategy?.is_default}
-                      className={`rounded-lg border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                        !editingConfig.strategy_type ||
-                        editingConfig.strategy_type === 'ai_trading'
-                          ? 'border-nofx-gold bg-nofx-gold/10'
-                          : 'border-[rgba(25,36,52,0.14)] hover:border-[rgba(25,36,52,0.28)]'
-                      }`}
-                    >
-                      <div className="mb-1 flex items-center gap-2">
-                        <Bot className="h-4 w-4 text-nofx-gold" />
-                        <span className="text-sm font-medium text-nofx-text">
-                          {tr('aiTrading')}
-                        </span>
-                      </div>
-                      <p className="text-left text-xs text-nofx-text-muted">
-                        {tr('aiTradingDesc')}
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleStrategyTypeChange('grid_trading')}
-                      disabled={selectedStrategy?.is_default}
-                      className={`rounded-lg border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                        editingConfig.strategy_type === 'grid_trading'
-                          ? 'border-nofx-gold bg-nofx-gold/10'
-                          : 'border-[rgba(25,36,52,0.14)] hover:border-[rgba(25,36,52,0.28)]'
-                      }`}
-                    >
-                      <div className="mb-1 flex items-center gap-2">
-                        <Activity className="h-4 w-4 text-nofx-success" />
-                        <span className="text-sm font-medium text-nofx-text">
-                          {tr('gridTrading')}
-                        </span>
-                      </div>
-                      <p className="text-left text-xs text-nofx-text-muted">
-                        {tr('gridTradingDesc')}
-                      </p>
-                    </button>
+                    <Button type="button" variant="outline" onClick={() => handleStrategyTypeChange('ai_trading')} disabled={selectedStrategy?.is_default} aria-pressed={!editingConfig.strategy_type || editingConfig.strategy_type === 'ai_trading'} className={`h-auto flex-col items-start gap-1 whitespace-normal p-4 text-left ${!editingConfig.strategy_type || editingConfig.strategy_type === 'ai_trading' ? 'border-primary bg-accent/50' : 'border-border bg-card'}`}>
+                      <span className="block text-sm font-medium text-foreground">{tr('aiTrading')}</span>
+                      <span className="mt-1 block text-xs font-normal text-muted-foreground">{tr('aiTradingDesc')}</span>
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => handleStrategyTypeChange('grid_trading')} disabled={selectedStrategy?.is_default} aria-pressed={editingConfig.strategy_type === 'grid_trading'} className={`h-auto flex-col items-start gap-1 whitespace-normal p-4 text-left ${editingConfig.strategy_type === 'grid_trading' ? 'border-primary bg-accent/50' : 'border-border bg-card'}`}>
+                      <span className="block text-sm font-medium text-foreground">{tr('gridTrading')}</span>
+                      <span className="mt-1 block text-xs font-normal text-muted-foreground">{tr('gridTradingDesc')}</span>
+                    </Button>
                   </div>
                 </section>
               )}
@@ -963,46 +920,25 @@ export function StrategyStudioPage() {
                   disabled={selectedStrategy.is_default}
                   language={language}
                 />
-                {configSections.map(
-                  ({ key, icon: Icon, iconClassName, title, content }) => (
-                    <div
-                      key={key}
-                      className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleSection(key)}
-                        className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-[var(--panel-bg-hover)]"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Icon className={`h-4 w-4 ${iconClassName}`} />
-                          <span className="text-sm font-medium text-nofx-text">
-                            {title}
-                          </span>
-                        </div>
-                        {expandedSections[key] ? (
-                          <ChevronDown className="h-4 w-4 text-nofx-text-muted" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 text-nofx-text-muted" />
-                        )}
-                      </button>
-                      {expandedSections[key] && (
-                        <div className="border-t border-[rgba(25,36,52,0.08)] px-4 py-4">
-                          {content}
-                        </div>
-                      )}
-                    </div>
-                  )
-                )}
+                {configSections.map(({ key, icon: Icon, iconClassName, title, content }) => (
+                  <div key={key} className="overflow-hidden rounded-lg border border-border bg-card">
+                    <button type="button" onClick={() => toggleSection(key)} aria-expanded={expandedSections[key]} className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-accent/50">
+                      <span className="flex items-center gap-2">
+                        <Icon className={`h-4 w-4 ${iconClassName}`} aria-hidden="true" />
+                        <span className="text-sm font-medium text-foreground">{title}</span>
+                      </span>
+                      {expandedSections[key] ? <ChevronDown className="h-4 w-4 text-muted-foreground" aria-hidden="true" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
+                    </button>
+                    {expandedSections[key] && <div className="border-t border-border px-4 py-4">{content}</div>}
+                  </div>
+                ))}
               </div>
             </>
           ) : (
-            <div className="flex min-h-[320px] items-center justify-center rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter">
+            <div className="flex min-h-[320px] items-center justify-center rounded-lg border border-border bg-card">
               <div className="text-center">
-                <Activity className="mx-auto mb-2 h-12 w-12 text-nofx-text-muted opacity-30" />
-                <p className="text-sm text-nofx-text-muted">
-                  {tr('selectOrCreate')}
-                </p>
+                <Activity className="mx-auto mb-2 h-12 w-12 text-muted-foreground" aria-hidden="true" />
+                <p className="text-sm text-muted-foreground">{tr('selectOrCreate')}</p>
               </div>
             </div>
           )}

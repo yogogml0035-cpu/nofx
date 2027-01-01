@@ -1,3 +1,4 @@
+import '@/components/ui/test-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   fireEvent,
@@ -526,5 +527,417 @@ describe('StrategyStudioPage global is_active removal', () => {
     await waitFor(() => {
       expect(deletedUrls).toContain('/api/strategies/strat-user-1')
     })
+  })
+})
+
+import { toast } from 'sonner'
+
+const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
+
+function userStrategyWith(overrides: Record<string, unknown> = {}) {
+  const { config, ...rest } = overrides as {
+    config?: unknown
+  } & Record<string, unknown>
+  return {
+    ...cloneJson(userStrategy),
+    version: 3,
+    affected_traders: [],
+    ...rest,
+    config: config ?? cloneJson(userStrategy.config),
+  }
+}
+
+function trackedFetch(initialList: unknown[]) {
+  let list = cloneJson(initialList) as Array<Record<string, unknown>>
+  const puts: Array<Record<string, unknown>> = []
+  const posts: Array<{ body: Record<string, unknown>; headers: unknown }> = []
+  const traderWrites: string[] = []
+  const urls: Array<{ url: string; method: string }> = []
+  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method || 'GET').toUpperCase()
+    urls.push({ url, method })
+    if (url.endsWith('/api/strategies') && method === 'GET') {
+      return jsonResponse({ strategies: list })
+    }
+    if (url.includes('/api/strategies/default-config') && method === 'GET') {
+      return jsonResponse(cloneJson(baseConfig))
+    }
+    if (url.includes('/api/strategies/') && method === 'PUT') {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      puts.push(body)
+      return jsonResponse({
+        message: 'ok',
+        version: (body.expected_version as number) + 1,
+        affected_traders: [],
+      })
+    }
+    if (url.endsWith('/api/strategies') && method === 'POST') {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      posts.push({ body, headers: init?.headers })
+      list = [
+        ...list,
+        {
+          id: 'strat-imported',
+          name: String(body.name || 'Imported'),
+          description: String(body.description || ''),
+          is_default: false,
+          config: body.config,
+          version: 1,
+        },
+      ]
+      return jsonResponse({ id: 'strat-imported' })
+    }
+    if (url.endsWith('/api/my-traders') && method === 'GET') {
+      return jsonResponse([])
+    }
+    if (url.includes('/api/traders/')) {
+      traderWrites.push(`${method} ${url}`)
+    }
+    return jsonResponse({}, 404)
+  })
+  return {
+    fn,
+    puts,
+    posts,
+    traderWrites,
+    urls,
+    setList: (next: unknown[]) => {
+      list = cloneJson(next) as Array<Record<string, unknown>>
+    },
+  }
+}
+
+function checkedRefStates() {
+  return (screen.getAllByRole('checkbox') as HTMLInputElement[]).map(
+    (box) => box.checked
+  )
+}
+
+describe('StrategyStudioPage AC-04 language switch invariance', () => {
+  it('clean switch preserves selection, expanded item, clean flag and zero fetches/saves', async () => {
+    const s = userStrategyWith({
+      name: 'Clean Strategy',
+      config: {
+        ...cloneJson(baseConfig),
+        language: 'en',
+        market_reference: ['gainers'],
+      },
+    })
+    const fetcher = trackedFetch([s])
+    vi.stubGlobal('fetch', fetcher.fn)
+    const view = renderPage()
+    await screen.findByDisplayValue('Clean Strategy')
+    openMarketReference()
+    fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
+    await screen.findByText('BTC_USDT')
+    const beforeChecked = checkedRefStates()
+    expect(beforeChecked[0]).toBe(true)
+    expect(beforeChecked[1]).toBe(false)
+    const beforeUrls = fetcher.urls.length
+    const beforeDefault = fetcher.urls.filter((u) =>
+      u.url.includes('default-config')
+    ).length
+
+    h.language = 'zh'
+    view.rerender(
+      <ConfirmDialogProvider>
+        <StrategyStudioPage />
+      </ConfirmDialogProvider>
+    )
+    expect(queryDirtyIndicator()).toBeNull()
+    expect(checkedRefStates()).toEqual(beforeChecked)
+    expect(screen.getByText('BTC_USDT')).toBeInTheDocument()
+    expect(screen.getByText('涨幅榜').closest('button')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+    expect(screen.getByRole('combobox', { name: '策略语言' })).toHaveTextContent(
+      'English'
+    )
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(dataApi.getMarketReference).toHaveBeenCalledTimes(1)
+    expect(
+      fetcher.urls.slice(beforeUrls).filter((u) => u.url.includes('default-config'))
+    ).toHaveLength(0)
+    expect(
+      fetcher.urls.filter((u) => u.url.includes('default-config')).length
+    ).toBe(beforeDefault)
+    expect(fetcher.puts).toHaveLength(0)
+    expect(fetcher.posts).toHaveLength(0)
+  })
+
+  it('dirty switch preserves edits, config.language and refs with 0 fetches then saves original language', async () => {
+    const s = userStrategyWith({
+      name: 'Original Name',
+      version: 7,
+      config: {
+        ...cloneJson(baseConfig),
+        language: 'en',
+        market_reference: ['gainers'],
+      },
+    })
+    const fetcher = trackedFetch([s])
+    vi.stubGlobal('fetch', fetcher.fn)
+    const view = renderPage()
+    await screen.findByDisplayValue('Original Name')
+    fireEvent.change(screen.getByDisplayValue('Original Name'), {
+      target: { value: 'My Edited Name' },
+    })
+    openMarketReference()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Top Losers' }))
+    fireEvent.click(screen.getByRole('button', { name: /Top Losers/ }))
+    await screen.findByText('BTC_USDT')
+    const defaultBefore = fetcher.urls.filter((u) => u.url.includes('default-config')).length
+    const writeBefore = fetcher.urls.filter((u) => u.method !== 'GET').length
+    const refBefore = vi.mocked(dataApi.getMarketReference).mock.calls.length
+
+    h.language = 'zh'
+    view.rerender(
+      <ConfirmDialogProvider>
+        <StrategyStudioPage />
+      </ConfirmDialogProvider>
+    )
+    expect(queryDirtyIndicator()).toBeInTheDocument()
+    expect(screen.getByDisplayValue('My Edited Name')).toBeInTheDocument()
+    const expectedChecked = [true, true, ...Array(10).fill(false)]
+    expect(checkedRefStates()).toEqual(expectedChecked)
+    expect(screen.getByText('跌幅榜').closest('button')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('BTC_USDT')).toBeInTheDocument()
+    expect(fetcher.urls.filter((u) => u.url.includes('default-config'))).toHaveLength(defaultBefore)
+    expect(fetcher.urls.filter((u) => u.method !== 'GET')).toHaveLength(writeBefore)
+    expect(vi.mocked(dataApi.getMarketReference).mock.calls.length).toBe(refBefore)
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(fetcher.puts).toHaveLength(1))
+    expect((fetcher.puts[0].config as { language: string }).language).toBe('en')
+    expect(fetcher.puts[0].name).toBe('My Edited Name')
+    expect(fetcher.puts[0].expected_version).toBe(7)
+    expect((fetcher.puts[0].config as { market_reference: string[] }).market_reference).toEqual(['gainers', 'losers'])
+  })
+
+  it('keeps dirty name and config edits across window focus background refetch', async () => {
+    const s = userStrategyWith({
+      name: 'Original Name',
+      version: 7,
+      config: {
+        ...cloneJson(baseConfig),
+        language: 'en',
+        market_reference: ['gainers'],
+      },
+    })
+    const fetcher = trackedFetch([s])
+    vi.stubGlobal('fetch', fetcher.fn)
+    renderPage()
+    await screen.findByDisplayValue('Original Name')
+    fireEvent.change(screen.getByDisplayValue('Original Name'), {
+      target: { value: 'My Edited Name' },
+    })
+    openMarketReference()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Top Losers' }))
+    const listGetsBefore = fetcher.urls.filter(
+      (u) => u.url.endsWith('/api/strategies') && u.method === 'GET'
+    ).length
+    fireEvent(window, new Event('focus'))
+    await waitFor(() =>
+      expect(
+        fetcher.urls.filter(
+          (u) => u.url.endsWith('/api/strategies') && u.method === 'GET'
+        ).length
+      ).toBeGreaterThan(listGetsBefore)
+    )
+    await screen.findByDisplayValue('My Edited Name')
+    expect(screen.getByDisplayValue('My Edited Name')).toBeInTheDocument()
+    expect(queryDirtyIndicator()).toBeInTheDocument()
+    expect(checkedRefStates()).toEqual([
+      true,
+      true,
+      ...Array(10).fill(false),
+    ])
+  })
+
+  it('explicit strategy language Select sets config.language only on user choice', async () => {
+    const s = userStrategyWith({
+      name: 'Original Name',
+      version: 3,
+      config: { ...cloneJson(baseConfig), language: 'en' },
+    })
+    const fetcher = trackedFetch([s])
+    vi.stubGlobal('fetch', fetcher.fn)
+    const view = renderPage()
+    await screen.findByDisplayValue('Original Name')
+    expect(queryDirtyIndicator()).toBeNull()
+    fireEvent.click(
+      screen.getByRole('combobox', { name: 'Strategy language' })
+    )
+    const listbox = await screen.findByRole('listbox')
+    fireEvent.click(within(listbox).getByRole('option', { name: '中文' }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'Strategy language' })
+      ).toHaveTextContent('中文')
+    )
+    expect(queryDirtyIndicator()).toBeInTheDocument()
+
+    h.language = 'zh'
+    view.rerender(
+      <ConfirmDialogProvider>
+        <StrategyStudioPage />
+      </ConfirmDialogProvider>
+    )
+    expect(
+      screen.getByRole('combobox', { name: '策略语言' })
+    ).toHaveTextContent('中文')
+    expect(queryDirtyIndicator()).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(fetcher.puts).toHaveLength(1))
+    expect((fetcher.puts[0].config as { language: string }).language).toBe('zh')
+    expect(fetcher.puts[0].expected_version).toBe(3)
+  })
+})
+
+describe('StrategyStudioPage AC-05 import and read-only built-ins', () => {
+  it('exposes keyboard-accessible import button and imports file preserving config.language', async () => {
+    const fetcher = trackedFetch([userStrategyWith()])
+    vi.stubGlobal('fetch', fetcher.fn)
+    const { container } = renderPage()
+    await screen.findByDisplayValue('My Custom Strategy')
+    expect(
+      screen.getByRole('button', { name: /Import Strategy/ })
+    ).toBeInTheDocument()
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement
+    const fileConfig = { ...cloneJson(baseConfig), language: 'en' }
+    const mockFile = {
+      name: 'import.json',
+      text: async () =>
+        JSON.stringify({ name: 'Imported EN', description: 'd', config: fileConfig }),
+    } as unknown as File
+    fireEvent.change(input, { target: { files: [mockFile] } })
+    await waitFor(() => expect(fetcher.posts).toHaveLength(1))
+    expect(fetcher.posts[0].body.config).toMatchObject({ language: 'en' })
+    expect(String(fetcher.posts[0].body.name)).toContain('Imported EN')
+  })
+
+  it('rejects invalid {} import with error notification and zero POST', async () => {
+    const fetcher = trackedFetch([userStrategyWith()])
+    vi.stubGlobal('fetch', fetcher.fn)
+    const { container } = renderPage()
+    await screen.findByDisplayValue('My Custom Strategy')
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement
+    fireEvent.change(input, {
+      target: {
+        files: [{ name: 'bad.json', text: async () => '{}' } as unknown as File],
+      },
+    })
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled())
+    expect(fetcher.posts).toHaveLength(0)
+  })
+
+  it('keeps built-in template fully read-only and clean on UI language switch', async () => {
+    const builtin = {
+      ...cloneJson(builtInStrategy),
+      version: 3,
+      config: { ...cloneJson(baseConfig), language: 'en' },
+    }
+    const fetcher = trackedFetch([builtin])
+    vi.stubGlobal('fetch', fetcher.fn)
+    const view = renderPage()
+    await screen.findByDisplayValue('System Built-in')
+    openMarketReference()
+    const defaultBefore = fetcher.urls.filter((u) =>
+      u.url.includes('default-config')
+    ).length
+    expect(screen.getByDisplayValue('System Built-in')).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Strategy language' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /^Save$/ })).toBeNull()
+    expect(screen.queryByText('Active')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Activate/i })).toBeNull()
+
+    h.language = 'zh'
+    view.rerender(
+      <ConfirmDialogProvider>
+        <StrategyStudioPage />
+      </ConfirmDialogProvider>
+    )
+    expect(queryDirtyIndicator()).toBeNull()
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+    expect(screen.getByText('系统内置模板')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '策略语言' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: '策略语言' })).toHaveTextContent('English')
+    expect(fetcher.urls.filter((u) => u.url.includes('default-config'))).toHaveLength(defaultBefore)
+    expect(fetcher.puts).toHaveLength(0)
+  })
+})
+
+describe('StrategyStudioPage AC-05 shared save confirmation and running version isolation', () => {
+  it('lists bound names, cancel keeps dirty with 0 PUT, confirm sends 1 PUT expected_version=version and keeps running versions', async () => {
+    const affected = [
+      { id: 't1', name: 'Alpha', running_version: 1, pending: false, can_start: true, reasons: [] },
+      { id: 't2', name: 'Beta', running_version: 2, pending: false, can_start: true, reasons: [] },
+    ]
+    const shared = userStrategyWith({
+      id: 'strat-shared',
+      name: 'Shared Strat',
+      version: 3,
+      affected_traders: affected,
+      config: { ...cloneJson(baseConfig), language: 'en' },
+    })
+    const fetcher = trackedFetch([shared])
+    vi.stubGlobal('fetch', fetcher.fn)
+    renderPage()
+    await screen.findByDisplayValue('Shared Strat')
+    const notice = screen.getByTestId('shared-strategy-notice')
+    expect(notice).toHaveTextContent('Alpha')
+    expect(notice).toHaveTextContent('Beta')
+    expect(notice.textContent).not.toContain('t1')
+
+    fireEvent.change(screen.getByDisplayValue('Shared Strat'), {
+      target: { value: 'Shared Edited' },
+    })
+    const saveBtn = screen.getByRole('button', { name: 'Save' })
+    fireEvent.click(saveBtn)
+    fireEvent.click(saveBtn)
+    const dialog = await screen.findByRole('alertdialog')
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
+    expect(fetcher.puts).toHaveLength(0)
+    expect(dialog.textContent).toContain('Alpha')
+    expect(dialog.textContent).toContain('Beta')
+    expect(dialog.textContent).toContain('4')
+    expect(dialog.textContent).toMatch(/running/i)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(fetcher.puts).toHaveLength(0)
+    expect(queryDirtyIndicator()).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Shared Edited')).toBeInTheDocument()
+
+    fetcher.setList([
+      {
+        ...shared,
+        version: 4,
+        affected_traders: [
+          { ...affected[0], pending: true },
+          { ...affected[1], pending: true },
+        ],
+      },
+    ])
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const secondDialog = await screen.findByRole('alertdialog')
+    fireEvent.click(
+      within(secondDialog).getByRole('button', { name: 'Save' })
+    )
+    await waitFor(() => expect(fetcher.puts).toHaveLength(1))
+    expect(fetcher.puts[0].expected_version).toBe(3)
+    expect(fetcher.puts[0].name).toBe('Shared Edited')
+    expect(
+      await screen.findByText('Saved. Alpha keeps running v1; the next explicit start would use v4.')
+    ).toBeInTheDocument()
+    expect(screen.getByText('Saved. Beta keeps running v2; the next explicit start would use v4.')).toBeInTheDocument()
+    expect(fetcher.traderWrites).toHaveLength(0)
+    expect(fetcher.puts).toHaveLength(1)
   })
 })

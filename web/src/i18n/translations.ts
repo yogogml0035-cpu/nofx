@@ -454,6 +454,7 @@ export const translations = {
       forceApplyFailed: 'Failed to force-apply model config',
       startBlocked:
         'Trader config saved, but the current configuration was blocked by the start gate and persisted as stopped: {reason}',
+      affectedGeneric: 'affected traders',
     },
     modelError: {
       reasoningEffortUnsupported:
@@ -1174,6 +1175,13 @@ export const translations = {
         'Basis: the last real runtime prompt input, which is larger than the configuration estimate.',
       upperBoundNotice:
         'No bound trader: showing the conservative upper bound, not the current live estimate.',
+      configLanguage: 'Strategy language',
+      sharedSaveTitle: 'Save shared strategy',
+      sharedSaveMessage:
+        'Traders: {traders}. Saving creates v{next}; running traders keep their current running versions until the next explicit start.',
+      sharedBadge: 'Shared strategy · {count} traders',
+      inUseBy: 'Strategy in use by {names}',
+      closeError: 'Dismiss error',
     },
 
     // Metric Tooltip
@@ -1464,6 +1472,9 @@ export const translations = {
       savedKeyPlaceholder: 'Saved. Re-enter to replace.',
       close: 'Close',
       delete: 'Delete',
+      errorDetails: 'Details',
+      errorCodeLabel: 'Error code',
+      operationIdLabel: 'Operation ID',
     },
     positionHistoryPanel: {
       tradesCount: '{count} trades',
@@ -1519,7 +1530,7 @@ export const translations = {
       updating: 'Updating...',
       updatePassword: 'Update Password',
       passwordTooShort: 'Password must be at least 8 characters',
-      passwordUpdated: 'Password updated successfully',
+      passwordUpdated: 'Password updated',
       passwordUpdateFailed: 'Failed to update password',
       modelsConfiguredOne: '{count} model configured',
       modelsConfiguredOther: '{count} models configured',
@@ -1567,6 +1578,8 @@ export const translations = {
       telegramIntro:
         'Connect a Telegram bot to receive trading notifications and interact with your traders.',
       configureTelegram: 'Configure Telegram Bot',
+      aboutAndNotices: 'About & notices',
+      exchangeKeyKeepHint: 'Saved. Leave blank to keep unchanged',
     },
 
     loggingIn: 'Signing in...',
@@ -3446,6 +3459,7 @@ export const translations = {
       forceApplyFailed: '强制应用模型配置失败',
       startBlocked:
         '机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：{reason}',
+      affectedGeneric: '受影响交易员',
     },
     modelError: {
       reasoningEffortUnsupported:
@@ -4146,6 +4160,13 @@ export const translations = {
         '当前基数来自最近一次真实运行时 prompt 输入，大于配置估算。',
       upperBoundNotice:
         '尚未绑定机器人：这里显示的是保守上界，不是当前实时估算。',
+      configLanguage: '策略语言',
+      sharedSaveTitle: '保存共享策略',
+      sharedSaveMessage:
+        '影响交易员：{traders}。保存后版本升至 v{next}，运行中的交易员仍使用当前运行版本，下次手动启动时采用新版本。',
+      sharedBadge: '共享策略 · {count} 个交易员',
+      inUseBy: '策略使用中：{names}',
+      closeError: '关闭错误提示',
     },
 
     // Metric Tooltip
@@ -4416,6 +4437,9 @@ export const translations = {
       savedKeyPlaceholder: '已保存，如需更换请重新输入',
       close: '关闭',
       delete: '删除',
+      errorDetails: '详情',
+      errorCodeLabel: '错误码',
+      operationIdLabel: '操作号',
     },
     positionHistoryPanel: {
       tradesCount: '{count} 笔',
@@ -4470,7 +4494,7 @@ export const translations = {
       updating: '更新中...',
       updatePassword: '更新密码',
       passwordTooShort: '密码至少需要 8 个字符',
-      passwordUpdated: '密码更新成功',
+      passwordUpdated: '密码已更新',
       passwordUpdateFailed: '密码更新失败',
       modelsConfiguredOne: '已配置 {count} 个模型',
       modelsConfiguredOther: '已配置 {count} 个模型',
@@ -4517,6 +4541,8 @@ export const translations = {
       loadBalancesFailed: '交易所余额加载失败',
       telegramIntro: '连接 Telegram 机器人，接收交易通知并与你的 trader 互动。',
       configureTelegram: '配置 Telegram 机器人',
+      aboutAndNotices: '关于与声明',
+      exchangeKeyKeepHint: '已保存，留空保持不变',
     },
 
     loggingIn: '登录中...',

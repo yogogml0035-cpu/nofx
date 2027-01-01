@@ -203,3 +203,80 @@ describe('describeModelErrorCode live language switch', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 })
+
+import * as modelConfigErrorsNs from './modelConfigErrors'
+
+const extractDetails = (error: unknown) =>
+  (
+    modelConfigErrorsNs as unknown as {
+      extractSafeModelErrorDetails?: (
+        e: unknown
+      ) => { code?: string; operationId?: string }
+    }
+  ).extractSafeModelErrorDetails?.(error)
+
+describe('extractSafeModelErrorDetails', () => {
+  it('extracts safe code and operationId and never raw message', () => {
+    const err = new ApiError(
+      'sqlite RAW_SQL at http://10.9.9.9:9000/x',
+      undefined,
+      undefined,
+      400,
+      { code: 'REASONING_EFFORT_UNSUPPORTED', operation_id: 'op-123_abc' }
+    )
+    expect(extractDetails(err)).toEqual({
+      code: 'REASONING_EFFORT_UNSUPPORTED',
+      operationId: 'op-123_abc',
+    })
+  })
+
+  it('prefers details.code over warning.code and falls back to warning.code then error_key', () => {
+    expect(
+      extractDetails({
+        code: 'MODEL_REQUEST_REJECTED',
+        warning: { code: 'MODEL_RATE_LIMITED' },
+        error_key: 'MODEL_AUTH_FAILED',
+      })
+    ).toEqual({ code: 'MODEL_REQUEST_REJECTED' })
+    expect(
+      extractDetails({
+        code: 'bad code url http://x',
+        warning: { code: 'MODEL_RATE_LIMITED' },
+        error_key: 'MODEL_AUTH_FAILED',
+      })
+    ).toEqual({ code: 'MODEL_RATE_LIMITED' })
+    expect(extractDetails({ error_key: 'MODEL_AUTH_FAILED' })).toEqual({
+      code: 'MODEL_AUTH_FAILED',
+    })
+  })
+
+  it('rejects SQL, URLs, newlines and overlong codes', () => {
+    for (const code of [
+      'raw sql error http://x',
+      'CODE\nBAD',
+      'lowercase_code',
+      'A',
+      'A'.repeat(65),
+    ]) {
+      expect(extractDetails({ code })).toEqual({})
+    }
+  })
+
+  it('rejects malicious operation_id strings and returns {} when nothing safe exists', () => {
+    for (const operation_id of [
+      'op\nhttp://internal',
+      'x'.repeat(300),
+      'op id with spaces',
+      'a/b?c',
+    ]) {
+      expect(extractDetails({ operation_id })).toEqual({})
+    }
+    expect(
+      extractDetails({
+        error: 'SELECT * FROM secrets',
+        message: 'RAW http://10.0.0.1',
+        warning: 'raw warning string',
+      })
+    ).toEqual({})
+  })
+})

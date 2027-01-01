@@ -1,3 +1,5 @@
+import '@/components/ui/test-dom'
+import { afterEach } from 'vitest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   fireEvent,
@@ -408,5 +410,198 @@ describe('ModelConfigModal api protocol', () => {
         sent
       )
     )
+  })
+})
+
+import { ApiError } from '../../lib/httpClient'
+import { t } from '../../i18n/translations'
+
+type ServerErrorProp = {
+  error: unknown
+  kind?: 'save' | 'force'
+} | null
+
+function renderWithServerError(
+  serverError: ServerErrorProp,
+  language: 'en' | 'zh' = 'en',
+  onSave = vi.fn()
+) {
+  const element = (err: ServerErrorProp, lang: 'en' | 'zh') => (
+    <LanguageProvider>
+      <ModelConfigModal
+        allModels={supportedModels}
+        configuredModels={[configuredModel()]}
+        editingModelId="deepseek"
+        onSave={onSave}
+        onDelete={() => {}}
+        onClose={() => {}}
+        language={lang}
+        serverError={err}
+      />
+    </LanguageProvider>
+  )
+  const view = render(element(serverError, language))
+  return {
+    ...view,
+    onSave,
+    switchLanguage: (lang: 'en' | 'zh', next: ServerErrorProp = serverError) =>
+      view.rerender(element(next, lang)),
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('ModelConfigModal serverError details behavior', () => {
+  it('renders nothing when serverError is absent or success', async () => {
+    renderModal(vi.fn())
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    expect(screen.queryByTestId('model-save-error')).toBeNull()
+    expect(screen.queryByTestId('model-error-details-trigger')).toBeNull()
+  })
+
+  it('shows localized reason and expands only safe details without network calls', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    renderWithServerError({
+      error: new ApiError('RAW_SQL http://10.9.9.9', undefined, undefined, 400, {
+        code: 'REASONING_EFFORT_UNSUPPORTED',
+        operation_id: 'op-safe-123',
+      }),
+      kind: 'save',
+    })
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    const dialog = screen.getByRole('dialog')
+    const alert = within(dialog).getByTestId('model-save-error')
+    expect(alert).toHaveTextContent(
+      t('modelError.reasoningEffortUnsupported', 'en')
+    )
+    const trigger = screen.getByTestId('model-error-details-trigger')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger).toHaveTextContent('Details')
+    expect(
+      screen.queryByTestId('model-error-details-content')
+    ).not.toBeVisible()
+    fireEvent.click(trigger)
+    const content = await screen.findByTestId('model-error-details-content')
+    expect(content).toHaveTextContent('Error code')
+    expect(content).toHaveTextContent('REASONING_EFFORT_UNSUPPORTED')
+    expect(content).toHaveTextContent('Operation ID')
+    expect(content).toHaveTextContent('op-safe-123')
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(document.body.textContent).not.toContain('RAW_SQL')
+    expect(document.body.textContent).not.toContain('10.9.9.9')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('omits details trigger when no safe identifier and hides raw error text', async () => {
+    renderWithServerError({
+      error: new Error('RAW_SQL_DETAIL at http://10.9.9.9 internal'),
+    })
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    expect(screen.getByTestId('model-save-error')).toHaveTextContent(
+      'Failed to save model config'
+    )
+    expect(screen.queryByTestId('model-error-details-trigger')).toBeNull()
+    expect(document.body.textContent).not.toContain('RAW_SQL_DETAIL')
+    expect(document.body.textContent).not.toContain('10.9.9.9')
+  })
+
+  it('does not mislabel max_tokens/context_length 400 as unsupported effort', async () => {
+    renderWithServerError({
+      error: new ApiError(
+        'max_tokens exceeded context_length limit',
+        undefined,
+        undefined,
+        400,
+        { error: 'max_tokens exceeded' }
+      ),
+    })
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    const alert = screen.getByTestId('model-save-error')
+    expect(alert).toHaveTextContent('Failed to save model config')
+    expect(alert.textContent).not.toContain('does not support the selected')
+    expect(screen.queryByTestId('model-error-details-trigger')).toBeNull()
+  })
+
+  it('shows localized force failure reason without internal runtime fields', async () => {
+    renderWithServerError(
+      {
+        error: new ApiError('raw desired_state', undefined, undefined, 500, {
+          code: 'MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS',
+          stopped_traders: 1,
+          warning: 'raw runtime_status restricted',
+        }),
+        kind: 'force',
+      },
+      'zh'
+    )
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    expect(screen.getByTestId('model-save-error')).toHaveTextContent(
+      t('modelCapability.writeFailedAfterStop', 'zh', { count: 1 })
+    )
+    expect(document.body.textContent).not.toContain('desired_state')
+    expect(document.body.textContent).not.toContain('runtime_status')
+  })
+
+  it('re-localizes reason and labels on language switch while keeping expansion and safe code', async () => {
+    const onSave = vi.fn()
+    const view = renderWithServerError(
+      {
+        error: new ApiError('RAW_SQL', undefined, undefined, 400, {
+          code: 'MODEL_REQUEST_REJECTED',
+        }),
+        kind: 'save',
+      },
+      'en',
+      onSave
+    )
+    await screen.findByTestId('model-save-error')
+    fireEvent.click(screen.getByTestId('model-error-details-trigger'))
+    await screen.findByTestId('model-error-details-content')
+    view.switchLanguage('zh')
+    await waitFor(() =>
+      expect(screen.getByTestId('model-save-error')).toHaveTextContent(
+        t('modelError.modelRequestRejected', 'zh')
+      )
+    )
+    const trigger = screen.getByTestId('model-error-details-trigger')
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(trigger).toHaveTextContent('详情')
+    expect(screen.getByTestId('model-error-details-content')).toHaveTextContent(
+      'MODEL_REQUEST_REJECTED'
+    )
+    expect(screen.getByTestId('model-error-details-content')).toHaveTextContent(
+      '错误码'
+    )
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('passes empty apiKey string to onSave on edit when stored key left blank', async () => {
+    const onSave = vi.fn()
+    renderModal(onSave)
+    const inputEl = await waitFor(() => {
+      const el = document.querySelector(
+        'input[type="password"]'
+      ) as HTMLInputElement
+      expect(el).not.toBeNull()
+      expect(input('model-context-window-input').value).toBe('1000000')
+      return el
+    })
+    expect(inputEl.value).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][1]).toBe('')
   })
 })
