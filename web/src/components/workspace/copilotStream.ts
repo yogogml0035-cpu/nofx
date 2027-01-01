@@ -134,7 +134,7 @@ function mergeToolInPlace(next: TaskStreamState, inc: IncomingTool) {
   if (kind && (!cur.kind || (cur.kind === 'other' && kind !== 'other'))) {
     cur.kind = kind
   }
-  if (!cur.state || cur.state === 'running') {
+  if (!cur.state || cur.state === 'running' || cur.state === 'unknown') {
     if (!cur.state || inc.state !== 'running') {
       cur.state = inc.state || 'unknown'
     }
@@ -704,4 +704,3 @@ export function applyTaskStreamStateToMessages(
     }
   })
 }
-
