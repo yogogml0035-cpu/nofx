@@ -760,7 +760,7 @@ export function StrategyStudioPage() {
               <Button type="button" variant="ghost" size="icon" onClick={() => fileInputRef.current?.click()} title={tr('importStrategy')} aria-label={tr('importStrategy')} className="h-8 w-8">
                 <Upload className="h-4 w-4" />
               </Button>
-              <input ref={fileInputRef} type="file" accept=".json" onChange={handleImportStrategy} className="sr-only" tabIndex={-1} aria-label={tr('importStrategy')} />
+              <input ref={fileInputRef} type="file" accept=".json" onChange={handleImportStrategy} className="sr-only" tabIndex={-1} />
               <Button type="button" variant="ghost" size="icon" onClick={handleCreateStrategy} title={tr('newStrategyTooltip')} aria-label={tr('newStrategyTooltip')} className="h-8 w-8">
                 <Plus className="h-4 w-4" />
               </Button>

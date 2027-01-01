@@ -308,7 +308,7 @@ export function ExchangeConfigModal({ allExchanges, editingExchangeId, onSave, o
       <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open && secureInputTarget === null && !showGuide) onClose() }}>
         <DialogContent
           ref={(node) => { const b = node ? Array.from(node.children).find((el) => el.tagName === "BUTTON" && el.classList.contains("absolute")) : undefined; if (b) (b as HTMLElement).style.display = "none" }}
-          className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-2xl gap-0 overflow-y-auto p-0">
+          className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-2xl gap-0 overflow-y-auto p-0 data-[state=closed]:hidden">
           <DialogHeader className="flex-row items-center justify-between space-y-0 border-b border-border px-4 py-3 text-left sm:px-6">
             <div className="flex min-w-0 items-center gap-2">
               {currentStep > 0 && !editingExchangeId && (
