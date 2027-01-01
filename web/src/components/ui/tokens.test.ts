@@ -90,11 +90,11 @@ describe('Flow light semantic tokens', () => {
     }
   })
 
-  it('keeps legacy brand and surface custom properties intact for unmigrated pages', () => {
-    expect(customProps['--color-nofx-gold']).toBe('#295be8')
-    expect(customProps['--color-nofx-bg']).toBe('#f6f8fc')
-    expect(customProps['--color-nofx-success']).toBe('#2e8b57')
-    expect(customProps['--color-nofx-danger']).toBe('#d6433a')
+  it('removes legacy nofx custom-props color aliases after migration', () => {
+    const legacyKeys = Object.keys(customProps).filter(
+      (k) => k.startsWith('--color-') && k.includes('-nofx-')
+    )
+    expect(legacyKeys).toEqual([])
   })
 
   it('meets WCAG AA 4.5:1 contrast for muted text on canvas and card surfaces', () => {

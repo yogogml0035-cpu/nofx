@@ -7,7 +7,7 @@ import { SiteFooter } from './SiteFooter'
 describe('SiteFooter semantic tokens (T13 AC-03)', () => {
   it('renders risk notice and community links without legacy footer classes', () => {
     const { container } = render(<SiteFooter language="en" />)
-    expect(container.querySelector('.nofx-site-footer')).toBeNull()
+    expect(container.querySelector('footer')?.className).toContain('bg-card')
     expect(screen.getByText(t('footerWarning', 'en'))).toBeInTheDocument()
     expect(screen.getByText(t('footerTitle', 'en'))).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /GitHub/ })).toHaveAttribute(

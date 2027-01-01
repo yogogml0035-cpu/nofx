@@ -620,7 +620,7 @@ export function ComparisonChart({
           {formatUsdt(series?.net, t('workspace.summary.unknown', language))}
         </span>
         {showReturn ? (
-          <span className="font-mono text-[10px] text-nofx-text-muted">
+          <span className="font-mono text-[10px] text-muted-foreground">
             {t('workspace.summary.returnRate', language, {
               value: (series!.return! * 100).toFixed(2),
             })}
@@ -838,7 +838,7 @@ export function ComparisonChart({
                           )}
                         </div>
                         {showReturn ? (
-                          <div className="text-[10px] text-nofx-text-muted">
+                          <div className="text-[10px] text-muted-foreground">
                             {t('workspace.summary.returnRate', language, {
                               value: (series!.return! * 100).toFixed(2),
                             })}

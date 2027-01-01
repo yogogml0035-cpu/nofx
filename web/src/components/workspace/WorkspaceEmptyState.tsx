@@ -20,10 +20,10 @@ export function WorkspaceEmptyState({
         <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#edf2ff] text-[#295be8]">
           <Bot className="h-7 w-7" />
         </div>
-        <h1 className="text-xl font-semibold tracking-tight text-nofx-text-main">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">
           {t('workspace.emptyTitle', language)}
         </h1>
-        <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-nofx-text-muted">
+        <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
           {t('workspace.emptyDescription', language)}
         </p>
 
@@ -51,7 +51,7 @@ export function WorkspaceEmptyState({
           <button
             type="button"
             onClick={onGoToConfig}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-nofx-text-muted transition-colors hover:text-[#295be8]"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-[#295be8]"
           >
             <Settings className="h-3.5 w-3.5" />
             {t('workspace.goToConfig', language)}

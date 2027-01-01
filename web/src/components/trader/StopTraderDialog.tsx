@@ -293,7 +293,7 @@ export function PendingStopBanner({
           key={item.operationId}
           className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
             item.kind === 'error'
-              ? 'border-nofx-danger/30 bg-nofx-danger/8 text-nofx-danger'
+              ? 'border-destructive/30 bg-destructive/8 text-foreground'
               : 'border-amber-500/35 bg-amber-500/10 text-amber-900'
           }`}
         >

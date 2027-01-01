@@ -56,9 +56,9 @@ const groupLabels: Record<string, string> = {
 }
 
 const toneBorder: Record<string, string> = {
-  gold: 'border-nofx-gold/40',
+  gold: 'border-primary/40',
   purple: 'border-purple-500/40',
-  red: 'border-nofx-danger/40',
+  red: 'border-destructive/40',
   sky: 'border-sky-500/40',
   pink: 'border-pink-500/40',
   emerald: 'border-emerald-600/40',
@@ -66,9 +66,9 @@ const toneBorder: Record<string, string> = {
 }
 
 const toneDot: Record<string, string> = {
-  gold: 'bg-nofx-gold',
+  gold: 'bg-primary',
   purple: 'bg-purple-500',
-  red: 'bg-nofx-danger',
+  red: 'bg-destructive',
   sky: 'bg-sky-600',
   pink: 'bg-pink-500',
   emerald: 'bg-emerald-600',
@@ -184,14 +184,14 @@ export function IndicatorEditor({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-lg border border-nofx-gold/20 bg-nofx-gold/5 p-4">
-        <div className="flex items-center gap-2 text-nofx-text">
-          <BarChart2 className="h-5 w-5 text-nofx-gold" />
+      <div className="rounded-lg border border-primary/20 bg-primary/5 p-4">
+        <div className="flex items-center gap-2 text-foreground">
+          <BarChart2 className="h-5 w-5 text-primary" />
           <h3 className="font-semibold">
             {t(language, '真实行情输入', 'Real market inputs')}
           </h3>
         </div>
-        <p className="mt-1 text-xs leading-5 text-nofx-text-muted">
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
           {t(
             language,
             'AI 只喂交易所原生 K 线、成交量、资金费率/持仓等交易所可用数据；不混入外部聚合数据。',
@@ -200,18 +200,18 @@ export function IndicatorEditor({
         </p>
       </div>
 
-      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
+      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-secondary p-4">
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-sm font-semibold text-nofx-text">
-              <TrendingUp className="h-4 w-4 text-nofx-gold" />
+            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <TrendingUp className="h-4 w-4 text-primary" />
               {t(language, 'K 线数据', 'Candles')}
-              <span className="inline-flex items-center gap-1 rounded-full bg-nofx-gold/10 px-2 py-0.5 text-[10px] font-medium text-nofx-gold">
+              <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
                 <Lock className="h-3 w-3" />
                 {t(language, '必需', 'Required')}
               </span>
             </div>
-            <p className="mt-1 text-xs text-nofx-text-muted">
+            <p className="mt-1 text-xs text-muted-foreground">
               {t(
                 language,
                 '来自交易所 K 线数据。最多选择 4 个时间周期。',
@@ -219,7 +219,7 @@ export function IndicatorEditor({
               )}
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs text-nofx-text-muted">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
             {t(language, '根数', 'Bars')}
             <input
               type="number"
@@ -240,7 +240,7 @@ export function IndicatorEditor({
               disabled={disabled}
               onChange={(e) => setPrimaryCountDraft(e.target.value)}
               onBlur={commitPrimaryCount}
-              className="w-20 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1 text-center text-nofx-text disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-20 rounded-lg border border-[rgba(25,36,52,0.14)] bg-background px-2 py-1 text-center text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
         </div>
@@ -248,7 +248,7 @@ export function IndicatorEditor({
         <div className="space-y-3">
           {['scalp', 'intraday', 'swing', 'position'].map((group) => (
             <div key={group} className="flex items-center gap-3">
-              <span className="w-16 text-[11px] text-nofx-text-muted">
+              <span className="w-16 text-[11px] text-muted-foreground">
                 {groupLabels[group]}
               </span>
               <div className="flex flex-wrap gap-2">
@@ -266,8 +266,8 @@ export function IndicatorEditor({
                         onDoubleClick={() => setPrimary(tf.value)}
                         className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${
                           selected
-                            ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
-                            : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter text-nofx-text-muted hover:border-[rgba(25,36,52,0.28)] hover:text-nofx-text'
+                            ? 'border-primary bg-primary/10 text-primary'
+                            : 'border-[rgba(25,36,52,0.14)] bg-card text-muted-foreground hover:border-[rgba(25,36,52,0.28)] hover:text-foreground'
                         } disabled:cursor-not-allowed disabled:opacity-50`}
                         title={
                           primary
@@ -286,13 +286,13 @@ export function IndicatorEditor({
         </div>
       </div>
 
-      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
-        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-nofx-text">
-          <Activity className="h-4 w-4 text-nofx-success" />
+      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-secondary p-4">
+        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Activity className="h-4 w-4 text-foreground" />
           {t(language, '可选技术指标', 'Optional technical indicators')}
         </div>
-        <div className="mb-3 flex items-start gap-2 rounded-lg border border-nofx-success/15 bg-nofx-success/5 p-3 text-xs text-nofx-text-muted">
-          <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-nofx-success" />
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-success/15 bg-success/5 p-3 text-xs text-muted-foreground">
+          <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-foreground" />
           {t(
             language,
             '默认只给原始 K 线，AI 可以自己计算。需要固定指标时再开启。',
@@ -310,19 +310,19 @@ export function IndicatorEditor({
                 onClick={() => toggleBool(key)}
                 className={`rounded-lg border p-3 text-left transition-colors ${
                   enabled
-                    ? `${toneBorder[tone]} bg-nofx-bg-lighter`
-                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:bg-nofx-bg-deeper'
+                    ? `${toneBorder[tone]} bg-card`
+                    : 'border-[rgba(25,36,52,0.14)] bg-card hover:bg-secondary'
                 } disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                <div className="flex items-center justify-between text-sm font-medium text-nofx-text">
+                <div className="flex items-center justify-between text-sm font-medium text-foreground">
                   <span>{label}</span>
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      enabled ? toneDot[tone] : 'bg-nofx-text-muted/40'
+                      enabled ? toneDot[tone] : 'bg-muted-foreground/40'
                     }`}
                   />
                 </div>
-                <div className="mt-1 text-[11px] text-nofx-text-muted">
+                <div className="mt-1 text-[11px] text-muted-foreground">
                   {hint}
                 </div>
               </button>
@@ -331,9 +331,9 @@ export function IndicatorEditor({
         </div>
       </div>
 
-      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
-        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-nofx-text">
-          <Clock className="h-4 w-4 text-nofx-gold" />
+      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-secondary p-4">
+        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Clock className="h-4 w-4 text-primary" />
           {t(language, '交易所上下文', 'Exchange context')}
         </div>
         <div className="grid gap-2 sm:grid-cols-3">
@@ -347,19 +347,19 @@ export function IndicatorEditor({
                 onClick={() => toggleBool(key)}
                 className={`rounded-lg border p-3 text-left transition-colors ${
                   enabled
-                    ? `${toneBorder[tone]} bg-nofx-bg-lighter`
-                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:bg-nofx-bg-deeper'
+                    ? `${toneBorder[tone]} bg-card`
+                    : 'border-[rgba(25,36,52,0.14)] bg-card hover:bg-secondary'
                 } disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                <div className="flex items-center justify-between text-sm font-medium text-nofx-text">
+                <div className="flex items-center justify-between text-sm font-medium text-foreground">
                   <span>{label}</span>
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      enabled ? toneDot[tone] : 'bg-nofx-text-muted/40'
+                      enabled ? toneDot[tone] : 'bg-muted-foreground/40'
                     }`}
                   />
                 </div>
-                <div className="mt-1 text-[11px] text-nofx-text-muted">
+                <div className="mt-1 text-[11px] text-muted-foreground">
                   {hint}
                 </div>
               </button>

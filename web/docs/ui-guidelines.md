@@ -6,7 +6,7 @@
 
 - 组件从 `@/components/ui/<name>` 导入。`cn` 只从 `@/lib/cn` 导入，禁止创建或导入 `@/lib/utils`，禁止安装 `cn` 或 `radix-ui` 汇总包；Radix 依赖用 `@radix-ui/react-*`。
 - 配置入口是 `components.json`（`"utils": "@/lib/cn"`）。用官方 shadcn CLI 增补原语后逐行审阅生成的 diff，删掉 Vite 用不到的 `"use client"`，保留 React 18 兼容依赖。
-- `web/postcss.config.js` 只保留 `@tailwindcss/postcss`。不要加 `@tailwindcss/vite`，不要改 `--radius-*` 默认值，不要动 `src/index.css` 里仍在使用的 `--nofx-*`、`--panel-*` 和 `--brand`。
+- `web/postcss.config.js` 只保留 `@tailwindcss/postcss`。不要加 `@tailwindcss/vite`，不要改 `--radius-*` 默认值；旧 `--color-nofx-*` 与 `--nofx-*` 颜色别名已删除，组件一律使用 `src/styles/tokens.css` 的语义令牌，不再新增或引用旧 `nofx-*` 颜色变量。
 - 一个组件只保留一份实现。`ui/*` 里不放业务请求、SWR 缓存或路由跳转；业务状态留在调用方。
 
 ## 组件选用
@@ -66,7 +66,7 @@
 - 盈利对应 `success`（`#2e8b57`），亏损对应 `destructive`（`#d6433a`）。
 - 在白色或画布底色上，`#2e8b57` 文字对比度是 4.25:1，`#d6433a` 是 4.45:1，都不够 4.5:1 细字标准。细字金额、百分比和错误正文用 `text-foreground`（`#192434`），靠正负号、图标和文字标签表达方向，例如 `+12.50 USDT`、`−3.20%`、`止盈不足` 配警示图标。只有大号粗体字（不小于 18.66px 且粗体，或 24px 以上常规字）才直接用 `text-success` / `text-destructive`，且仍必须带 `+`/`−` 号或文字。
 - 盈亏信息不得只靠红绿颜色区分（U2）。正数写 `+`，负数写 `−`，未知或未采集写 `未采集` / `未知`，不要写成 `0`。
-- 不要在 `@theme` 新增 `--color-profit` 或 `--color-loss`：旧 `index.css` 的 `.bg-profit`、`.text-profit` 等非分层规则会覆盖同名工具类。旧类留给未迁移页面，新代码用上表语义令牌。
+- 不要在 `@theme` 新增 `--color-profit` 或 `--color-loss`：旧 `index.css` 的 `.bg-profit`、`.text-profit` 等非分层规则和 `--binance-*` 旧变量已删除。新代码盈亏细字用上表的 `text-foreground` 配正负号与文字标签，填充用上表的语义令牌。
 - 新组件不要读取旧变量 `--muted`（`brand.css` 里它是 `#637087` 文字色）或 `--accent`。
 
 桌面悬浮分栏参考外距 12px（`m-3`）、圆角 16px（`rounded-2xl`）、轻描边 `border-border` 和浅阴影 `shadow`。

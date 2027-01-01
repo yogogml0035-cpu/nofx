@@ -516,7 +516,7 @@ describe('ChatInput model picker', () => {
       target: { value: 'hello' },
     })
     expect(sendBtn.className).toContain('bg-primary')
-    expect(sendBtn.className).not.toContain('bg-nofx-gold')
+    expect(sendBtn.className).toContain('text-primary-foreground')
     expect(sendBtn.querySelector('svg')?.getAttribute('aria-hidden')).toBe(
       'true'
     )

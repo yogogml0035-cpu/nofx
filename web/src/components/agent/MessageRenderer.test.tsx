@@ -57,7 +57,7 @@ describe('MessageRenderer free-form fidelity and semantic tokens', () => {
     expect(container.textContent).toBe(before)
   })
 
-  it('uses T01 semantic color tokens with zero hex or nofx-gold classes while keeping safe links', () => {
+  it('uses T01 semantic color tokens with zero hex or legacy alias classes while keeping safe links', () => {
     const md = [
       '### 标题',
       '',
@@ -72,8 +72,6 @@ describe('MessageRenderer free-form fidelity and semantic tokens', () => {
     const { container } = render(<div>{renderMessageContent(md)}</div>)
     const html = container.innerHTML
     for (const forbidden of [
-      'text-nofx-gold',
-      'text-nofx-text',
       'bg-[#',
       'text-[#',
       'border-[#',
@@ -82,6 +80,8 @@ describe('MessageRenderer free-form fidelity and semantic tokens', () => {
     ]) {
       expect(html).not.toContain(forbidden)
     }
+    expect(html).toContain('text-primary')
+    expect(html).toContain('text-foreground')
     const links = container.querySelectorAll('a')
     expect(links).toHaveLength(2)
     expect(links[0].getAttribute('href')).toBe('https://example.com/docs')

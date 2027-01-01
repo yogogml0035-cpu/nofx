@@ -98,7 +98,7 @@ export function HelpTip({
         aria-label={label}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="shrink-0 text-nofx-text-muted transition hover:text-nofx-gold"
+        className="shrink-0 text-muted-foreground transition hover:text-primary"
       >
         <HelpCircle className="h-3.5 w-3.5" />
       </button>
@@ -109,10 +109,10 @@ export function HelpTip({
           style={style ?? { visibility: 'hidden' }}
           className="absolute top-6 z-30 rounded-xl border border-[var(--line)] bg-white p-3.5 shadow-[var(--shadow-lg)]"
         >
-          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-nofx-gold">
+          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
             {label}
           </div>
-          <div className="space-y-1.5 text-xs leading-relaxed text-nofx-text-muted">
+          <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
             {children}
           </div>
         </div>

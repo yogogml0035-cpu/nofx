@@ -256,7 +256,7 @@ describe('model list protocol and availability', () => {
       expect(within(row('Claude')).getByText('Messages')).toBeInTheDocument()
 
       const missing = within(row('Claude')).getByText(label)
-      expect(missing.className).not.toContain('bg-nofx-success')
+      expect(missing.className).not.toContain('bg-success')
       expect(
         within(row('Claude')).queryByText(
           language === 'zh' ? '已启用' : 'Active'

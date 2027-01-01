@@ -47,7 +47,7 @@ describe('ResetPasswordPage host recovery guide (T13 U4)', () => {
     cleanup()
   })
 
-  it('shows exact CLI command without inline hex style hacks or btn-icon class', () => {
+  it('shows exact CLI command and semantic button classes without inline hex styles', () => {
     const { container } = render(
       <MemoryRouter initialEntries={['/reset-password']}>
         <ResetPasswordPage />
@@ -55,7 +55,8 @@ describe('ResetPasswordPage host recovery guide (T13 U4)', () => {
     )
     expect(screen.getByText(COMMAND)).toBeInTheDocument()
     expect(screen.getByText(t('resetPasswordCliSecurityNote', 'en'))).toBeInTheDocument()
-    expect(container.querySelector('.btn-icon')).toBeNull()
+    expect(screen.getByRole('button', { name: t('copy', 'en') }).className).toContain('text-muted-foreground')
+    expect(container.querySelector('button')?.getAttribute('style')).toBeNull()
   })
 
   it('copies exact command to clipboard when copy button clicked', async () => {

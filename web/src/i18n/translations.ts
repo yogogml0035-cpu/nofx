@@ -9,21 +9,16 @@ export const translations = {
     // Header
     subtitle: 'Multi-AI Model Trading Platform',
     details: 'Details',
-    tradingPanel: 'Trading Panel',
     competition: 'Competition',
     running: 'RUNNING',
     stopped: 'STOPPED',
-    adminMode: 'Admin Mode',
     logout: 'Logout',
-    switchTrader: 'Switch Trader:',
     view: 'View',
     viewConfig: 'View Config',
 
     // Navigation
     workspaceNav: 'Workspace',
-    realtimeNav: 'Realtime',
     configNav: 'Config',
-    dashboardNav: 'Dashboard',
     strategyNav: 'Strategy',
     faqNav: 'Help',
 
@@ -95,20 +90,8 @@ export const translations = {
     viewChart: 'Click to view chart',
 
     // Competition Page
-    aiCompetition: 'AI Competition',
     traders: 'traders',
-    liveBattle: 'Live Battle',
-    realTimeBattle: 'Real-time Battle',
-    leader: 'Leader',
-    leaderboard: 'Leaderboard',
     live: 'LIVE',
-    realTime: 'LIVE',
-    performanceComparison: 'Performance Comparison',
-    realTimePnL: 'Real-time PnL %',
-    realTimePnLPercent: 'Real-time PnL %',
-    headToHead: 'Head-to-Head Battle',
-    leadingBy: 'Leading by {gap}%',
-    behindBy: 'Behind by {gap}%',
     equity: 'Equity',
     pnl: 'P&L',
     pos: 'Pos',
@@ -482,9 +465,7 @@ export const translations = {
     email: 'Email',
     password: 'Password',
     confirmPassword: 'Confirm Password',
-    usernamePlaceholder: 'your username',
     passwordPlaceholder: 'Enter your password',
-    confirmPasswordPlaceholder: 'Re-enter your password',
     passwordRequirements: 'Password requirements',
     passwordRuleMinLength: 'Minimum 8 characters',
     passwordRuleUppercase: 'At least 1 uppercase letter',
@@ -494,30 +475,15 @@ export const translations = {
     passwordRuleMatch: 'Passwords match',
     passwordNotMeetRequirements:
       'Password does not meet the security requirements',
-    loginTitle: 'Sign in to your account',
-    registerTitle: 'Create a new account',
     loginButton: 'Sign In',
     registerButton: 'Sign Up',
     back: 'Back',
-    noAccount: "Don't have an account?",
     hasAccount: 'Already have an account?',
-    registerNow: 'Sign up now',
-    loginNow: 'Sign in now',
     forgotPassword: 'Forgot password?',
     forgotAccount: 'Forgot account?',
-    forgotAccountConfirm:
-      '⚠️ This will permanently delete EVERYTHING: users, traders, strategies, AI model API keys, and exchange API keys. Export anything you need to keep BEFORE continuing. Re-registration will NOT restore them. Continue?',
-    forgotAccountSuccess:
-      'Account reset successful! You can now register a new account.',
-    rememberMe: 'Remember me',
     resetPassword: 'Reset Password',
     resetPasswordTitle: 'Reset your password',
     newPassword: 'New Password',
-    newPasswordPlaceholder: 'Enter new password (at least 6 characters)',
-    resetPasswordButton: 'Reset Password',
-    resetPasswordSuccess:
-      'Password reset successful! Please login with your new password',
-    resetPasswordFailed: 'Password reset failed',
     backToLogin: 'Back to Login',
     resetPasswordCliIntro:
       'For security, password recovery is no longer available from the browser. Run this command on the server where NOFX is installed:',
@@ -526,22 +492,11 @@ export const translations = {
     resetAccountCliIntro:
       'To wipe everything and start over, run this command on the server where NOFX is installed:',
     copy: 'Copy',
-    loginSuccess: 'Login successful',
-    registrationSuccess: 'Registration successful',
     loginFailed: 'Login failed. Please check your email and password.',
     registrationFailed: 'Registration failed. Please try again.',
     sessionExpired: 'Session expired, please login again',
-    invalidCredentials: 'Invalid email or password',
-    weak: 'Weak',
     medium: 'Medium',
     strong: 'Strong',
-    passwordStrength: 'Password strength',
-    passwordStrengthHint:
-      'Use at least 8 characters with mix of letters, numbers and symbols',
-    passwordMismatch: 'Passwords do not match',
-    emailRequired: 'Email is required',
-    passwordRequired: 'Password is required',
-    invalidEmail: 'Invalid email format',
     passwordTooShort: 'Password must be at least 6 characters',
 
     // Landing Page
@@ -550,7 +505,6 @@ export const translations = {
     loggedInAs: 'Logged in as',
     exitLogin: 'Sign Out',
     signIn: 'Sign In',
-    signUp: 'Sign Up',
     registrationClosed: 'Registration Closed',
     registrationClosedMessage:
       'User registration is currently disabled. Please contact the administrator for access.',
@@ -622,8 +576,6 @@ export const translations = {
     step4Title: 'Optimize & Contribute',
     step4Desc:
       'Monitor trading, submit PRs to improve framework. Join Telegram to share strategies.',
-    riskWarningText:
-      'Dev branch is unstable, do not use funds you cannot afford to lose. NOFX is non-custodial, no official strategies. Trading involves risks, invest carefully.',
 
     // Community Section (testimonials are kept as-is since they are quotes)
 
@@ -633,13 +585,11 @@ export const translations = {
     resources: 'Resources',
     documentation: 'Documentation',
     supporters: 'Supporters',
-    strategicInvestment: '(Strategic Investment)',
 
     // Login Modal
     accessNofxPlatform: 'Access NOFX Platform',
     loginRegisterPrompt:
       'Please login or register to access the full AI trading platform',
-    registerNewAccount: 'Register New Account',
 
     // FAQ Page
     faqStillHaveQuestions: 'Still Have Questions?',
@@ -1023,7 +973,6 @@ export const translations = {
     },
 
     // Data Page
-    dataCenter: 'Data Center',
     marketContext: {
       title: 'Market Environment Context',
       desc: 'Opt-in Gate market context injected into the AI decision prompt (overview / fear & greed / news & sentiment).',
@@ -1431,7 +1380,6 @@ export const translations = {
       no: 'No',
     },
     candidateCoins: 'Candidate Coins',
-    dataNav: 'Data',
     accountSettings: 'Account settings',
     systemPrompt: 'System Prompt',
     userPrompt: 'User Prompt',
@@ -3048,21 +2996,16 @@ export const translations = {
     // Header
     subtitle: '多AI模型交易平台',
     details: '详情',
-    tradingPanel: '交易面板',
     competition: '竞赛',
     running: '运行中',
     stopped: '已停止',
-    adminMode: '管理员模式',
     logout: '退出',
-    switchTrader: '切换交易员:',
     view: '查看',
     viewConfig: '查看配置',
 
     // Navigation
     workspaceNav: '工作台',
-    realtimeNav: '实时',
     configNav: '配置',
-    dashboardNav: '看板',
     strategyNav: '策略',
     faqNav: '帮助',
 
@@ -3134,20 +3077,8 @@ export const translations = {
     viewChart: '点击查看图表',
 
     // Competition Page
-    aiCompetition: 'AI竞赛',
     traders: '交易员',
-    liveBattle: '实时对战',
-    realTimeBattle: '实时对战',
-    leader: '领先者',
-    leaderboard: '排行榜',
     live: '实时',
-    realTime: '实时',
-    performanceComparison: '表现对比',
-    realTimePnL: '实时收益率',
-    realTimePnLPercent: '实时收益率',
-    headToHead: '正面对决',
-    leadingBy: '领先 {gap}%',
-    behindBy: '落后 {gap}%',
     equity: '权益',
     pnl: '收益',
     pos: '持仓',
@@ -3493,9 +3424,7 @@ export const translations = {
     email: '邮箱',
     password: '密码',
     confirmPassword: '确认密码',
-    usernamePlaceholder: '请输入用户名',
     passwordPlaceholder: '请输入密码（至少6位）',
-    confirmPasswordPlaceholder: '请再次输入密码',
     passwordRequirements: '密码要求',
     passwordRuleMinLength: '至少 8 位',
     passwordRuleUppercase: '至少 1 个大写字母',
@@ -3504,28 +3433,15 @@ export const translations = {
     passwordRuleSpecial: '至少 1 个特殊字符（@#$%!&*?）',
     passwordRuleMatch: '两次密码一致',
     passwordNotMeetRequirements: '密码不符合安全要求',
-    loginTitle: '登录到您的账户',
-    registerTitle: '创建新账户',
     loginButton: '登录',
     registerButton: '注册',
     back: '返回',
-    noAccount: '还没有账户？',
     hasAccount: '已有账户？',
-    registerNow: '立即注册',
-    loginNow: '立即登录',
     forgotPassword: '忘记密码？',
     forgotAccount: '忘记账户？',
-    forgotAccountConfirm:
-      '⚠️ 这将永久删除全部数据：用户、Trader、策略、AI 模型 API Key、交易所 API Key。请务必在继续前导出需要保留的内容。重新注册不会恢复任何数据。确定要继续吗？',
-    forgotAccountSuccess: '账户已重置！现在可以注册新账户了。',
-    rememberMe: '记住我',
     resetPassword: '重置密码',
     resetPasswordTitle: '重置您的密码',
     newPassword: '新密码',
-    newPasswordPlaceholder: '请输入新密码（至少6位）',
-    resetPasswordButton: '重置密码',
-    resetPasswordSuccess: '密码重置成功！请使用新密码登录',
-    resetPasswordFailed: '密码重置失败',
     backToLogin: '返回登录',
     resetPasswordCliIntro:
       '出于安全考虑，密码找回不再通过浏览器进行。请在部署 NOFX 的服务器上运行以下命令：',
@@ -3534,21 +3450,11 @@ export const translations = {
     resetAccountCliIntro:
       '如需清空所有数据并重新开始，请在部署 NOFX 的服务器上运行以下命令：',
     copy: '复制',
-    loginSuccess: '登录成功',
-    registrationSuccess: '注册成功',
     loginFailed: '登录失败，请检查您的邮箱和密码。',
     registrationFailed: '注册失败，请重试。',
     sessionExpired: '登录已过期，请重新登录',
-    invalidCredentials: '邮箱或密码错误',
-    weak: '弱',
     medium: '中',
     strong: '强',
-    passwordStrength: '密码强度',
-    passwordStrengthHint: '建议至少8位，包含大小写、数字和符号',
-    passwordMismatch: '两次输入的密码不一致',
-    emailRequired: '请输入邮箱',
-    passwordRequired: '请输入密码',
-    invalidEmail: '邮箱格式不正确',
     passwordTooShort: '密码至少需要6个字符',
 
     // Landing Page
@@ -3557,7 +3463,6 @@ export const translations = {
     loggedInAs: '已登录为',
     exitLogin: '退出登录',
     signIn: '登录',
-    signUp: '注册',
     registrationClosed: '注册已关闭',
     registrationClosedMessage:
       '平台当前不开放新用户注册，如需访问请联系管理员获取账号。',
@@ -3619,8 +3524,6 @@ export const translations = {
       '一键 Docker 部署，启动 AI 代理。注意：高风险市场，仅用闲钱测试。',
     step4Title: '优化与贡献',
     step4Desc: '监控交易，提交 PR 改进框架。加入 Telegram 分享策略。',
-    riskWarningText:
-      'dev 分支不稳定，勿用无法承受损失的资金。NOFX 非托管，无官方策略。交易有风险，投资需谨慎。',
 
     // Community Section (testimonials are kept as-is since they are quotes)
 
@@ -3630,12 +3533,10 @@ export const translations = {
     resources: '资源',
     documentation: '文档',
     supporters: '支持方',
-    strategicInvestment: '(战略投资)',
 
     // Login Modal
     accessNofxPlatform: '访问 NOFX 平台',
     loginRegisterPrompt: '请选择登录或注册以访问完整的 AI 交易平台',
-    registerNewAccount: '注册新账号',
 
     // Candidate Coins Warnings
     candidateCoins: '候选币种',
@@ -4015,7 +3916,6 @@ export const translations = {
     },
 
     // Data Page
-    dataCenter: '数据中心',
     marketContext: {
       title: '市场环境上下文',
       desc: '勾选后决策时向 AI 注入对应 Gate 市场数据（总览 / 恐惧贪婪 / 新闻与情绪）。',
@@ -4405,7 +4305,6 @@ export const translations = {
       yes: '是',
       no: '否',
     },
-    dataNav: '数据',
     accountSettings: '账号设置',
     systemPrompt: '系统提示词',
     userPrompt: '用户提示词',

@@ -12,7 +12,7 @@ function ChangeCell({ pct }: { pct: number | undefined }) {
   if (pct === undefined) return '—'
   return (
     <span
-      className={`font-semibold ${pct >= 0 ? 'text-nofx-success' : 'text-nofx-danger'}`}
+      className={`font-semibold ${pct >= 0 ? 'text-foreground' : 'text-foreground'}`}
     >
       {`${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}
     </span>
@@ -24,7 +24,7 @@ function RateCell({ rate }: { rate: number | undefined }) {
   if (!rate) return text
   return (
     <span
-      className={`font-semibold ${rate > 0 ? 'text-nofx-success' : 'text-nofx-danger'}`}
+      className={`font-semibold ${rate > 0 ? 'text-foreground' : 'text-foreground'}`}
     >
       {text}
     </span>

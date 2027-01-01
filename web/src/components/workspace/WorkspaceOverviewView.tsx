@@ -442,7 +442,7 @@ export function WorkspaceOverviewView({
           {periodNetText !== null ? (
             <div className="mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold text-foreground">
               <span>{periodNetText}</span>
-              <span className="text-xs font-medium text-nofx-text-muted">
+              <span className="text-xs font-medium text-muted-foreground">
                 USDT
               </span>
             </div>

@@ -125,16 +125,16 @@ export function CoinSourceEditor({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-lg border border-nofx-gold/20 bg-nofx-gold/5 p-4">
+      <div className="rounded-lg border border-primary/20 bg-primary/5 p-4">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-nofx-text">
-              <Globe2 className="w-5 h-5 text-nofx-gold" />
+            <div className="flex items-center gap-2 text-foreground">
+              <Globe2 className="w-5 h-5 text-primary" />
               <h3 className="font-semibold">
                 {t(language, '加密货币标的', 'Crypto markets')}
               </h3>
             </div>
-            <p className="mt-1 text-xs leading-5 text-nofx-text-muted">
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
               {t(
                 language,
                 '从 Gate USDT 永续合约清单中选择交易标的；清单按 24h 成交额排序。',
@@ -142,7 +142,7 @@ export function CoinSourceEditor({
               )}
             </p>
           </div>
-          <span className="rounded-full bg-nofx-gold/10 px-2.5 py-1 text-[11px] font-medium text-nofx-gold">
+          <span className="rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary">
             {symbols.length || '—'}{' '}
             {t(language, '个可视化标的', 'visual markets')}
           </span>
@@ -151,9 +151,9 @@ export function CoinSourceEditor({
 
       <div className="space-y-4">
         <div>
-          <div className="mb-2 flex items-center justify-between gap-3 text-sm font-medium text-nofx-text">
+          <div className="mb-2 flex items-center justify-between gap-3 text-sm font-medium text-foreground">
             <span>{t(language, '自选标的', 'Selected markets')}</span>
-            <span className="text-xs font-normal text-nofx-text-muted">
+            <span className="text-xs font-normal text-muted-foreground">
               {selectedCoins.length}/{SELECTED_MARKET_LIMIT}
             </span>
           </div>
@@ -162,7 +162,7 @@ export function CoinSourceEditor({
               selectedMarketSymbols.map((symbol) => (
                 <span
                   key={symbol.symbol}
-                  className="inline-flex items-center gap-2 rounded-full border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-3 py-1.5 text-xs text-nofx-text"
+                  className="inline-flex items-center gap-2 rounded-full border border-[rgba(25,36,52,0.14)] bg-card px-3 py-1.5 text-xs text-foreground"
                 >
                   {displaySymbol(symbol)}
                   {!disabled && (
@@ -174,7 +174,7 @@ export function CoinSourceEditor({
                         `移除 ${displaySymbol(symbol)}`,
                         `Remove ${displaySymbol(symbol)}`
                       )}
-                      className="text-nofx-text-muted hover:text-nofx-danger"
+                      className="text-muted-foreground hover:text-foreground"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -182,7 +182,7 @@ export function CoinSourceEditor({
                 </span>
               ))
             ) : (
-              <span className="text-xs text-nofx-text-muted">
+              <span className="text-xs text-muted-foreground">
                 {t(
                   language,
                   '点击下方标的卡片添加。',
@@ -193,10 +193,10 @@ export function CoinSourceEditor({
           </div>
         </div>
 
-        <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3">
+        <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-secondary p-3">
           <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-nofx-text-muted" />
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 value={query}
                 disabled={disabled}
@@ -206,18 +206,18 @@ export function CoinSourceEditor({
                   '搜索 BTC / ETH / SOL…',
                   'Search BTC / ETH / SOL…'
                 )}
-                className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg py-2 pl-9 pr-3 text-sm text-nofx-text placeholder:text-nofx-text-muted focus:border-nofx-gold disabled:cursor-not-allowed disabled:opacity-50"
+                className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-background py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary disabled:cursor-not-allowed disabled:opacity-50"
               />
             </div>
           </div>
 
           {loadingSymbols && (
-            <div className="py-8 text-center text-sm text-nofx-text-muted">
+            <div className="py-8 text-center text-sm text-muted-foreground">
               {t(language, '加载 Gate 标的中…', 'Loading Gate markets…')}
             </div>
           )}
           {symbolError && (
-            <div className="py-6 text-center text-sm text-nofx-danger">
+            <div className="py-6 text-center text-sm text-foreground">
               {symbolError}
             </div>
           )}
@@ -239,31 +239,31 @@ export function CoinSourceEditor({
                     onClick={() => addSymbol(symbol)}
                     className={`rounded-lg border p-3 text-left transition-colors ${
                       selected
-                        ? 'border-nofx-gold bg-nofx-gold/10'
-                        : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:border-[rgba(25,36,52,0.28)] hover:bg-nofx-bg-deeper'
+                        ? 'border-primary bg-primary/10'
+                        : 'border-[rgba(25,36,52,0.14)] bg-card hover:border-[rgba(25,36,52,0.28)] hover:bg-secondary'
                     } ${disabled && !selected ? 'cursor-not-allowed opacity-50' : ''}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="text-sm font-semibold text-nofx-text">
+                        <div className="text-sm font-semibold text-foreground">
                           {displaySymbol(symbol)}
                         </div>
-                        <div className="mt-0.5 text-[11px] text-nofx-text-muted">
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">
                           {symbol.name || 'Crypto'}
                         </div>
                       </div>
-                      {selected && <Check className="w-4 h-4 text-nofx-gold" />}
+                      {selected && <Check className="w-4 h-4 text-primary" />}
                     </div>
                     <div className="mt-3 flex items-center justify-between text-[11px]">
-                      <span className="text-nofx-text-muted">
+                      <span className="text-muted-foreground">
                         Vol {formatCompactNumber(symbol.volume_24h)}
                       </span>
                       {typeof change === 'number' && (
                         <span
                           className={
                             change >= 0
-                              ? 'text-nofx-success'
-                              : 'text-nofx-danger'
+                              ? 'text-foreground'
+                              : 'text-foreground'
                           }
                         >
                           {change >= 0 ? '+' : ''}

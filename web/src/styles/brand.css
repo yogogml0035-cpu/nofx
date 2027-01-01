@@ -72,22 +72,6 @@ html {
 .nofx-shell h3 {
   letter-spacing: -0.025em;
 }
-.nofx-shell .stat-card,
-.nofx-shell .chart-container,
-.nofx-shell .binance-card {
-  border-radius: 14px;
-  border-color: var(--line);
-  box-shadow: var(--shadow-sm);
-}
-.nofx-shell .stat-card:hover {
-  transform: none;
-  box-shadow: var(--shadow-md);
-  border-color: #c7d5f0;
-}
-.nofx-shell .tech-border::before,
-.nofx-shell .tech-border::after {
-  display: none;
-}
 .nofx-toast {
   background: white !important;
   border-radius: 12px !important;
@@ -96,7 +80,7 @@ html {
 }
 .nofx-toast[data-type='error'] {
   border-color: #f3d1d1 !important;
-  border-left-color: var(--binance-red) !important;
+  border-left-color: var(--color-destructive) !important;
 }
 .nofx-toast[data-type='info'] {
   border-color: #c8d7fc !important;
@@ -184,11 +168,6 @@ html {
   margin-left: auto;
   flex-shrink: 0;
 }
-.nofx-nav-wallet button {
-  font-family: var(--font-sans);
-  font-weight: 500;
-  border-radius: 9px;
-}
 .nofx-user {
   position: relative;
 }
@@ -262,7 +241,7 @@ html {
   background: #f4f7fc;
 }
 .nofx-user-menu .nofx-sign-out {
-  color: var(--binance-red);
+  color: var(--color-destructive);
   border-top: 1px solid var(--line);
   margin-top: 5px;
 }
@@ -290,11 +269,6 @@ html {
     padding: 9px;
   }
 }
-@media (max-width: 1150px) {
-  .nofx-nav-wallet {
-    display: none;
-  }
-}
 @media (max-width: 1023px) {
   .nofx-nav-toggle {
     display: inline-flex;
@@ -310,458 +284,6 @@ html {
     padding: 16px;
     background: white;
     border-bottom: 1px solid var(--line);
-  }
-}
-
-/* Frontier: clear market context, a substantial chart, and an identifiable copilot. */
-.nofx-shell .planning-page {
-  --line: #e3e8f1;
-  --panel-bg: #fff;
-  --panel-bg-hover: #f5f8fe;
-  --accent: var(--brand);
-  background: var(--canvas);
-  font-family: var(--font-sans);
-  font-size: 14px;
-  padding: 100px 28px 36px;
-}
-.nofx-shell .planning-heading {
-  margin: 0 0 24px;
-  gap: 24px;
-}
-.nofx-shell .planning-heading h1 {
-  font-size: 28px;
-  letter-spacing: -1px;
-  font-weight: 650;
-}
-.nofx-shell .planning-heading p {
-  font-size: 13px;
-  color: var(--muted);
-}
-.nofx-shell .planning-heading > a {
-  font-size: 12px !important;
-  color: #637087 !important;
-}
-.nofx-shell .frontier-workflow {
-  gap: 20px;
-}
-.nofx-shell .frontier-workflow span {
-  font-size: 12px;
-  color: #79869a;
-}
-.nofx-shell .frontier-workflow b {
-  width: 24px;
-  height: 24px;
-  border-color: var(--line);
-  color: #7c8a9d;
-  font-size: 11px;
-}
-.nofx-shell .frontier-workflow span[data-active='true'] {
-  color: var(--brand);
-}
-.nofx-shell .frontier-workflow span[data-active='true'] b {
-  color: white;
-  border-color: var(--brand);
-  background: var(--brand);
-}
-.nofx-shell .planning-toolbar {
-  padding: 13px 18px;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  background: #fff;
-  gap: 24px;
-}
-.nofx-shell .planning-toolbar select {
-  font-size: 13px;
-  font-weight: 600;
-  color: #26354c;
-}
-.nofx-shell .frontier-toolbar-field > span {
-  font-size: 12px;
-  color: var(--muted);
-}
-.nofx-shell .planning-toolbar form input {
-  background: #f6f8fc;
-  border-color: var(--line);
-}
-.nofx-shell .planning-toolbar form button {
-  font-size: 12px;
-  color: var(--brand);
-  background: var(--brand-soft);
-  padding: 8px 14px;
-}
-.nofx-shell .planning-live {
-  font-size: 11px;
-  color: #637087;
-}
-.nofx-shell .frontier-connections {
-  gap: 10px;
-  margin: 12px 0;
-}
-.nofx-shell .frontier-connections > button {
-  border-color: var(--line);
-  border-radius: 10px;
-  padding: 12px 15px;
-  gap: 12px;
-}
-.nofx-shell .frontier-connections b {
-  font-size: 14px;
-  color: var(--ink);
-}
-.nofx-shell .frontier-connections span,
-.nofx-shell .frontier-connections > small {
-  font-size: 12px;
-  color: var(--muted);
-}
-.nofx-shell .frontier-funds-metric b {
-  font-size: 15px;
-  font-weight: 650;
-}
-.nofx-shell .frontier-markets {
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 12px 16px;
-  margin-bottom: 20px;
-}
-.nofx-shell .frontier-market-filters button {
-  font-size: 12px;
-  min-height: 32px;
-  padding: 6px 12px;
-  border-radius: 7px;
-  color: #637087;
-}
-.nofx-shell .frontier-market-filters button[aria-pressed='true'] {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-.nofx-shell .frontier-market-shortcuts button,
-.nofx-shell .planning-ai500-symbols button {
-  border-color: #e9edf4;
-  padding: 7px 11px;
-  font-size: 12px;
-  border-radius: 8px;
-}
-.nofx-shell .frontier-market-shortcuts button[aria-pressed='true'],
-.nofx-shell .planning-ai500-symbols button[aria-pressed='true'] {
-  background: var(--brand-soft);
-  border-color: #b3c6fc;
-  color: var(--brand);
-}
-.nofx-shell .frontier-markets small {
-  color: #7b879a;
-  font-size: 11px;
-}
-.nofx-shell .frontier-market-filters input {
-  min-height: 32px;
-  border-color: var(--line);
-}
-.nofx-shell .planning-workspace {
-  grid-template-columns: minmax(0, 1fr) 368px;
-  gap: 20px;
-}
-.nofx-shell .planning-chart-pane {
-  border: 1px solid var(--line);
-  border-radius: 15px;
-  box-shadow: var(--shadow-sm);
-}
-.nofx-shell .planning-market {
-  padding: 21px 22px 12px;
-  margin: 0;
-}
-.nofx-shell .planning-market b {
-  font-size: 14px;
-  color: #4a5970;
-}
-.nofx-shell .planning-market strong {
-  font-size: 32px;
-  font-weight: 600;
-  letter-spacing: -1.2px;
-  font-variant-numeric: tabular-nums;
-}
-.nofx-shell .planning-market small {
-  font-size: 11px;
-  color: #708097;
-}
-.nofx-shell .planning-market button {
-  min-height: 32px;
-  padding: 6px 10px;
-  font-size: 11px;
-}
-.nofx-shell .frontier-sizing {
-  padding: 0 22px 18px;
-  gap: 14px;
-  font-size: 12px;
-}
-.nofx-shell .frontier-sizing select {
-  min-height: 30px;
-  padding: 3px 8px;
-  font-size: 12px;
-}
-.nofx-shell .frontier-sizing > span {
-  color: #708097;
-  font-size: 11px;
-}
-.nofx-shell .planning-chart {
-  height: clamp(400px, calc(100dvh - 420px), 660px);
-}
-.nofx-shell .planning-legend {
-  padding: 10px 22px;
-  color: #67758a;
-  font-size: 11px;
-}
-.nofx-shell .planning-page button {
-  border-radius: 8px;
-}
-.nofx-shell .planning-page .planning-primary {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: white;
-  font-weight: 600;
-}
-.nofx-shell .planning-page .planning-primary:hover:not(:disabled) {
-  background: var(--brand-hover);
-  box-shadow: 0 3px 9px #295be81c;
-}
-.nofx-shell .planning-selected {
-  padding: 20px 22px;
-  background: #f7f9ff;
-}
-.nofx-shell .planning-price-row {
-  gap: 30px;
-}
-.nofx-shell .planning-selected .planning-price-row strong {
-  font-size: 23px;
-  font-weight: 600;
-}
-.nofx-shell .planning-selected > b {
-  font-size: 15px;
-}
-.nofx-shell .frontier-funding {
-  background: #eef3ff;
-  border-color: #dce6ff;
-  border-radius: 10px;
-}
-.nofx-shell .frontier-funding-equation strong {
-  color: #253958;
-}
-.nofx-shell .planning-assistant {
-  top: 88px;
-  height: calc(100dvh - 108px);
-  min-height: 650px;
-  max-height: 1000px;
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 15px;
-  box-shadow: var(--shadow-sm);
-  gap: 14px;
-}
-.nofx-shell .planning-assistant-title b {
-  font-size: 18px;
-  font-weight: 650;
-  letter-spacing: -0.5px;
-}
-.nofx-shell .planning-assistant-title .frontier-eyebrow {
-  font-size: 10px;
-  color: var(--brand);
-  letter-spacing: 1.2px;
-}
-.nofx-shell .planning-assistant-title button {
-  min-height: 30px;
-  font-size: 11px;
-  color: #6f7c90;
-}
-.nofx-shell .frontier-model-settings {
-  font-size: 12px;
-  padding-bottom: 12px;
-}
-.nofx-shell .frontier-model-settings summary {
-  color: #4e607b;
-}
-.nofx-shell .frontier-model-settings summary span {
-  color: #79869a;
-}
-.nofx-shell .frontier-assistant-action .planning-primary {
-  min-height: 44px;
-  font-size: 13px;
-  border-radius: 9px;
-}
-.nofx-shell .frontier-plans-link {
-  font-size: 12px;
-  padding: 9px 0 13px;
-}
-.nofx-shell .frontier-welcome {
-  padding-top: 16px;
-}
-.nofx-shell .frontier-welcome-icon {
-  width: 40px;
-  height: 40px;
-  background: var(--brand-soft);
-  border-radius: 12px;
-  margin-bottom: 20px;
-}
-.nofx-shell .frontier-welcome-icon img {
-  width: 26px;
-  height: 24px;
-}
-.nofx-shell .frontier-welcome h2 {
-  font-size: 28px;
-  line-height: 1.15;
-  font-weight: 600;
-  letter-spacing: -1px;
-}
-.nofx-shell .frontier-welcome p {
-  font-size: 13px;
-  color: #637087;
-  line-height: 1.7;
-}
-.nofx-shell .frontier-welcome-note {
-  color: #7c8ba0;
-  font-size: 10px;
-}
-.nofx-shell .frontier-starters button {
-  font-size: 12px;
-  border-color: #e7ecf5;
-  background: #f8faff;
-  padding: 11px 12px;
-}
-.nofx-shell .frontier-starters button span {
-  color: var(--brand);
-}
-.nofx-shell .planning-assistant .planning-composer {
-  background: #f8faff;
-  border-color: #dce4f1;
-  border-radius: 12px;
-  padding: 12px;
-}
-.nofx-shell .planning-assistant .planning-composer:focus-within {
-  border-color: #91acf2;
-  box-shadow: 0 0 0 3px #295be80a;
-}
-.nofx-shell .planning-assistant .planning-composer textarea {
-  font-size: 13px;
-  min-height: 72px;
-  outline: none;
-  line-height: 1.6;
-}
-.nofx-shell .planning-composer > div button {
-  font-size: 11px;
-  min-height: 30px;
-}
-.nofx-shell .planning-composer button[type='submit'] {
-  background: var(--brand);
-  border-color: var(--brand);
-  padding: 6px 17px;
-}
-.nofx-shell .planning-message {
-  font-size: 13px;
-  line-height: 1.75;
-}
-.nofx-shell .planning-message.user {
-  background: #edf2ff;
-  border-color: #dae4ff;
-  border-radius: 12px 12px 3px 12px;
-  color: #324b76;
-}
-.nofx-shell .frontier-plan-deck {
-  background: white;
-  padding: 24px;
-}
-.nofx-shell .frontier-deck-heading h2 {
-  font-size: 23px;
-  font-weight: 600;
-}
-.nofx-shell .frontier-deck-heading p {
-  color: var(--muted);
-}
-.nofx-shell .frontier-plan-deck .planning-structures article {
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 20px;
-  box-shadow: var(--shadow-sm);
-}
-.nofx-shell .frontier-plan-deck .planning-structures article.selected {
-  border-color: var(--brand);
-  box-shadow: 0 0 0 1px var(--brand);
-  background: #f8faff;
-}
-.nofx-shell .frontier-plan-deck .planning-structures article > b {
-  font-size: 18px;
-}
-.nofx-shell .frontier-plan-deck .planning-structures header span {
-  color: #60718b;
-  font-size: 11px;
-}
-.nofx-shell .frontier-plan-levels dt {
-  font-size: 11px;
-  color: var(--muted);
-}
-.nofx-shell .frontier-funding-compact > strong {
-  color: var(--ink);
-  font-size: 29px;
-}
-.nofx-shell .frontier-funding-compact > span b {
-  background: var(--brand-soft);
-  color: var(--brand);
-  padding: 4px 7px;
-  border-radius: 5px;
-}
-.nofx-shell .frontier-plan-deck .frontier-plan-actions button {
-  min-height: 42px;
-  font-size: 12px;
-}
-.nofx-shell .frontier-portfolio {
-  border-radius: 15px;
-  box-shadow: var(--shadow-sm);
-  margin-top: 20px;
-}
-.nofx-shell .frontier-portfolio .frontier-account {
-  padding: 24px;
-}
-.nofx-shell .frontier-portfolio .frontier-account > header h2 {
-  font-size: 20px;
-  font-weight: 600;
-}
-.nofx-shell .frontier-portfolio .frontier-account header p {
-  font-size: 12px;
-}
-.nofx-shell .frontier-account th {
-  font-size: 11px;
-  text-transform: none;
-  letter-spacing: 0;
-  background: #f8faff;
-  padding: 13px 12px;
-  color: #6e7d92;
-}
-.nofx-shell .frontier-account td {
-  padding: 18px 12px;
-  font-size: 13px;
-}
-.nofx-shell .frontier-position-value strong {
-  font-size: 24px;
-}
-.nofx-shell .frontier-position-margin strong {
-  font-size: 20px;
-}
-.nofx-shell .planning-error {
-  border-radius: 10px;
-  font-size: 13px;
-  padding: 14px 18px;
-}
-.nofx-shell .planning-modal,
-.nofx-shell .frontier-setup-dialog {
-  border-radius: 18px;
-  border-color: var(--line);
-  background: white;
-  box-shadow: var(--shadow-lg);
-}
-.nofx-shell .frontier-advanced > summary {
-  font-size: 12px;
-  padding: 14px 22px;
-}
-@media (min-width: 1800px) {
-  .nofx-shell .planning-workspace {
-    grid-template-columns: minmax(0, 1fr) 400px;
   }
 }
 
@@ -928,164 +450,6 @@ html {
 .nofx-shell .config-page .config-primary:hover {
   background: var(--brand-hover);
 }
-.ai-wallet-setup {
-  font-family: var(--font-sans);
-}
-.ai-wallet-setup .ai-wallet-primary {
-  background: var(--brand);
-  border-color: var(--brand);
-}
-.ai-wallet-setup .ai-wallet-primary:hover:not(:disabled) {
-  background: var(--brand-hover);
-}
-.ai-wallet-setup .ai-wallet-welcome {
-  background: #f5f8ff;
-  border-color: #dce6fc;
-}
-.ai-wallet-setup .ai-wallet-icon {
-  color: var(--brand);
-}
-.ai-wallet-setup .ai-wallet-network {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-.ai-wallet-setup .ai-wallet-model-grid button[aria-pressed='true'] {
-  background: var(--brand-soft);
-  border-color: var(--brand);
-}
-
-/* Dashboard: keep dense numerical tools, replace the retro chrome. */
-.nofx-shell .nofx-terminal {
-  --tm-paper: #f6f8fc;
-  --tm-panel: #ffffff;
-  --tm-ink: #192434;
-  --tm-ink-2: #52627a;
-  --tm-muted: #71819a;
-  --tm-hair: #e3e8f1;
-  --tm-rule: #e3e8f1;
-  --tm-head: #172338;
-  --tm-red: #295be8;
-  --tm-red-soft: #edf2ff;
-  --tm-px: var(--font-sans);
-  font-family: var(--font-sans);
-}
-.nofx-shell .nofx-dashboard {
-  padding: 40px 32px 56px !important;
-}
-.nofx-dashboard-heading {
-  max-width: 1600px;
-  margin: 0 auto 24px;
-  display: flex;
-  justify-content: space-between;
-  align-items: end;
-}
-.nofx-dashboard-heading h1 {
-  font-size: 29px;
-  font-weight: 600;
-  letter-spacing: -0.8px;
-}
-.nofx-dashboard-heading p {
-  margin-top: 5px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.nofx-shell .nofx-dashboard-body {
-  max-width: 1600px !important;
-  margin: 0 auto;
-  background: transparent;
-  border: 0 !important;
-  border-radius: 0;
-  overflow: visible;
-  box-shadow: none;
-  display: grid;
-  gap: 16px;
-}
-.nofx-dashboard-trader {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 20px 22px;
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  box-shadow: var(--shadow-sm);
-}
-.nofx-dashboard-card {
-  padding: 16px;
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  box-shadow: var(--shadow-sm);
-}
-.nofx-dashboard-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  padding: 8px 14px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted);
-  background: #f8fafd;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-.nofx-shell .nofx-dashboard-metrics > div {
-  padding: 18px 20px !important;
-  background: white;
-  border: 1px solid var(--line) !important;
-  border-radius: 14px;
-  box-shadow: var(--shadow-sm);
-}
-.nofx-dashboard-trader > div:first-child {
-  min-width: 0;
-}
-.nofx-dashboard-trader > div:last-child {
-  flex-shrink: 0;
-}
-@media (max-width: 700px) {
-  .nofx-dashboard-trader {
-    flex-direction: column;
-  }
-  .nofx-dashboard-trader > div:last-child {
-    width: 100%;
-    flex-shrink: 1;
-  }
-  .nofx-dashboard-metrics {
-    gap: 12px !important;
-  }
-}
-.nofx-shell .nofx-terminal .tm-sc {
-  font-family: var(--font-sans);
-  font-size: 11px;
-  text-transform: none;
-  letter-spacing: 0.01em;
-}
-.nofx-shell .nofx-terminal .tm-px {
-  font-weight: 600;
-  letter-spacing: -0.03em;
-}
-.nofx-shell .nofx-dashboard-metrics > div {
-  padding: 23px 22px !important;
-}
-.nofx-shell .nofx-dashboard-metrics .tm-mono {
-  font-family: var(--font-sans);
-  font-size: 25px !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.7px;
-  margin-top: 10px !important;
-}
-.nofx-shell .nofx-terminal button {
-  border-radius: 7px;
-}
-.nofx-shell .nofx-terminal .tm-box {
-  border-color: var(--line);
-}
-.nofx-shell .nofx-terminal .tm-mono {
-  font-size: max(11px, 1em);
-}
 .nofx-shell .nofx-settings {
   padding-top: 110px;
 }
@@ -1100,34 +464,6 @@ html {
 .nofx-shell .nofx-settings > div > div:last-child {
   box-shadow: var(--shadow-sm);
   padding: 30px;
-}
-.nofx-site-footer {
-  border-top: 1px solid var(--line);
-  background: white;
-  margin-top: 48px;
-}
-.nofx-site-footer-inner {
-  max-width: 1664px;
-  padding: 28px;
-  margin: auto;
-  display: flex;
-  gap: 24px;
-  justify-content: space-between;
-  align-items: center;
-}
-.nofx-site-footer p {
-  color: #7b879a;
-  font-size: 11px;
-  margin: 5px 0;
-}
-.nofx-site-footer-links {
-  display: flex;
-  gap: 22px;
-  align-items: center;
-}
-.nofx-site-footer-links a {
-  font-size: 12px;
-  color: #637087;
 }
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -1425,61 +761,6 @@ html {
   font-size: 13px;
 }
 
-/* Put discovery controls on one row, leaving more room for the chart. */
-@media (min-width: 1100px) {
-  .nofx-shell .frontier-markets:has(.planning-ai500) {
-    display: grid;
-    grid-template-columns: minmax(340px, 1fr) auto;
-    gap: 9px 16px;
-  }
-  .nofx-shell .frontier-markets:has(.planning-ai500) .frontier-market-filters {
-    grid-column: 1;
-    grid-row: 1;
-  }
-  .nofx-shell .frontier-markets .planning-ai500 {
-    display: contents;
-  }
-  .nofx-shell .frontier-markets .planning-ai500 > div:first-child {
-    grid-column: 2;
-    grid-row: 1;
-    margin: 0;
-  }
-  .nofx-shell .frontier-markets .planning-ai500 input {
-    width: 210px;
-  }
-  .nofx-shell .frontier-markets .planning-ai500-symbols {
-    grid-column: 1 / -1;
-    margin: 0;
-  }
-  .nofx-shell
-    .frontier-markets
-    .planning-ai500
-    > :is(p, small, .planning-ai500-setup) {
-    grid-column: 1 / -1;
-    margin: 0;
-  }
-}
-
-/* Onboarding, help, and strategy share the same typographic hierarchy. */
-.nofx-auth {
-  font-family: var(--font-sans);
-}
-.nofx-auth input {
-  border-radius: 10px;
-  background: #fff;
-}
-.nofx-auth button[type='submit'] {
-  border-radius: 10px;
-  min-height: 46px;
-  color: white;
-}
-.nofx-auth h1 {
-  letter-spacing: -1px;
-}
-.nofx-auth .shadow-lg {
-  box-shadow: var(--shadow-md);
-  border-radius: 18px;
-}
 .nofx-shell .nofx-strategy {
   padding: 28px 32px 48px;
 }
@@ -1531,20 +812,6 @@ html {
 .nofx-shell .config-next small {
   color: var(--muted);
 }
-
-/* Header community links and the compact language switch. */
-.nofx-nav-community {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-.nofx-nav-community a {
-  font-size: 12px;
-  color: var(--muted);
-}
-.nofx-nav-community a:hover {
-  color: var(--ink);
-}
 .nofx-nav-language {
   display: inline-flex;
   gap: 2px;
@@ -1568,29 +835,9 @@ html {
   color: var(--ink);
   box-shadow: var(--shadow-sm);
 }
-.nofx-nav-mobile-community {
-  display: none;
-}
-@media (max-width: 1023px) {
-  .nofx-navigation-actions > .nofx-nav-community {
-    display: none;
-  }
-  .nofx-nav-links.is-open .nofx-nav-mobile-community {
-    display: flex;
-    width: 100%;
-    margin-top: 6px;
-    padding-top: 10px;
-    border-top: 1px solid var(--line);
-  }
-}
 @media (max-width: 640px) {
   .nofx-wordmark {
     display: none;
-  }
-}
-@media (max-width: 768px) {
-  .nofx-site-footer-inner {
-    flex-wrap: wrap;
   }
 }
 
@@ -1729,7 +976,7 @@ html {
 }
 
 .nofx-shell .data-card {
-  background: var(--color-nofx-bg-lighter);
+  background: var(--color-card);
   border: 1px solid var(--line);
   border-radius: 16px;
   box-shadow: var(--shadow-sm);
@@ -1756,67 +1003,9 @@ html {
   box-shadow: 0 0 0 3px rgba(41, 91, 232, 0.16);
 }
 
-/* Light data tables inside panels. The unlayered th/td rules in index.css
-   outrank Tailwind utilities, so panel tables set their density here. */
-.nofx-shell .nofx-panel-table th {
-  padding: 8px 10px;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  color: #707e92;
-}
-.nofx-shell .nofx-panel-table td {
-  padding: 8px 10px;
-}
-.nofx-shell .nofx-panel-table tbody tr:hover {
-  background: rgba(41, 91, 232, 0.04);
-}
-
 .nofx-shell .traders-workbench {
   min-height: calc(100dvh - 72px);
 }
 .nofx-shell .traders-summary {
   color: var(--muted);
-}
-.nofx-terminal {
-  color: var(--tm-ink);
-  font-variant-numeric: tabular-nums;
-}
-.nofx-terminal .tm-px {
-  font-family: var(--tm-px);
-  letter-spacing: 0.02em;
-}
-.nofx-terminal .tm-sc {
-  font-size: 10px;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-  color: var(--tm-muted);
-}
-.nofx-terminal .tm-mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-.nofx-terminal .tm-rule {
-  height: 1px;
-  background: var(--tm-rule);
-}
-/* Positions table: terminal cell density instead of the global th/td rules. */
-.nofx-terminal .nofx-dashboard-positions th {
-  padding: 8px 10px;
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  text-transform: none;
-  color: var(--tm-muted);
-}
-.nofx-terminal .nofx-dashboard-positions {
-  font-size: 12px;
-}
-.nofx-terminal .nofx-dashboard-positions td {
-  padding: 8px 10px;
-}
-.nofx-terminal .nofx-dashboard-positions tbody tr {
-  border-bottom: 1px solid var(--tm-hair);
-}
-.nofx-terminal .nofx-dashboard-positions tbody tr:hover {
-  background: var(--tm-paper);
 }

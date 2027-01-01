@@ -737,13 +737,13 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
       {summaryError && !summary ? (
         <div className="flex min-h-[60vh] items-center justify-center p-4">
           <div className="nofx-workspace-card max-w-md p-6 text-center">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-nofx-danger/10 text-nofx-danger">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10 text-foreground">
               <TriangleAlert className="h-6 w-6" />
             </div>
-            <h2 className="text-lg font-semibold text-nofx-text-main">
+            <h2 className="text-lg font-semibold text-foreground">
               {t('traderDashboard.connectionFailed', language)}
             </h2>
-            <p className="mt-1.5 text-xs text-nofx-text-muted">
+            <p className="mt-1.5 text-xs text-muted-foreground">
               {t('traderDashboard.connectionFailedDesc', language)}
             </p>
             <button
