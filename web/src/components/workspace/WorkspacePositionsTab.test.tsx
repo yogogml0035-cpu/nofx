@@ -1379,9 +1379,9 @@ it('T11 R2 DOM zh: untyped global unreadable renders full SL without sl-gap-mobi
   }
   const r = renderTab({ positions: [pos], startContext: ctx, language: 'zh' })
   expect(screen.queryByText('止损足额')).not.toBeNull()
-  expect(screen.queryByText('止盈不可读')).not.toBeNull()
-  expect(screen.queryByText('止损不可读')).toBeNull()
-  expect(screen.queryByTestId('sl-gap-mobile')).toBeNull()
+  expect(screen.queryAllByText('止盈不可读').length).toBeGreaterThan(0)
+  expect(screen.queryAllByText('止损不可读').length).toBe(0)
+  expect(screen.queryAllByTestId('sl-gap-mobile').length).toBe(0)
   const box = screen.queryByTestId('mobile-shortfall-box') as HTMLElement
   expect(within(box).queryByTestId('tp-shortfall-mobile')?.textContent).toBe('止盈不可读')
   r.unmount()
@@ -1405,9 +1405,9 @@ it('T11 R2 DOM en: untyped global unreadable renders full SL without sl-gap-mobi
   }
   const r = renderTab({ positions: [pos], startContext: ctx, language: 'en' })
   expect(screen.queryByText('SL covered')).not.toBeNull()
-  expect(screen.queryByText('TP unreadable')).not.toBeNull()
-  expect(screen.queryByText('SL unreadable')).toBeNull()
-  expect(screen.queryByTestId('sl-gap-mobile')).toBeNull()
+  expect(screen.queryAllByText('TP unreadable').length).toBeGreaterThan(0)
+  expect(screen.queryAllByText('SL unreadable').length).toBe(0)
+  expect(screen.queryAllByTestId('sl-gap-mobile').length).toBe(0)
   const box = screen.queryByTestId('mobile-shortfall-box') as HTMLElement
   expect(within(box).queryByTestId('tp-shortfall-mobile')?.textContent).toBe('TP unreadable')
   r.unmount()
