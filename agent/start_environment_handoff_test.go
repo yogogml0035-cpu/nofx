@@ -240,7 +240,7 @@ func TestProposeTraderStartOwnerLabelPreservation(t *testing.T) {
 
 	t.Run("long owner deployment field keeps full value while message stays under 240 runes", func(t *testing.T) {
 		f := newStartHandoffFixture(t, true)
-		longOwner := strings.Repeat("a", 80)
+		longOwner := strings.Repeat("z", 80)
 		require.NoError(t, accountlock.RecordOwner(f.volDir, accountlock.Owner{
 			AccountKey: f.accountKey, DeploymentID: longOwner, State: accountlock.OwnerAssigned,
 			GrantedAt: time.Now().UTC().Format(time.RFC3339),
@@ -253,6 +253,54 @@ func TestProposeTraderStartOwnerLabelPreservation(t *testing.T) {
 		assert.Equal(t, longOwner, m["owner_deployment"], "owner_deployment field must carry full exact value")
 		msg, _ := m["error"].(string)
 		assert.Less(t, len([]rune(msg)), 240)
+	})
+
+	t.Run("credential-shaped owner deployment ids fall back safely without tripping scanner", func(t *testing.T) {
+		for _, owner := range []string{
+			strings.Repeat("a", 64),
+			"sk-" + "ABCDEFGHIJ1234567890",
+		} {
+			f := newStartHandoffFixture(t, true)
+			require.NoError(t, accountlock.RecordOwner(f.volDir, accountlock.Owner{
+				AccountKey: f.accountKey, DeploymentID: owner, State: accountlock.OwnerAssigned,
+				GrantedAt: time.Now().UTC().Format(time.RFC3339),
+			}))
+			raw, cards := callWriteTool(t, f.env.agent, "user-a", 101, "zh", "manage_trader",
+				`{"action":"start","trader_id":"`+handoffTestTrader+`"}`)
+			assert.Empty(t, cards)
+			assert.False(t, harness.ScanToolResultJSON(raw).Detected, "credential-shaped owner must not trip scanner: %s", raw)
+			var m map[string]any
+			require.NoError(t, json.Unmarshal([]byte(raw), &m))
+			assert.Equal(t, true, m["blocked"])
+			assert.Equal(t, "ACCOUNT_HANDOFF_REQUIRED", m["code"])
+			msg, _ := m["error"].(string)
+			assert.Contains(t, msg, "未启动")
+			assert.NotContains(t, msg, "tool request rejected")
+			_, hasOwner := m["owner_deployment"]
+			assert.False(t, hasOwner, "fallback must omit credential-shaped owner_deployment: %s", raw)
+		}
+	})
+
+	t.Run("oversized owner deployment label is bounded under agentic tool byte budget", func(t *testing.T) {
+		f := newStartHandoffFixture(t, true)
+		hugeOwner := strings.Repeat("z", 20000)
+		require.NoError(t, accountlock.RecordOwner(f.volDir, accountlock.Owner{
+			AccountKey: f.accountKey, DeploymentID: hugeOwner, State: accountlock.OwnerAssigned,
+			GrantedAt: time.Now().UTC().Format(time.RFC3339),
+		}))
+		raw, cards := callWriteTool(t, f.env.agent, "user-a", 101, "zh", "manage_trader",
+			`{"action":"start","trader_id":"`+handoffTestTrader+`"}`)
+		assert.Empty(t, cards)
+		assert.Less(t, len(raw), 12288, "raw result must stay under agenticMaxToolBytes")
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &m))
+		assert.Equal(t, "ACCOUNT_HANDOFF_REQUIRED", m["code"])
+		assert.Equal(t, true, m["blocked"])
+		msg, _ := m["error"].(string)
+		assert.Contains(t, msg, "未启动")
+		field, ok := m["owner_deployment"].(string)
+		require.True(t, ok, "non-credential oversized label should keep a bounded owner_deployment: %s", raw)
+		assert.Len(t, []rune(field), 128)
 	})
 }
 
@@ -297,7 +345,7 @@ func TestTraderStartEnvironmentBlockMessageBudget(t *testing.T) {
 	volDir := t.TempDir()
 	require.NoError(t, accountlock.InitVolume(volDir, "vol-budget"))
 	t.Setenv("NOFX_EXECUTION_VOLUME", volDir)
-	longOwner := "owner-abcdefghijklmnopqrstuvwxyz-0123456789"
+	longOwner := strings.Repeat("z", 100)
 	require.NoError(t, accountlock.RecordOwner(volDir, accountlock.Owner{
 		AccountKey: "acct-budget", DeploymentID: longOwner, State: accountlock.OwnerAssigned,
 	}))

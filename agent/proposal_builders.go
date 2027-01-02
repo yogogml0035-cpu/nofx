@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/manager"
 	"nofx/store"
@@ -1200,7 +1201,11 @@ func traderStartEnvironmentBlock(accountKey, lang string) string {
 			"code":    manager.ExecutionHandoffRequired,
 		}
 		if rawOwner != "" && !strings.ContainsFunc(rawOwner, unicode.IsControl) {
-			payload["owner_deployment"] = rawOwner
+			fieldRunes := []rune(rawOwner)
+			if len(fieldRunes) > 128 {
+				fieldRunes = fieldRunes[:128]
+			}
+			payload["owner_deployment"] = string(fieldRunes)
 		}
 		if owner != "" {
 			if en {
@@ -1214,6 +1219,18 @@ func traderStartEnvironmentBlock(accountKey, lang string) string {
 			payload["error"] = "该交易所账户归属另一个运行环境，当前环境不能启动。本次未启动，也未生成确认卡；请先完成显式跨环境交接后再试。"
 		}
 		raw, _ := json.Marshal(payload)
+		if harness.ScanToolResultJSON(string(raw)).Detected {
+			fallback := "该交易所账户归属或交接至其他运行环境，当前环境不能启动。本次未启动，也未生成确认卡；请先核对归属环境或完成显式跨环境交接。"
+			if en {
+				fallback = "Account belongs to or was handed off to another environment and cannot start here. Nothing started and no card was created; verify the environment or complete an explicit handoff first."
+			}
+			safeRaw, _ := json.Marshal(map[string]any{
+				"error":   fallback,
+				"blocked": true,
+				"code":    manager.ExecutionHandoffRequired,
+			})
+			return string(safeRaw)
+		}
 		return string(raw)
 	}
 	msg := "账户运行锁或共享卷不可用，本次未启动，也未生成确认卡；请检查共享锁卷配置后再试。"

@@ -13,7 +13,7 @@
 ## 3. 完整门禁与独立验收
 
 - [x] 3.1 在 feature worktree 执行 `openspec validate fix-start-environment-handoff-precheck --strict` 与 `openspec validate --all --strict`、`./scripts/go test -count=1 ./accountlock ./manager ./api ./agent`、前端完整测试 `cd web && npm run test`、`npm --prefix web run build` 和 `make test`，全部通过并记录版本与输出
-- [ ] 3.2 组织未参与实现的独立子智能体做对抗式静态审查与分开的动态业务验收（按 `测试有效性` 与 `后端业务验证`：独立推导预期、构造推翻实现的反例如错误归属串号/泄漏 64 位 account_key/预检写卷/误拦本环境，核对 SQL 持久化终态与运行日志 `python3 ~/.agents/playbooks/scripts/check-runtime-log.py`），问题修复并复验后更新 `tasks.md` 勾选状态；若修复改变行为须先回写对应 spec/tasks
+- [x] 3.2 组织未参与实现的独立子智能体做对抗式静态审查与分开的动态业务验收（按 `测试有效性` 与 `后端业务验证`：独立推导预期、构造推翻实现的反例如错误归属串号/泄漏 64 位 account_key/预检写卷/误拦本环境，核对 SQL 持久化终态与运行日志 `python3 ~/.agents/playbooks/scripts/check-runtime-log.py`），问题修复并复验后更新 `tasks.md` 勾选状态；若修复改变行为须先回写对应 spec/tasks
 
 ## Workflow follow-up
 
@@ -51,3 +51,16 @@
   5. 测试强化：真 `harness.ScanToolResultJSON` 扫描断言、S5 DB `pending` 恰 1 行、S7 重确认前后冻结 `Result` 不变、`released` 无交接文件放行/损坏 JSON 503 单测、B 胶囊 `badge.title` 与零持仓 `keeper_state='unknown'` DOM 对照。
 - 不采纳/不改代码项与依据：Planck Low 2（`renderTraderRiskCell` 在 P1b 外的 `keeper_state` 判断差异为基线既有，P1b 分支 `riskItems` 非空不触发，不扩改无关行为）；Planck Low 5（非 409/无 message 5xx 双 toast 是 `httpClient` 既有拦截器行为，本次 409 与 S4 503 均只弹 1 次且已被测试锁定）；Planck Low 3（`flatUnknownSnapshot` 位于 `quietStopVerified` 早退之后，仅对 `!quietStopVerified` 生效，`positionSnapshotKnown === false` 时如实显示快照未知符合 P1b 定义）。
 - 审查后复验：Go 四包全量通过（`accountlock`/`manager`/`api` 见 `a-go-four-packages-after-review.log`，`agent` 修测试括号后全包 `ok 55.285s` 见 `a-agent-full-after-review.log`），A 前端 `npm run build` 与全量 `make test` 一次通过（`a-make-test-final.log`，EXIT_CODE=0，前端 74 文件 564/564 全绿、后端 `./...` 全绿，无 `telegram` 偶发失败）；B 全量前端 113 文件 1112/1112 通过（`b-frontend-full-after-review.log`），B `npm run build` 通过。最终全量日志 `check-runtime-log.py` 候选分类同上（`panic`/`DATA RACE`/`fatal error` 为 0，无本次新增异常）。
+
+### 3.2 独立静态审查 + 分开的独立动态业务验收（闭环）
+
+- **静态对抗审查（两名未参与起草/实现的只读子智能体）**：
+  - 后端安全/契约席 Carson：对 `e03f3b6e` 审查无 Blocker/High，提出 2 Medium + 4 Low；主协调者采纳 M1（非 ASCII 归属名保留、`owner_deployment` 完整值与展示名分离）、M2（只读核对已存在 `deployments/<self>.json` 防「预检放行、确认 503」）、L1（TOCTOU 自归属排除）、L4（`checkDomainOwner` 仅判 `domain==nil` 字面等价）并做增量复核，确认全部已解决、无新增 Blocker/High。
+  - 前端/合并兼容席 Planck：无 Blocker/High，提出 Medium 1（补按钮遇 409 的单次 toast/零 `startTrader`/无弹窗/重试解锁与 SWR 参数测试，已补并做变异抓错：改回不带 `purpose` 后两测试均红、恢复后绿，日志 `a-frontend-mutation-red.log`）、Low 1（B 胶囊 `badge.title` 与零持仓 `keeper_state='unknown'` DOM 对照，已补）、Low 4（REST 归属名清洗限长 64，保「未启动」在 240 rune 内，已补并红绿验证）；增量复核中 Planck 另发现 1 个 Medium 边缘输入问题：凭证样式 `deployment_id`（恰好 64-hex 或 `sk-` 长 token）会触发 Harness 凭证扫描降级/中断、且不限长 `owner_deployment` 可超 12288 字节。主协调者按 TDD 先红后绿修复：`owner_deployment` 限长 128 rune；序列化后过 `harness.ScanToolResultJSON`，命中时回退为不含 owner 原文但保留 `blocked/code=ACCOUNT_HANDOFF_REQUIRED/本次未启动未生成确认卡` 的安全文案（红日志 `a-reviewfix2-scanner-red.log`：64-hex/`sk-` 均被扫描检出、20KB 归属名 raw 达 20381 字节且 field 20000 rune；绿日志 `a-reviewfix2-scanner-green.log`）。
+  - 不采纳/未扩改项：`renderTraderRiskCell` 在 P1b 之外的既有 `keeper_state` 前置差异；非 409/无 message 5xx 的 `httpClient` 既有双 toast；`flatUnknownSnapshot` 仅在 `!quietStopVerified` 后判断符合 P1b 定义。
+- **独立动态业务验收（Jason，与静态审查分开、未参与实现与测试编写）**：
+  - 候选 A `45e023be23873d44e366154a4a0540d306211a14`：原創 10 个顶层 / 13 子测试反例全过（自选多国语言/长名归属、锁卷错误关闭、第三方 `released` 接收方、按账户隔离、存量卡归属变化/空 key 回填确认终态与幂等、正向确认真实授权/撤销、错误载荷反证 5/5 拒），实跑 `-json` 复核顶层 8 + 子测试 23 通过、fail=0、skip=0，REST/工具出口/卷与 flock 零副作用、`NormalizeBusinessToolResultForHarness` 交叉纯函数 4/4 通过；判定「已实测通过（本次范围内功能与互斥安全）」。
+  - 候选 B `f7c5e4e44dc997ec840e5c4b89745cdbef56f45f`：独立用 `f2f693cb` 临时副本复现 6 个真实行为红灯→候选 6/6 绿；8064 组合真值表（P1b 448 / P1c 6944 / 已核实安静停机 672）全部与 oracle 或基线逐字段一致；详情/胶囊/总览 DOM 8+14+6 例通过，胶囊 P1b 文本集合精确为 `["持仓快照状态未知","Position snapshot unknown"]`；判定「已实测通过（P1b/P1c 标签逻辑）」。
+  - 独立日志检查：Jason 对 13 个日志快照运行 `check-runtime-log.py` 并逐行分类（8 个未命中、其余为预期注入拒绝/基线测试桩噪音/测试名标识符，未解释行 0；`panic/fatal/DATA RACE/stack overflow/deadlock` 全为 0；Gate 全走本地 `gatefake`，无真实外呼）；所有临时文件清理后 A/B/主仓 `git status --porcelain` 为空。
+  - 未验证项如实保留：1188 合并部署态与真实浏览器端到端（在本任务的集成送测步骤验证）；跨环境归属本身仍拒绝（A2d 不放宽，1188 对该共用子账户仍不能启动）；历史 `failed` 卡文案冻结、存量 pending 卡确认兜底卡正文仍是既有通用归属文案（非目标）；非归属环境手动平仓门禁为既有独立遗留问题未改。
+- **最终门禁（含审查加固）**：`openspec validate fix-start-environment-handoff-precheck --strict` 通过；`./scripts/go test -count=1 ./agent` 全包通过（`a-final-agent-full.log`，`ok 51.327s`）；`make test` 全量通过（`a-make-test-final3.log`，EXIT_CODE=0，前端 74 文件 564/564、后端 `./...` 全绿，`panic/DATA RACE/fatal` 为 0）。期间两次全仓并行压测偶发未触碰基线用例的 2 秒超时（`telegram/agent` `TestTelegramFinalizeExecutingSucceedsWithCancelledContext` 隔离 10/10 过；`trader` `TestSlowModelDoesNotBlockStopOrProtection` 相对基线 0 diff、隔离 5/5 过），均未修改或跳过任何基线测试，最终完整 `make test` 通过。
