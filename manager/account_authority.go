@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"nofx/accountlock"
@@ -38,9 +39,10 @@ const (
 // ExecutionError refuses an autonomous start with a stable code. Occupant is
 // set only when the caller may see who holds the account.
 type ExecutionError struct {
-	Code     string
-	Err      error
-	Occupant *store.AccountOccupant
+	Code            string
+	Err             error
+	Occupant        *store.AccountOccupant
+	OwnerDeployment string
 }
 
 func (e *ExecutionError) Error() string { return e.Code + ": " + e.Err.Error() }
@@ -531,16 +533,78 @@ func acquireAccountLock(accountKey string) (*accountHold, error) {
 // deployment. The kernel lock only proves that process is gone; an explicit
 // handoff proves its responsibilities and pending work were checked.
 func (h *accountHold) checkEnvironmentOwner() error {
-	if h.domain == nil {
+	return checkDomainOwner(h.domain, h.key)
+}
+
+// checkDomainOwner is the shared read-only environment-ownership verdict used
+// by both execution grants and precheck hints. It never takes flock or writes files.
+func checkDomainOwner(domain *accountlock.Domain, key string) error {
+	if domain == nil || key == "" {
 		return nil
 	}
-	if err := h.domain.CheckOwner(h.key); err != nil {
+	if err := domain.CheckOwner(key); err != nil {
 		if errors.Is(err, accountlock.ErrHandoffRequired) {
-			return &ExecutionError{Code: ExecutionHandoffRequired, Err: err}
+			return &ExecutionError{
+				Code:            ExecutionHandoffRequired,
+				Err:             err,
+				OwnerDeployment: bestEffortOwnerDeployment(domain, key),
+			}
 		}
 		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
 	}
 	return nil
+}
+
+// bestEffortOwnerDeployment reads the environment an account belongs to (or is
+// being handed off to) for user-facing messages. A failed supplementary read
+// never downgrades an already-decided handoff refusal.
+func bestEffortOwnerDeployment(domain *accountlock.Domain, key string) string {
+	owner, err := domain.Owner(key)
+	if err != nil || owner == nil {
+		return ""
+	}
+	switch owner.State {
+	case accountlock.OwnerAssigned:
+		return strings.TrimSpace(owner.DeploymentID)
+	case accountlock.OwnerReleased:
+		raw, readErr := os.ReadFile(filepath.Join(domain.Dir, accountlock.OwnersDir, key+".handoff.json"))
+		if readErr != nil {
+			return ""
+		}
+		var handoff struct {
+			To string `json:"to"`
+		}
+		if json.Unmarshal(raw, &handoff) != nil {
+			return ""
+		}
+		to := strings.TrimSpace(handoff.To)
+		if to != "" && to != domain.DeploymentID {
+			return to
+		}
+	}
+	return ""
+}
+
+// CheckEnvironmentAssignment is a pure read-only check of environment ownership
+// on a configured shared execution volume. Unlike accountlock.Open it never
+// registers a deployment or writes any file on the volume.
+func CheckEnvironmentAssignment(accountKey string) error {
+	key := strings.TrimSpace(accountKey)
+	volume, configured := accountlock.SharedVolume()
+	if key == "" || !configured {
+		return nil
+	}
+	deploymentID := strings.TrimSpace(os.Getenv("NOFX_DEPLOYMENT_ID"))
+	if deploymentID == "" {
+		return &ExecutionError{Code: ExecutionLockUnavailable,
+			Err: errors.New("deployment id is required on shared execution volume")}
+	}
+	marker, err := accountlock.ReadMarker(volume)
+	if err != nil {
+		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
+	domain := &accountlock.Domain{Dir: volume, DeploymentID: deploymentID, Marker: marker}
+	return checkDomainOwner(domain, key)
 }
 
 // beforeRecordOwner is a test seam run immediately before writing the

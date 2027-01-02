@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"nofx/kernel"
+	"nofx/manager"
 	"nofx/store"
 	"nofx/trader"
 )
@@ -1163,6 +1165,65 @@ func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, use
 	return marshalPendingProposalToolResult(proposal, lang)
 }
 
+// cleanHandoffOwnerLabel keeps only safe identifier runes and caps length so the
+// model-visible error never trips credential scanners or the 240-rune budget.
+func cleanHandoffOwnerLabel(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	runes := []rune(b.String())
+	if len(runes) > 32 {
+		runes = runes[:32]
+	}
+	return string(runes)
+}
+
+// traderStartEnvironmentBlock is a build-time precheck only. It is deliberately
+// NOT placed in prepareTraderStart so existing pending cards confirming after an
+// ownership change still go through atomic runtime failure (failed + 409 domain).
+func traderStartEnvironmentBlock(accountKey, lang string) string {
+	err := manager.CheckEnvironmentAssignment(accountKey)
+	if err == nil {
+		return ""
+	}
+	en := normalizeProposalLang(lang) == "en"
+	var execErr *manager.ExecutionError
+	if errors.As(err, &execErr) && execErr.Code == manager.ExecutionHandoffRequired {
+		owner := cleanHandoffOwnerLabel(execErr.OwnerDeployment)
+		payload := map[string]any{
+			"blocked": true,
+			"code":    manager.ExecutionHandoffRequired,
+		}
+		if owner != "" {
+			payload["owner_deployment"] = owner
+			if en {
+				payload["error"] = fmt.Sprintf("Account belongs to or is handed off to environment %q, not this one. Nothing started and no card was created. Start it there or complete an explicit handoff first.", owner)
+			} else {
+				payload["error"] = fmt.Sprintf("该交易所账户归属或交接至环境「%s」，当前环境不能启动。本次未启动，也未生成确认卡。请前往该环境启动，或先由操作员完成跨环境显式交接；测试环境建议用独立子账户。", owner)
+			}
+		} else if en {
+			payload["error"] = "Account belongs to another environment and cannot start here. Nothing started and no card was created. Complete an explicit cross-environment handoff first."
+		} else {
+			payload["error"] = "该交易所账户归属另一个运行环境，当前环境不能启动。本次未启动，也未生成确认卡；请先完成显式跨环境交接后再试。"
+		}
+		raw, _ := json.Marshal(payload)
+		return string(raw)
+	}
+	msg := "账户运行锁或共享卷不可用，本次未启动，也未生成确认卡；请检查共享锁卷配置后再试。"
+	if en {
+		msg = "Execution lock volume is unavailable. Nothing started and no card was created; check the shared lock volume configuration."
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"error":   msg,
+		"blocked": true,
+		"code":    manager.ExecutionLockUnavailable,
+	})
+	return string(raw)
+}
+
 func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	lang = normalizeProposalLang(lang)
@@ -1170,6 +1231,11 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 	prep, errPayload := a.prepareTraderStart(uid, traderID)
 	if errPayload != "" {
 		return errPayload
+	}
+	if ex := prep.fullCfg.Exchange; ex != nil && ex.AccountKey != "" {
+		if envBlock := traderStartEnvironmentBlock(ex.AccountKey, lang); envBlock != "" {
+			return envBlock
+		}
 	}
 
 	tr := prep.fullCfg.Trader

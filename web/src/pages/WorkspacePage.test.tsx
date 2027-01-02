@@ -1263,7 +1263,7 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(startBtn)
     fireEvent.click(startBtn)
 
-    expect(api.getStartContext).toHaveBeenCalledWith('stopped-1111')
+    expect(api.getStartContext).toHaveBeenCalledWith('stopped-1111', false, 'start')
     await waitFor(() => expect(api.startTrader).toHaveBeenCalledTimes(1))
     expect(api.startTrader).toHaveBeenCalledWith('stopped-1111')
 

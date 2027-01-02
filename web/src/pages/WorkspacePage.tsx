@@ -414,7 +414,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
       try {
         setTogglingTraderIds(new Set(pendingTraderToggles.current))
-        const context = await api.getStartContext(traderId)
+        const context = await api.getStartContext(traderId, false, 'start')
         if (
           context &&
           (context.decisions_required || context.positions.length > 0)
