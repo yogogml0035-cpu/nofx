@@ -56,21 +56,19 @@ type ActionProposal struct {
 	ActionKind        string `gorm:"column:action_kind;not null" json:"action_kind"`
 	ToolName          string `gorm:"column:tool_name;not null;default:''" json:"-"`
 	ArgsJSON          string `gorm:"column:args_json;not null;default:'{}'" json:"-"`
-	Lang              string `gorm:"column:lang;not null;default:'zh'" json:"lang"`
-	Title             string `gorm:"column:title;not null;default:''" json:"title"`
-	Summary           string `gorm:"column:summary;not null;default:''" json:"summary"`
+	TargetName        string `gorm:"column:target_name;not null;default:''" json:"target_name"`
 	Diff              string `gorm:"column:diff;not null;default:'[]'" json:"diff"`
 	Warnings          string `gorm:"column:warnings;not null;default:'[]'" json:"warnings"`
 	Options           string `gorm:"column:options;not null;default:'[]'" json:"options"`
 	AffectedSet       string `gorm:"column:affected_set;not null;default:'[]'" json:"affected_traders"`
-	ParameterDigest   string `gorm:"column:parameter_digest;not null;default:''" json:"parameter_digest,omitempty"`
+	ParameterDigest   string `gorm:"column:parameter_digest;not null;default:''" json:"-"`
 	Risk              string `gorm:"column:risk;not null;default:'medium'" json:"risk"`
-	DataReliability   string `gorm:"column:data_reliability;not null;default:''" json:"data_reliability,omitempty"`
 	ExpiresAt         int64  `gorm:"column:expires_at;not null" json:"expires_at"`
 	Status            string `gorm:"column:status;not null;index:idx_action_proposal_user,priority:2" json:"status"`
-	Result            string `gorm:"column:result;not null;default:''" json:"result,omitempty"`
+	Result            string `gorm:"column:result;not null;default:''" json:"-"`
 	CreatedAt         int64  `gorm:"column:created_at;not null" json:"created_at"`
 	UpdatedAt         int64  `gorm:"column:updated_at;not null" json:"updated_at"`
+	TelegramMessageID *int64 `gorm:"column:telegram_message_id" json:"-"`
 }
 
 func (ActionProposal) TableName() string { return "action_proposals" }
@@ -80,6 +78,7 @@ func (ActionProposal) TableName() string { return "action_proposals" }
 type ProposalResult struct {
 	OperationID   string         `json:"operation_id"`
 	Stage         string         `json:"stage"`
+	Code          string         `json:"code,omitempty"`
 	RefreshScopes []string       `json:"refresh_scopes,omitempty"`
 	ProcessedAt   int64          `json:"processed_at"`
 	Payload       map[string]any `json:"payload,omitempty"`
@@ -105,6 +104,42 @@ type ProposalValidator func(tx *gorm.DB, p *ActionProposal) error
 // transaction. It must use tx for every write so the config change and the
 // processed state commit together.
 type ProposalExecutor func(tx *gorm.DB, p *ActionProposal, option string) (ProposalResult, error)
+
+// ProposalWriteOption customizes proposal arbitration without positional
+// parameter churn.
+type ProposalWriteOption func(*proposalWriteOptions)
+
+type proposalWriteOptions struct {
+	expectedGeneration *int64
+	validate           ProposalValidator
+	inTx               func(tx *gorm.DB, p *ActionProposal) error
+}
+
+// WithExpectedSessionGeneration requires the session row's generation to match
+// expectedGeneration under the session lock.
+func WithExpectedSessionGeneration(expectedGeneration int64) ProposalWriteOption {
+	return func(o *proposalWriteOptions) { o.expectedGeneration = &expectedGeneration }
+}
+
+// WithProposalTxValidation runs an extra validation hook inside Cancel's TX.
+func WithProposalTxValidation(v ProposalValidator) ProposalWriteOption {
+	return func(o *proposalWriteOptions) { o.validate = v }
+}
+
+// WithClaimInTxHook runs hook inside ClaimExecuting's TX1 before commit.
+func WithClaimInTxHook(hook func(tx *gorm.DB, p *ActionProposal) error) ProposalWriteOption {
+	return func(o *proposalWriteOptions) { o.inTx = hook }
+}
+
+func applyProposalWriteOptions(opts []ProposalWriteOption) proposalWriteOptions {
+	var out proposalWriteOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&out)
+		}
+	}
+	return out
+}
 
 func migrateActionProposals(tx *gorm.DB) (int64, error) {
 	if tx.Migrator().HasTable(&ActionProposal{}) {
@@ -187,7 +222,41 @@ func (s *ActionProposalStore) Create(ctx context.Context, p *ActionProposal) err
 	if p.ParameterDigest == "" {
 		p.ParameterDigest = ProposalParameterDigest(p.ArgsJSON)
 	}
-	return s.db.WithContext(ctx).Create(p).Error
+	uid := strings.TrimSpace(p.UserID)
+	channel := strings.TrimSpace(p.Channel)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		nowTime := time.Now().UTC()
+		// Write/lock agent_sessions FIRST on every path so SQLite never upgrades
+		// a shared read lock to a write lock and PG takes FOR UPDATE in one order.
+		if err := ensureProposalSessionRow(tx, uid, channel, nowTime); err != nil {
+			return err
+		}
+		var session AgentSession
+		if err := lockProposalRow(tx).Where("user_id = ? AND channel = ?", uid, channel).
+			First(&session).Error; err != nil {
+			return err
+		}
+		if session.Generation != p.SessionGeneration {
+			return fmt.Errorf("%w: session generation is %d, proposal is bound to %d", ErrProposalStale, session.Generation, p.SessionGeneration)
+		}
+		if taskID := strings.TrimSpace(p.TaskID); taskID != "" {
+			var task AgentTask
+			if err := tx.Where("id = ?", taskID).First(&task).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("%w: task %s does not exist", ErrProposalInvalid, taskID)
+				}
+				return err
+			}
+			if task.UserID != uid || task.Channel != channel ||
+				task.SessionGeneration != p.SessionGeneration ||
+				task.TerminalCommittedAt != nil || task.Cleared || task.CancelRequested ||
+				task.TerminalReason == AgentTaskReasonCleared ||
+				(task.Status != AgentTaskQueued && task.Status != AgentTaskRunning) {
+				return fmt.Errorf("%w: task %s is not active in session generation %d", ErrProposalInvalid, taskID, p.SessionGeneration)
+			}
+		}
+		return tx.Create(p).Error
+	})
 }
 
 // GetForUser returns one proposal. Another user's id is indistinguishable from
@@ -292,7 +361,7 @@ func (s *ActionProposalStore) ListRecentByGeneration(ctx context.Context, userID
 	err := s.db.WithContext(ctx).
 		Where("user_id = ? AND channel = ? AND session_generation = ?",
 			strings.TrimSpace(userID), strings.TrimSpace(channel), generation).
-		Order("updated_at DESC, created_at DESC").Limit(limit).Find(&rows).Error
+		Order("updated_at DESC, created_at DESC, id DESC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
@@ -307,18 +376,112 @@ func (s *ActionProposalStore) ExpireDue(ctx context.Context, now time.Time) (int
 	return res.RowsAffected, res.Error
 }
 
+func (s *ActionProposalStore) SetTelegramMessageID(ctx context.Context, userID, id string, msgID int64, now time.Time) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(id) == "" || msgID == 0 {
+		return false, nil
+	}
+	nowMS := now.UTC().UnixMilli()
+	res := s.db.WithContext(ctx).Model(&ActionProposal{}).
+		Where("id = ? AND user_id = ? AND channel = ? AND status = ? AND (telegram_message_id IS NULL OR telegram_message_id = ?)",
+			strings.TrimSpace(id), strings.TrimSpace(userID), "telegram", ProposalStatusPending, msgID).
+		Updates(map[string]any{"telegram_message_id": msgID, "updated_at": nowMS})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
+func (s *ActionProposalStore) GetByTelegramMessageID(ctx context.Context, userID string, msgID int64) (*ActionProposal, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(userID) == "" || msgID == 0 {
+		return nil, ErrProposalNotFound
+	}
+	var p ActionProposal
+	err := s.db.WithContext(ctx).
+		Where("user_id = ? AND channel = ? AND telegram_message_id = ?", strings.TrimSpace(userID), "telegram", msgID).
+		Order("created_at DESC, id DESC").First(&p).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrProposalNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *ActionProposalStore) FailPendingDelivery(ctx context.Context, userID, id string, now time.Time) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(id) == "" {
+		return false, nil
+	}
+	pid := strings.TrimSpace(id)
+	nowMS := now.UTC().UnixMilli()
+	resJSON, err := json.Marshal(ProposalResult{
+		OperationID: "op_" + strings.TrimPrefix(pid, "prop_"),
+		Stage:       "failed",
+		Code:        "delivery_unconfirmed",
+		ProcessedAt: nowMS,
+		Payload: map[string]any{
+			"code":            "delivery_unconfirmed",
+			"reason_code":     "delivery_unconfirmed",
+			"error":           "卡片投递未确认，本次操作未生效，请重新发起。 / Card delivery was not confirmed and no action took effect. Please request a new card.",
+			"error_user_safe": true,
+		},
+	})
+	if err != nil {
+		return false, err
+	}
+	res := s.db.WithContext(ctx).Model(&ActionProposal{}).
+		Where("id = ? AND user_id = ? AND channel = ? AND status = ?",
+			pid, strings.TrimSpace(userID), "telegram", ProposalStatusPending).
+		Updates(map[string]any{
+			"status": ProposalStatusFailed, "result": string(resJSON), "updated_at": nowMS,
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
 // Cancel resolves a pending proposal as cancelled. It shares the row lock with
 // Confirm, so a confirm/cancel race has exactly one winner.
-func (s *ActionProposalStore) Cancel(ctx context.Context, userID, id string, now time.Time) (*ActionProposal, error) {
+func (s *ActionProposalStore) Cancel(ctx context.Context, userID, id string, now time.Time, opts ...ProposalWriteOption) (*ActionProposal, error) {
 	if s == nil || s.db == nil {
 		return nil, ErrProposalInvalid
+	}
+	w := applyProposalWriteOptions(opts)
+	uid := strings.TrimSpace(userID)
+	pid := strings.TrimSpace(id)
+	var peek ActionProposal
+	if err := s.db.WithContext(ctx).Where("id = ?", pid).First(&peek).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProposalNotFound
+		}
+		return nil, err
+	}
+	if peek.UserID != uid {
+		return nil, ErrProposalNotFound
 	}
 	var out *ActionProposal
 	var cancelErr error
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		p, err := loadProposalForUpdate(tx, userID, id)
+		if err := ensureProposalSessionRow(tx, peek.UserID, peek.Channel, now); err != nil {
+			return err
+		}
+		var session AgentSession
+		if err := lockProposalRow(tx).Where("user_id = ? AND channel = ?", peek.UserID, peek.Channel).
+			First(&session).Error; err != nil {
+			return err
+		}
+		if w.expectedGeneration != nil && session.Generation != *w.expectedGeneration {
+			return ErrProposalStale
+		}
+		p, err := loadProposalForUpdate(tx, uid, pid)
 		if err != nil {
 			return err
+		}
+		if w.validate != nil {
+			if err := w.validate(tx, p); err != nil {
+				return err
+			}
 		}
 		switch p.Status {
 		case ProposalStatusPending:
@@ -337,7 +500,15 @@ func (s *ActionProposalStore) Cancel(ctx context.Context, userID, id string, now
 			cancelErr = ErrProposalExpired
 			return nil
 		}
-		if err := tx.Model(&ActionProposal{}).Where("id = ?", p.ID).
+		if session.Generation != p.SessionGeneration {
+			if err := markProposalSuperseded(tx, p, now); err != nil {
+				return err
+			}
+			out = p
+			cancelErr = ErrProposalStale
+			return nil
+		}
+		if err := tx.Model(&ActionProposal{}).Where("id = ? AND status = ?", p.ID, ProposalStatusPending).
 			Updates(map[string]any{"status": ProposalStatusCancelled, "updated_at": now.UnixMilli()}).Error; err != nil {
 			return err
 		}
@@ -366,9 +537,23 @@ func (s *ActionProposalStore) Confirm(
 	now time.Time,
 	validate ProposalValidator,
 	exec ProposalExecutor,
+	opts ...ProposalWriteOption,
 ) (*ActionProposal, bool, error) {
 	if s == nil || s.db == nil {
 		return nil, false, ErrProposalInvalid
+	}
+	w := applyProposalWriteOptions(opts)
+	uid := strings.TrimSpace(userID)
+	pid := strings.TrimSpace(id)
+	var peek ActionProposal
+	if err := s.db.WithContext(ctx).Where("id = ?", pid).First(&peek).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, ErrProposalNotFound
+		}
+		return nil, false, err
+	}
+	if peek.UserID != uid {
+		return nil, false, ErrProposalNotFound
 	}
 	var (
 		out        *ActionProposal
@@ -376,19 +561,10 @@ func (s *ActionProposalStore) Confirm(
 		confirmErr error
 	)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var peek ActionProposal
-		if err := tx.Where("id = ?", strings.TrimSpace(id)).First(&peek).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrProposalNotFound
-			}
-			return err
-		}
-		if peek.UserID != strings.TrimSpace(userID) {
-			return ErrProposalNotFound
-		}
 		// The session row is the shared arbiter with clear-session. Ensuring it
 		// exists before locking closes the "no row yet" race on both engines.
-		if err := ensureProposalSessionRow(tx, peek.UserID, peek.Channel, now); err != nil {
+		nowUTC := now.UTC()
+		if err := ensureProposalSessionRow(tx, peek.UserID, peek.Channel, nowUTC); err != nil {
 			return err
 		}
 		var session AgentSession
@@ -396,7 +572,10 @@ func (s *ActionProposalStore) Confirm(
 			First(&session).Error; err != nil {
 			return err
 		}
-		p, err := loadProposalForUpdate(tx, userID, id)
+		if w.expectedGeneration != nil && session.Generation != *w.expectedGeneration {
+			return ErrProposalStale
+		}
+		p, err := loadProposalForUpdate(tx, uid, pid)
 		if err != nil {
 			return err
 		}
@@ -405,6 +584,15 @@ func (s *ActionProposalStore) Confirm(
 			out = p
 			already = true
 			return nil
+		case ProposalStatusFailed:
+			out = p
+			already = true
+			return nil
+		case ProposalStatusSuperseded:
+			if session.Generation != p.SessionGeneration {
+				return ErrProposalStale
+			}
+			return ErrProposalAlreadyResolved
 		case ProposalStatusExpired:
 			return ErrProposalExpired
 		case ProposalStatusPending:
@@ -476,6 +664,7 @@ func (s *ActionProposalStore) Confirm(
 			result.Stage = "committed"
 		}
 		result.ProcessedAt = now.UnixMilli()
+		result = SanitizeStoredProposalResult(result)
 		raw, err := json.Marshal(result)
 		if err != nil {
 			return err
@@ -510,10 +699,12 @@ func (s *ActionProposalStore) ClaimExecuting(
 	userID, id, option string,
 	now time.Time,
 	validate ProposalValidator,
+	opts ...ProposalWriteOption,
 ) (*ActionProposal, string, bool, error) {
 	if s == nil || s.db == nil {
 		return nil, "", false, ErrProposalInvalid
 	}
+	w := applyProposalWriteOptions(opts)
 	var (
 		out         *ActionProposal
 		resolvedOpt string
@@ -522,24 +713,27 @@ func (s *ActionProposalStore) ClaimExecuting(
 	)
 	uid := strings.TrimSpace(userID)
 	pid := strings.TrimSpace(id)
+	var peek ActionProposal
+	if err := s.db.WithContext(ctx).Where("id = ?", pid).First(&peek).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", false, ErrProposalNotFound
+		}
+		return nil, "", false, err
+	}
+	if peek.UserID != uid {
+		return nil, "", false, ErrProposalNotFound
+	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var peek ActionProposal
-		if err := tx.Where("id = ?", pid).First(&peek).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrProposalNotFound
-			}
-			return err
-		}
-		if peek.UserID != uid {
-			return ErrProposalNotFound
-		}
-		if err := ensureProposalSessionRow(tx, peek.UserID, peek.Channel, now); err != nil {
+		if err := ensureProposalSessionRow(tx, peek.UserID, peek.Channel, now.UTC()); err != nil {
 			return err
 		}
 		var session AgentSession
 		if err := lockProposalRow(tx).Where("user_id = ? AND channel = ?", peek.UserID, peek.Channel).
 			First(&session).Error; err != nil {
 			return err
+		}
+		if w.expectedGeneration != nil && session.Generation != *w.expectedGeneration {
+			return ErrProposalStale
 		}
 		p, err := loadProposalForUpdate(tx, uid, pid)
 		if err != nil {
@@ -550,6 +744,15 @@ func (s *ActionProposalStore) ClaimExecuting(
 			out = p
 			already = true
 			return nil
+		case ProposalStatusFailed:
+			out = p
+			already = true
+			return nil
+		case ProposalStatusSuperseded:
+			if session.Generation != p.SessionGeneration {
+				return ErrProposalStale
+			}
+			return ErrProposalAlreadyResolved
 		case ProposalStatusExpired:
 			return ErrProposalExpired
 		case ProposalStatusPending:
@@ -591,9 +794,18 @@ func (s *ActionProposalStore) ClaimExecuting(
 				return err
 			}
 		}
+		if w.inTx != nil {
+			if err := w.inTx(tx, p); err != nil {
+				return err
+			}
+		}
+		updates := map[string]any{"status": ProposalStatusExecuting, "updated_at": now.UnixMilli()}
+		if p.Result != "" {
+			updates["result"] = p.Result
+		}
 		res := tx.Model(&ActionProposal{}).
 			Where("id = ? AND user_id = ? AND status = ?", p.ID, uid, ProposalStatusPending).
-			Updates(map[string]any{"status": ProposalStatusExecuting, "updated_at": now.UnixMilli()})
+			Updates(updates)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -628,11 +840,21 @@ func (s *ActionProposalStore) FinalizeExecuting(
 	if s == nil || s.db == nil {
 		return nil, ErrProposalInvalid
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// TX2 must never be cancelled by a disconnected HTTP request; bound its wait.
+	finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer finCancel()
+	ctx = finCtx
 	uid := strings.TrimSpace(userID)
 	pid := strings.TrimSpace(id)
 	status := ProposalStatusConfirmed
 	if execErr != nil {
 		status = ProposalStatusFailed
+		if result.OperationID == "" {
+			result.OperationID = "op_" + strings.TrimPrefix(pid, "prop_")
+		}
 	} else {
 		if result.OperationID == "" {
 			result.OperationID = "op_" + strings.TrimPrefix(pid, "prop_")
@@ -647,6 +869,7 @@ func (s *ActionProposalStore) FinalizeExecuting(
 	if execErr != nil {
 		raw, err = marshalFailedProposalResult(result, execErr, now)
 	} else {
+		result = SanitizeStoredProposalResult(result)
 		var encoded []byte
 		encoded, err = json.Marshal(result)
 		raw = string(encoded)
@@ -663,6 +886,11 @@ func (s *ActionProposalStore) FinalizeExecuting(
 			return res.Error
 		}
 		if res.RowsAffected != 1 {
+			var current ActionProposal
+			if getErr := tx.Where("id = ? AND user_id = ?", pid, uid).First(&current).Error; getErr == nil && current.Status == ProposalStatusFailed {
+				out = current
+				return nil
+			}
 			return ErrProposalAlreadyResolved
 		}
 		return tx.Where("id = ? AND user_id = ?", pid, uid).First(&out).Error
@@ -673,29 +901,44 @@ func (s *ActionProposalStore) FinalizeExecuting(
 	return &out, nil
 }
 
-// marshalFailedProposalResult builds the terminal failed result while keeping
-// refresh scopes. Only typed errors exposing UserSafeMessage are marked safe
-// for verbatim UI/model display; raw errors are retained for audit but masked
-// on read by the wire mapper.
+// marshalFailedProposalResult builds the terminal failed result with only
+// allowlisted business fields and vetted safe failure reasons. Raw execErr
+// strings are never persisted into result payloads.
 func marshalFailedProposalResult(result ProposalResult, execErr error, now time.Time) (string, error) {
 	payload := make(map[string]any, len(result.Payload)+2)
 	for key, value := range result.Payload {
 		payload[key] = value
 	}
-	var safe interface{ UserSafeMessage() string }
-	if execErr != nil && errors.As(execErr, &safe) {
-		payload["error"] = safe.UserSafeMessage()
-		payload["error_user_safe"] = true
-	} else if execErr != nil {
-		payload["error"] = execErr.Error()
+	if execErr != nil {
+		// Drop untrusted raw error text first; only explicit vetted safe
+		// reasons (typed UserSafeMessage or typed safe_reason) survive.
+		delete(payload, "error")
+		delete(payload, "error_user_safe")
+		var safe interface{ UserSafeMessage() string }
+		if errors.As(execErr, &safe) && strings.TrimSpace(safe.UserSafeMessage()) != "" {
+			payload["error"] = safe.UserSafeMessage()
+			payload["error_user_safe"] = true
+		}
+	}
+	stage := strings.TrimSpace(result.Stage)
+	if stage == "" {
+		stage = "failed"
 	}
 	out := ProposalResult{
 		OperationID:   result.OperationID,
-		Stage:         "failed",
+		Stage:         stage,
+		Code:          result.Code,
 		RefreshScopes: result.RefreshScopes,
 		ProcessedAt:   now.UnixMilli(),
 		Payload:       payload,
 	}
+	if out.Code == "" && execErr != nil {
+		var coded interface{ SafeErrorCode() string }
+		if errors.As(execErr, &coded) {
+			out.Code = coded.SafeErrorCode()
+		}
+	}
+	out = SanitizeStoredProposalResult(out)
 	raw, err := json.Marshal(out)
 	return string(raw), err
 }
@@ -707,20 +950,97 @@ func (s *ActionProposalStore) InvalidateSession(ctx context.Context, userID, cha
 	if s == nil || s.db == nil {
 		return 0, ErrProposalInvalid
 	}
-	res := s.db.WithContext(ctx).Model(&ActionProposal{}).
+	return invalidateSessionTx(s.db.WithContext(ctx), userID, channel, keepGeneration, now)
+}
+
+// invalidateSessionTx runs the pending supersede on the caller's transaction so
+// ClearSession commits generation bump and card invalidation atomically under
+// the already-held agent_sessions row lock.
+func invalidateSessionTx(tx *gorm.DB, userID, channel string, keepGeneration int64, now time.Time) (int64, error) {
+	res := tx.Model(&ActionProposal{}).
 		Where("user_id = ? AND channel = ? AND status = ? AND session_generation < ?",
 			strings.TrimSpace(userID), strings.TrimSpace(channel), ProposalStatusPending, keepGeneration).
 		Updates(map[string]any{"status": ProposalStatusSuperseded, "updated_at": now.UnixMilli()})
 	return res.RowsAffected, res.Error
 }
 
-// Update persists changes to a proposal that is still pending.
-func (s *ActionProposalStore) Update(ctx context.Context, p *ActionProposal) error {
-	if s == nil || s.db == nil || p == nil {
+// SupersedePending resolves one pending card as superseded inside a transaction
+// that locks the session row before touching action_proposals.
+func (s *ActionProposalStore) SupersedePending(ctx context.Context, userID, id string, now time.Time) error {
+	if s == nil || s.db == nil {
 		return ErrProposalInvalid
 	}
-	p.UpdatedAt = time.Now().UTC().UnixMilli()
-	return s.db.WithContext(ctx).Save(p).Error
+	uid := strings.TrimSpace(userID)
+	pid := strings.TrimSpace(id)
+	var peek ActionProposal
+	if err := s.db.WithContext(ctx).Where("id = ?", pid).First(&peek).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProposalNotFound
+		}
+		return err
+	}
+	if peek.UserID != uid {
+		return ErrProposalNotFound
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := ensureProposalSessionRow(tx, peek.UserID, peek.Channel, now.UTC()); err != nil {
+			return err
+		}
+		var session AgentSession
+		if err := lockProposalRow(tx).Where("user_id = ? AND channel = ?", peek.UserID, peek.Channel).
+			First(&session).Error; err != nil {
+			return err
+		}
+		return tx.Model(&ActionProposal{}).
+			Where("id = ? AND user_id = ? AND status = ?", pid, uid, ProposalStatusPending).
+			Updates(map[string]any{"status": ProposalStatusSuperseded, "updated_at": now.UnixMilli()}).Error
+	})
+}
+
+var errProposalReconcileRace = errors.New("proposal or intent left prepared state concurrently")
+
+// ReconcileOrphanedExecutingTrade reconciles an executing trade proposal whose
+// intent is still prepared (crash after TX1 before dispatch). It CASes the intent
+// prepared -> not_sent FIRST and only then CASes the proposal executing ->
+// failed in one transaction. The CAS pair competes on the same intent row as
+// CompareAndDispatch (prepared -> dispatching), so if a live coordinator already
+// started sending, the intent CAS affects 0 rows and the whole TX rolls back.
+// It never dispatches and never reverts a row to pending.
+func (s *ActionProposalStore) ReconcileOrphanedExecutingTrade(ctx context.Context, userID, id, intentID, resultJSON string, now time.Time) (*ActionProposal, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrProposalInvalid
+	}
+	uid := strings.TrimSpace(userID)
+	pid := strings.TrimSpace(id)
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		ire := tx.Model(&ExecutionIntent{}).
+			Where("id = ? AND stage = ?", strings.TrimSpace(intentID), IntentStagePrepared).
+			Updates(map[string]any{
+				"stage":      IntentStageNotSent,
+				"last_error": "reconciled orphaned prepared trade after restart; not sent",
+				"updated_at": now.UnixMilli(),
+			})
+		if ire.Error != nil {
+			return ire.Error
+		}
+		if ire.RowsAffected != 1 {
+			return errProposalReconcileRace
+		}
+		pres := tx.Model(&ActionProposal{}).
+			Where("id = ? AND user_id = ? AND status = ?", pid, uid, ProposalStatusExecuting).
+			Updates(map[string]any{"status": ProposalStatusFailed, "result": resultJSON, "updated_at": now.UnixMilli()})
+		if pres.Error != nil {
+			return pres.Error
+		}
+		if pres.RowsAffected != 1 {
+			return errProposalReconcileRace
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errProposalReconcileRace) {
+		return nil, err
+	}
+	return s.GetForUser(ctx, uid, pid)
 }
 
 func ensureProposalSessionRow(tx *gorm.DB, userID, channel string, now time.Time) error {

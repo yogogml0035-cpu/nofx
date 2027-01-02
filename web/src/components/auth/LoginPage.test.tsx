@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { LoginPage } from './LoginPage'
 
@@ -56,5 +56,37 @@ describe('LoginPage', () => {
       </MemoryRouter>
     )
     expect(screen.getByRole('alert')).toHaveTextContent('当前连接未加密。')
+  })
+})
+
+describe('LoginPage failed sign-in alert (T13 AC-01)', () => {
+  it('renders failed login message in role=alert and re-enables submit button', async () => {
+    h.language = 'en'
+    h.insecureOrigin = false
+    h.login.mockReset()
+    h.login.mockResolvedValueOnce({
+      success: false,
+      message: 'Invalid email or password',
+    })
+    const { container } = render(
+      <MemoryRouter>
+        <LoginPage />
+      </MemoryRouter>
+    )
+    const email = container.querySelector<HTMLInputElement>('input[type="email"]')!
+    const password = container.querySelector<HTMLInputElement>(
+      'input[type="password"]'
+    )!
+    const submit = container.querySelector<HTMLButtonElement>(
+      'button[type="submit"]'
+    )!
+    fireEvent.change(email, { target: { value: 'trader@example.com' } })
+    fireEvent.change(password, { target: { value: 'WrongPass1!' } })
+    fireEvent.click(submit)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Invalid email or password')
+    await waitFor(() => expect(submit).not.toBeDisabled())
+    expect(h.login).toHaveBeenCalledWith('trader@example.com', 'WrongPass1!')
   })
 })

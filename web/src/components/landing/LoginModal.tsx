@@ -1,7 +1,14 @@
-import { motion } from 'framer-motion'
 import { X } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { t, Language } from '../../i18n/translations'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { t, type Language } from '../../i18n/translations'
+import { ROUTES } from '../../router/paths'
 
 interface LoginModalProps {
   onClose: () => void
@@ -12,61 +19,39 @@ export default function LoginModal({ onClose, language }: LoginModalProps) {
   const navigate = useNavigate()
 
   return (
-    <motion.div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(25,36,52, 0.55)' }}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      onClick={onClose}
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
     >
-      <motion.div
-        className="relative max-w-md w-full rounded-2xl p-8"
-        style={{
-          background: '#ffffff',
-          border: '1px solid rgba(41,91,232, 0.2)',
-        }}
-        initial={{ scale: 0.9, y: 50 }}
-        animate={{ scale: 1, y: 0 }}
-        exit={{ scale: 0.9, y: 50 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <motion.button
-          onClick={onClose}
-          className="absolute top-4 right-4"
-          style={{ color: '#707e92' }}
-          whileHover={{ scale: 1.1, rotate: 90 }}
-          whileTap={{ scale: 0.9 }}
-        >
-          <X className="w-6 h-6" />
-        </motion.button>
-        <h2 className="text-2xl font-bold mb-6" style={{ color: '#192434' }}>
-          {t('accessNofxPlatform', language)}
-        </h2>
-        <p className="text-sm mb-6" style={{ color: '#707e92' }}>
-          {t('loginRegisterPrompt', language)}
-        </p>
-        <div className="space-y-3">
-          <motion.button
-            onClick={() => {
-              navigate('/login')
-              onClose()
-            }}
-            className="block w-full px-6 py-3 rounded-lg font-semibold text-center"
-            style={{
-              background: '#295be8',
-              color: '#ffffff',
-            }}
-            whileHover={{
-              scale: 1.05,
-              boxShadow: '0 10px 30px rgba(41,91,232, 0.3)',
-            }}
-            whileTap={{ scale: 0.95 }}
+      <DialogContent className="max-w-md [&>button:last-of-type]:hidden">
+        <div className="flex items-start justify-between gap-4 pr-2">
+          <DialogTitle>{t('accessNofxPlatform', language)}</DialogTitle>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t('cancel', language)}
+            onClick={onClose}
           >
-            {t('signIn', language)}
-          </motion.button>
+            <X size={16} aria-hidden="true" />
+          </Button>
         </div>
-      </motion.div>
-    </motion.div>
+        <DialogDescription>
+          {t('loginRegisterPrompt', language)}
+        </DialogDescription>
+        <Button
+          type="button"
+          className="mt-2 w-full"
+          onClick={() => {
+            onClose()
+            navigate(ROUTES.login)
+          }}
+        >
+          {t('signIn', language)}
+        </Button>
+      </DialogContent>
+    </Dialog>
   )
 }

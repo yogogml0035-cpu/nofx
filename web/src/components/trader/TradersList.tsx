@@ -1,29 +1,12 @@
-import {
-  Bot,
-  Users,
-  BarChart3,
-  Trash2,
-  Pencil,
-  Eye,
-  EyeOff,
-  Copy,
-  Check,
-  Loader2,
-} from 'lucide-react'
+import { Bot, Users, BarChart3, Trash2, Pencil, Eye, EyeOff, Copy, Check, Loader2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { TraderInfo, Exchange, TraderRuntimeStatus } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
 import { isTraderActive } from '../../lib/api/traders'
-import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
-import { buildWorkspacePath, getTraderSlug } from '../../router/paths'
-import {
-  getModelDisplayName,
-  getExchangeDisplayName,
-  isPerpDexExchange,
-  getWalletAddress,
-  truncateAddress,
-} from './model-constants'
+import { buildWorkspacePath } from '../../router/paths'
+import { Button } from '@/components/ui/button'
+import { getModelDisplayName, getExchangeDisplayName, isPerpDexExchange, getWalletAddress, truncateAddress } from './model-constants'
 
 interface TradersListProps {
   traders: TraderInfo[] | undefined
@@ -47,76 +30,26 @@ interface TradersListProps {
   onCopyAddress: (id: string, address: string) => void
 }
 
-export function TradersList({
-  traders,
-  isLoading,
-  allExchanges,
-  configuredModelsCount,
-  configuredExchangesCount,
-  status,
-  summary,
-  action,
-  visibleTraderAddresses,
-  copiedId,
-  togglingTraderIds,
-  language,
-  onTraderSelect,
-  onNavigate,
-  onEditTrader,
-  onToggleTrader,
-  onDeleteTrader,
-  onToggleTraderAddress,
-  onCopyAddress,
-}: TradersListProps) {
+export function TradersList(props: TradersListProps) {
+  const { traders, isLoading, configuredModelsCount, configuredExchangesCount, status, summary, action, language } = props
   return (
-    <div className="config-card p-4 md:p-6">
+    <div className="rounded-lg border border-border bg-card p-4 text-card-foreground shadow-sm md:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 md:mb-5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <Users className="h-5 w-5 shrink-0 text-nofx-gold" />
+          <Users className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0">
-            <h2 className="truncate font-semibold text-nofx-text">
-              {t('currentTraders', language)}
-            </h2>
-            <p className="mt-0.5 text-xs text-nofx-text-main">
-              {status}
-              {summary ? (
-                <span className="traders-summary"> · {summary}</span>
-              ) : null}
-            </p>
+            <h2 className="truncate text-base font-semibold text-foreground">{t('currentTraders', language)}</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">{status}{summary ? <span className="traders-summary"> · {summary}</span> : null}</p>
           </div>
         </div>
         {action}
       </div>
-
-      {isLoading ? (
-        <TradersLoadingSkeleton />
-      ) : traders && traders.length > 0 ? (
-        <div className="space-y-3 md:space-y-4">
-          {traders.map((trader) => (
-            <TraderRow
-              key={trader.trader_id}
-              trader={trader}
-              allExchanges={allExchanges}
-              visibleTraderAddresses={visibleTraderAddresses}
-              copiedId={copiedId}
-              isTogglePending={togglingTraderIds.has(trader.trader_id)}
-              language={language}
-              onTraderSelect={onTraderSelect}
-              onNavigate={onNavigate}
-              onEditTrader={onEditTrader}
-              onToggleTrader={onToggleTrader}
-              onDeleteTrader={onDeleteTrader}
-              onToggleTraderAddress={onToggleTraderAddress}
-              onCopyAddress={onCopyAddress}
-            />
-          ))}
+      {isLoading ? <TradersLoadingSkeleton /> : traders && traders.length > 0 ? (
+        <div className="space-y-3">
+          {traders.map((trader) => <TraderRow key={trader.trader_id} trader={trader} allExchanges={props.allExchanges} visibleTraderAddresses={props.visibleTraderAddresses} copiedId={props.copiedId} isTogglePending={props.togglingTraderIds.has(trader.trader_id)} language={language} onTraderSelect={props.onTraderSelect} onNavigate={props.onNavigate} onEditTrader={props.onEditTrader} onToggleTrader={props.onToggleTrader} onDeleteTrader={props.onDeleteTrader} onToggleTraderAddress={props.onToggleTraderAddress} onCopyAddress={props.onCopyAddress} />)}
         </div>
       ) : (
-        <TradersEmptyState
-          configuredModelsCount={configuredModelsCount}
-          configuredExchangesCount={configuredExchangesCount}
-          language={language}
-        />
+        <TradersEmptyState configuredModelsCount={configuredModelsCount} configuredExchangesCount={configuredExchangesCount} language={language} />
       )}
     </div>
   )
@@ -124,110 +57,54 @@ export function TradersList({
 
 function TradersLoadingSkeleton() {
   return (
-    <div className="space-y-3 md:space-y-4">
+    <div className="space-y-3">
       {[1, 2, 3].map((i) => (
-        <div
-          key={i}
-          className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm gap-3 md:gap-4 animate-pulse bg-white border border-[rgba(25,36,52,0.14)]"
-        >
-          <div className="flex items-center gap-3 md:gap-4">
-            <div className="w-10 h-10 md:w-12 md:h-12 rounded-full skeleton"></div>
-            <div className="min-w-0 space-y-2">
-              <div className="skeleton h-5 w-32"></div>
-              <div className="skeleton h-3 w-24"></div>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 md:gap-4">
-            <div className="skeleton h-6 w-16"></div>
-            <div className="skeleton h-6 w-16"></div>
-            <div className="skeleton h-8 w-20"></div>
-          </div>
+        <div key={i} className="space-y-2 rounded-lg border border-border bg-muted p-4" aria-busy="true">
+          <div className="h-4 w-40 animate-pulse rounded bg-background" />
+          <div className="h-3 w-64 max-w-full animate-pulse rounded bg-background" />
         </div>
       ))}
     </div>
   )
 }
 
-function TradersEmptyState({
-  configuredModelsCount,
-  configuredExchangesCount,
-  language,
-}: {
+function TradersEmptyState({ configuredModelsCount, configuredExchangesCount, language }: {
   configuredModelsCount: number
   configuredExchangesCount: number
   language: Language
 }) {
   return (
-    <div className="py-10 text-center text-nofx-text-muted md:py-12">
-      <Bot className="mx-auto mb-3 h-12 w-12 opacity-50 md:h-14 md:w-14" />
-      <div className="mb-1.5 text-sm font-semibold text-nofx-text md:text-base">
-        {t('noTraders', language)}
-      </div>
-      <div className="mb-3 text-xs md:text-sm">
-        {t('createFirstTrader', language)}
-      </div>
+    <div className="py-10 text-center text-muted-foreground md:py-12">
+      <Bot className="mx-auto mb-3 h-10 w-10" aria-hidden="true" />
+      <div className="mb-1.5 text-sm font-semibold text-foreground">{t('noTraders', language)}</div>
+      <div className="mb-3 text-xs">{t('createFirstTrader', language)}</div>
       {(configuredModelsCount === 0 || configuredExchangesCount === 0) && (
-        <div className="text-xs md:text-sm text-amber-700">
+        <div className="text-xs text-foreground">
           {configuredModelsCount === 0 && configuredExchangesCount === 0
             ? t('configureModelsAndExchangesFirst', language)
-            : configuredModelsCount === 0
-              ? t('configureModelsFirst', language)
-              : t('configureExchangesFirst', language)}
+            : configuredModelsCount === 0 ? t('configureModelsFirst', language) : t('configureExchangesFirst', language)}
         </div>
       )}
     </div>
   )
 }
 
-function traderStatusBadge(
-  status: TraderRuntimeStatus,
-  language: Language
-): { className: string; label: string } {
+function traderStatusBadge(status: TraderRuntimeStatus, language: Language): { className: string; label: string } {
   switch (status) {
     case 'running':
-      return {
-        className: 'bg-nofx-success/10 text-nofx-success',
-        label: t('running', language),
-      }
+      return { className: 'bg-accent text-accent-foreground border-primary/30', label: t('running', language) }
     case 'recovering':
-      return {
-        className: 'bg-sky-500/12 text-sky-700',
-        label: t('workspace.overview.statusRecovering', language),
-      }
+      return { className: 'bg-muted text-foreground border-border', label: t('workspace.overview.statusRecovering', language) }
     case 'restricted':
-      return {
-        className: 'bg-amber-500/15 text-amber-800',
-        label: t('workspace.overview.statusRestricted', language),
-      }
+      return { className: 'bg-secondary text-secondary-foreground border-border', label: t('workspace.overview.statusRestricted', language) }
     case 'failed':
-      return {
-        className: 'bg-nofx-danger/12 text-nofx-danger',
-        label: t('workspace.overview.statusFailed', language),
-      }
-    case 'stopped':
+      return { className: 'bg-destructive/10 text-foreground border-destructive/40', label: t('workspace.overview.statusFailed', language) }
     default:
-      return {
-        className: 'bg-nofx-danger/10 text-nofx-danger',
-        label: t('stopped', language),
-      }
+      return { className: 'bg-muted text-muted-foreground border-border', label: t('stopped', language) }
   }
 }
 
-function TraderRow({
-  trader,
-  allExchanges,
-  visibleTraderAddresses,
-  copiedId,
-  isTogglePending,
-  language,
-  onTraderSelect,
-  onNavigate,
-  onEditTrader,
-  onToggleTrader,
-  onDeleteTrader,
-  onToggleTraderAddress,
-  onCopyAddress,
-}: {
+function TraderRow({ trader, allExchanges, visibleTraderAddresses, copiedId, isTogglePending, language, onTraderSelect, onNavigate, onEditTrader, onToggleTrader, onDeleteTrader, onToggleTraderAddress, onCopyAddress }: {
   trader: TraderInfo
   allExchanges: Exchange[]
   visibleTraderAddresses: Set<string>
@@ -248,148 +125,62 @@ function TraderRow({
   const isVisible = visibleTraderAddresses.has(trader.trader_id)
   const isCopied = copiedId === trader.trader_id
   const isActive = isTraderActive(trader)
-  const runtimeStatus: TraderRuntimeStatus =
-    trader.runtime_status ?? (isActive ? 'running' : 'stopped')
+  const runtimeStatus: TraderRuntimeStatus = trader.runtime_status ?? (isActive ? 'running' : 'stopped')
   const statusBadge = traderStatusBadge(runtimeStatus, language)
   const displayedRunning = isTogglePending ? !isActive : isActive
 
+  const toggleAddrLabel = isVisible ? (language === 'zh' ? '隐藏' : 'Hide') : (language === 'zh' ? '显示' : 'Show')
+  const copyAddrLabel = language === 'zh' ? '复制' : 'Copy'
+  const deleteLabel = language === 'zh' ? '删除' : 'Delete'
+
   return (
-    <div className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm transition-all hover:-translate-y-px gap-3 md:gap-4 bg-white border border-[rgba(25,36,52,0.14)]">
-      <div className="flex min-w-0 flex-1 items-center gap-3 md:gap-4">
-        <div className="shrink-0">
-          <PunkAvatar
-            seed={getTraderAvatar(trader.trader_id, trader.trader_name)}
-            size={48}
-            className="rounded-lg hidden md:block"
-          />
-          <PunkAvatar
-            seed={getTraderAvatar(trader.trader_id, trader.trader_name)}
-            size={40}
-            className="rounded-lg md:hidden"
-          />
-        </div>
-        <div className="min-w-0">
-          <div className="font-bold text-base md:text-lg truncate text-nofx-text">
-            {trader.trader_name}
-          </div>
-          <div className="text-xs md:text-sm truncate text-nofx-gold">
-            {getModelDisplayName(
-              trader.ai_model.split('_').pop() || trader.ai_model
-            )}{' '}
-            Model • {getExchangeDisplayName(trader.exchange_id, allExchanges)}
-          </div>
+    <div className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-background p-3 transition-colors hover:bg-accent/20 md:flex-row md:items-center md:p-4">
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-base font-semibold text-foreground">{trader.trader_name}</div>
+        <div className="truncate text-xs text-muted-foreground sm:text-sm">
+          {getModelDisplayName(trader.ai_model.split('_').pop() || trader.ai_model)} Model • {getExchangeDisplayName(trader.exchange_id, allExchanges)}
         </div>
       </div>
-
-      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-3 md:flex-nowrap md:gap-4">
-        {/* Wallet Address for Perp-DEX */}
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 sm:gap-3">
         {isPerpDex && walletAddr && (
-          <div className="flex items-center gap-1 px-2 py-1 rounded-sm bg-nofx-gold/10 border border-nofx-gold/30">
-            <span className="text-xs font-mono text-nofx-gold">
-              {isVisible ? walletAddr : truncateAddress(walletAddr)}
-            </span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleTraderAddress(trader.trader_id)
-              }}
-              className="p-0.5 rounded-sm text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
-              title={
-                isVisible
-                  ? language === 'zh'
-                    ? '隐藏'
-                    : 'Hide'
-                  : language === 'zh'
-                    ? '显示'
-                    : 'Show'
-              }
-            >
-              {isVisible ? (
-                <EyeOff className="w-3 h-3" />
-              ) : (
-                <Eye className="w-3 h-3" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onCopyAddress(trader.trader_id, walletAddr)
-              }}
-              className="p-0.5 rounded-sm text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
-              title={language === 'zh' ? '复制' : 'Copy'}
-            >
-              {isCopied ? (
-                <Check className="w-3 h-3 text-nofx-success" />
-              ) : (
-                <Copy className="w-3 h-3" />
-              )}
-            </button>
+          <div className="flex items-center gap-1 rounded-md border border-border bg-muted px-2 py-1">
+            <span className="font-mono text-xs text-foreground">{isVisible ? walletAddr : truncateAddress(walletAddr)}</span>
+            <Button type="button" variant="ghost" size="icon" onClick={() => onToggleTraderAddress(trader.trader_id)} aria-label={toggleAddrLabel} aria-pressed={isVisible} title={toggleAddrLabel} className="h-6 w-6">
+              {isVisible ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+            </Button>
+            <Button type="button" variant="ghost" size="icon" onClick={() => onCopyAddress(trader.trader_id, walletAddr)} aria-label={copyAddrLabel} title={copyAddrLabel} className="h-6 w-6">
+              {isCopied ? <Check className="h-3 w-3 text-primary" /> : <Copy className="h-3 w-3" />}
+            </Button>
           </div>
         )}
-        {/* Status */}
-        <div className="text-center">
-          <div
-            data-testid={`trader-status-badge-${trader.trader_id}`}
-            className={`whitespace-nowrap rounded px-2 py-1 text-xs font-bold md:px-3 ${statusBadge.className}`}
-          >
-            {statusBadge.label}
-          </div>
+        <div data-testid={`trader-status-badge-${trader.trader_id}`} className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-semibold ${statusBadge.className}`}>
+          {statusBadge.label}
         </div>
 
-        {/* Actions */}
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:flex-nowrap md:gap-2">
-          <button
-            onClick={() => {
-              if (onTraderSelect) {
-                onTraderSelect(trader.trader_id)
-              } else {
-                onNavigate(
-                  buildWorkspacePath({ traderSlug: getTraderSlug(trader) })
-                )
-              }
-            }}
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 flex items-center gap-1 whitespace-nowrap bg-nofx-gold/10 text-nofx-gold"
-          >
-            <BarChart3 className="w-3 h-3 md:w-4 md:h-4" />
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <Button type="button" variant="outline" size="sm" onClick={() => { if (onTraderSelect) onTraderSelect(trader.trader_id); else onNavigate(buildWorkspacePath({ traderId: trader.trader_id })) }}>
+            <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
             {t('view', language)}
-          </button>
-
-          <button
-            onClick={() => onEditTrader(trader.trader_id)}
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap flex items-center gap-1 bg-nofx-gold/10 text-nofx-gold"
-          >
-            {isActive ? (
-              <Eye className="w-3 h-3 md:w-4 md:h-4" />
-            ) : (
-              <Pencil className="w-3 h-3 md:w-4 md:h-4" />
-            )}
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => onEditTrader(trader.trader_id)}>
+            {isActive ? <Eye className="h-3.5 w-3.5" aria-hidden="true" /> : <Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
             {isActive ? t('viewConfig', language) : t('edit', language)}
-          </button>
-
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant={displayedRunning ? 'destructive' : 'default'}
+            size="sm"
             onClick={() => onToggleTrader(trader.trader_id, isActive)}
             disabled={isTogglePending}
             aria-busy={isTogglePending}
-            className={`inline-flex min-w-[4.5rem] items-center justify-center gap-1 px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap disabled:cursor-wait disabled:opacity-70 ${
-              displayedRunning
-                ? 'bg-nofx-danger/10 text-nofx-danger'
-                : 'bg-nofx-success/10 text-nofx-success'
-            }`}
+            className="min-w-[4.5rem]"
           >
-            {isTogglePending && (
-              <Loader2 className="w-3 h-3 md:w-4 md:h-4 animate-spin" />
-            )}
+            {isTogglePending && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             {displayedRunning ? t('stop', language) : t('start', language)}
-          </button>
-
-          <button
-            onClick={() => onDeleteTrader(trader.trader_id)}
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 bg-nofx-danger/10 text-nofx-danger"
-          >
-            <Trash2 className="w-3 h-3 md:w-4 md:h-4" />
-          </button>
+          </Button>
+          <Button type="button" variant="ghost" size="icon" onClick={() => onDeleteTrader(trader.trader_id)} aria-label={deleteLabel} title={deleteLabel} className="h-8 w-8">
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+          </Button>
         </div>
       </div>
     </div>

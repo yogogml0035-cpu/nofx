@@ -133,6 +133,7 @@ func TestCallAttemptsRecordFinalFailure(t *testing.T) {
 	require.Len(t, records, 1, "不可重试错误只记录一次真实 attempt")
 	assert.Equal(t, "error", records[0].Result)
 	assert.Contains(t, records[0].ErrorMessage, "400")
+	assert.NotContains(t, records[0].ErrorMessage, "bad request", "raw upstream message must not persist in attempt records")
 	assert.False(t, records[0].UsagePresent)
 	assert.Equal(t, "unavailable", records[0].UsageSource)
 	assert.Empty(t, records[0].ResponseHash)

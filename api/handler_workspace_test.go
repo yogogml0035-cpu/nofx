@@ -227,7 +227,7 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	assert.Equal(t, 1, resp.AccountCount, "both traders bind the same account")
 	assert.Equal(t, 1, resp.RunningCount)
 	assert.Equal(t, 1, resp.TotalPositions)
-	assert.Equal(t, 1, resp.AlertCount)
+	assert.Equal(t, 2, resp.AlertCount, "P1/AC-02: a-cold is stopped with an unverified position snapshot and must not be silently hidden")
 	assert.InDelta(t, 1120.0, resp.TotalEquity, 1e-9)
 	assert.InDelta(t, 0.0, resp.TotalPnL, 1e-9)
 

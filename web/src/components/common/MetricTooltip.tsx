@@ -1,8 +1,14 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, useRef, useEffect } from 'react'
 import { HelpCircle } from 'lucide-react'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
+import { Button } from '@/components/ui/button'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import { cn } from '@/lib/cn'
 import { t, type Language } from '../../i18n/translations'
 
 export interface MetricDefinition {
@@ -171,12 +177,6 @@ function FormulaRenderer({
   return <div ref={containerRef} className="formula-container" />
 }
 
-interface TooltipPosition {
-  top: number
-  left: number
-  placement: 'top' | 'bottom'
-}
-
 interface MetricTooltipProps {
   metricKey: string
   language?: string
@@ -190,192 +190,74 @@ export function MetricTooltip({
   size = 14,
   className = '',
 }: MetricTooltipProps) {
-  const [show, setShow] = useState(false)
-  const [position, setPosition] = useState<TooltipPosition>({
-    top: 100,
-    left: 100,
-    placement: 'bottom',
-  })
-  const buttonRef = useRef<HTMLButtonElement>(null)
-  const tooltipWidth = 340
-  const tooltipHeight = 220
-
+  const [open, setOpen] = useState(false)
+  const pointerDownRef = useRef(false)
   const metric = METRIC_DEFINITIONS[metricKey]
-
-  const calculatePosition = useCallback(() => {
-    if (!buttonRef.current) return
-
-    const rect = buttonRef.current.getBoundingClientRect()
-    const viewportHeight = window.innerHeight
-    const viewportWidth = window.innerWidth
-
-    // Calculate center position (fixed positioning uses viewport coordinates)
-    let left = rect.left + rect.width / 2 - tooltipWidth / 2
-
-    // Clamp to viewport bounds with padding
-    const padding = 16
-    left = Math.max(
-      padding,
-      Math.min(left, viewportWidth - tooltipWidth - padding)
-    )
-
-    // Decide placement: prefer bottom for reliability
-    const spaceBelow = viewportHeight - rect.bottom
-
-    let placement: 'top' | 'bottom' = 'bottom'
-    let top: number
-
-    if (spaceBelow >= tooltipHeight + 20) {
-      // Enough space below
-      placement = 'bottom'
-      top = rect.bottom + 8
-    } else {
-      // Show above
-      placement = 'top'
-      top = Math.max(8, rect.top - tooltipHeight - 8)
-    }
-
-    // Ensure top is never negative
-    top = Math.max(8, top)
-
-    setPosition({ top, left, placement })
-  }, [])
-
-  const handleMouseEnter = useCallback(() => {
-    calculatePosition()
-    setShow(true)
-  }, [calculatePosition])
-
-  const handleMouseLeave = useCallback(() => {
-    setShow(false)
-  }, [])
 
   if (!metric) {
     return null
   }
 
-  const name = language === 'zh' ? metric.nameZh : metric.nameEn
+  const lang: Language = language === 'zh' ? 'zh' : 'en'
+  const name = lang === 'zh' ? metric.nameZh : metric.nameEn
   const description =
-    language === 'zh' ? metric.descriptionZh : metric.descriptionEn
-  const formulaLabel = t('metricTooltip.formula', language as Language)
+    lang === 'zh' ? metric.descriptionZh : metric.descriptionEn
+  const formulaLabel = t('metricTooltip.formula', lang)
+  const triggerLabel = lang === 'zh' ? `${name}说明` : `Info about ${name}`
 
-  const tooltipContent = (
-    <div
-      onMouseEnter={() => setShow(true)}
-      onMouseLeave={() => setShow(false)}
-      style={{
-        position: 'fixed',
-        top: `${position.top}px`,
-        left: `${position.left}px`,
-        width: `${tooltipWidth}px`,
-        zIndex: 99999,
-        pointerEvents: 'auto',
-      }}
-    >
-      <div
-        style={{
-          background: '#ffffff',
-          border: '1px solid rgba(25,36,52,0.14)',
-          borderRadius: '12px',
-          padding: '16px',
-          boxShadow: '0 25px 50px -12px rgba(25,36,52, 0.18)',
-        }}
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={triggerLabel}
+          aria-expanded={open}
+          onPointerDownCapture={() => {
+            pointerDownRef.current = true
+          }}
+          onClickCapture={() => {
+            pointerDownRef.current = false
+          }}
+          onFocus={() => {
+            if (pointerDownRef.current) {
+              pointerDownRef.current = false
+              return
+            }
+            setOpen(true)
+          }}
+          className={cn(
+            'h-auto w-auto rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground [&_svg]:size-auto',
+            className
+          )}
+        >
+          <HelpCircle size={size} aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="center"
+        sideOffset={6}
+        aria-label={name}
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        className="w-80 max-w-[calc(100vw-2rem)] space-y-3 p-4"
       >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            marginBottom: '12px',
-            paddingBottom: '8px',
-            borderBottom: '1px solid rgba(25,36,52,0.14)',
-          }}
-        >
-          <div
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              background: '#295be8',
-            }}
-          />
-          <span
-            style={{ fontWeight: 'bold', fontSize: '14px', color: '#192434' }}
-          >
-            {name}
-          </span>
+        <div className="border-b border-border pb-2 text-sm font-semibold text-foreground">
+          {name}
         </div>
-
-        {/* Formula */}
-        <div
-          style={{
-            background: '#edf1f7',
-            borderRadius: '8px',
-            padding: '12px',
-            marginBottom: '12px',
-          }}
-        >
-          <div
-            style={{ fontSize: '12px', color: '#707e92', marginBottom: '8px' }}
-          >
+        <div className="rounded-md bg-muted p-3 text-foreground">
+          <div className="mb-2 text-xs text-muted-foreground">
             {formulaLabel}
           </div>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              padding: '8px 4px',
-              color: '#192434',
-              overflowX: 'auto',
-              overflowY: 'hidden',
-              maxWidth: '100%',
-              WebkitOverflowScrolling: 'touch',
-            }}
-          >
+          <div className="flex max-w-full items-center justify-center overflow-x-auto py-1">
             <FormulaRenderer formula={metric.formula} displayMode={false} />
           </div>
         </div>
-
-        {/* Description */}
-        <p
-          style={{
-            fontSize: '12px',
-            lineHeight: '1.5',
-            color: '#707e92',
-            margin: 0,
-          }}
-        >
+        <p className="text-xs leading-relaxed text-muted-foreground">
           {description}
         </p>
-      </div>
-    </div>
-  )
-
-  return (
-    <>
-      <button
-        ref={buttonRef}
-        type="button"
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        onClick={(e) => {
-          e.stopPropagation()
-          if (!show) {
-            calculatePosition()
-          }
-          setShow(!show)
-        }}
-        className={`p-0.5 rounded-full transition-colors hover:bg-[rgba(25,36,52,0.06)] ${className}`}
-        style={{ color: '#707e92' }}
-        aria-label={`Info about ${name}`}
-      >
-        <HelpCircle size={size} />
-      </button>
-
-      {show && createPortal(tooltipContent, document.body)}
-    </>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -398,7 +280,7 @@ export function MetricLabel({
     label || (language === 'zh' ? metric?.nameZh : metric?.nameEn) || metricKey
 
   return (
-    <span className={`inline-flex items-center gap-1 ${className}`}>
+    <span className={cn('inline-flex items-center gap-1', className)}>
       {displayLabel}
       <MetricTooltip metricKey={metricKey} language={language} size={12} />
     </span>

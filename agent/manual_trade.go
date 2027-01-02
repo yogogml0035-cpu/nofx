@@ -12,12 +12,19 @@ import (
 	"gorm.io/gorm"
 
 	"nofx/canonical"
+	"nofx/kernel"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/types"
 )
 
 const manualTradeSpecVersion = 1
+
+// ManualTradeSpecVersion is the canonical version persisted in trade.execute specs.
+const ManualTradeSpecVersion = manualTradeSpecVersion
+
+// ManualTradeSpec is the exported canonical spec shared by Web and Telegram.
+type ManualTradeSpec = manualTradeSpec
 
 // manualTradeSpec is the canonical content persisted in
 // action_proposals.args_json for trade.execute. It binds the confirmation card
@@ -65,6 +72,12 @@ type manualTradeSpec struct {
 
 	LifecycleID       string `json:"lifecycle_id,omitempty"`
 	LifecycleRevision int64  `json:"lifecycle_revision,omitempty"`
+
+	ProtectionImpact           string  `json:"protection_impact,omitempty"`
+	ObservedStopLossPrice      float64 `json:"observed_stop_loss_price,omitempty"`
+	ObservedTakeProfitPrice    float64 `json:"observed_take_profit_price,omitempty"`
+	ObservedStopLossQuantity   float64 `json:"observed_stop_loss_quantity,omitempty"`
+	ObservedTakeProfitQuantity float64 `json:"observed_take_profit_quantity,omitempty"`
 }
 
 type manualTradeArgs struct {
@@ -83,6 +96,11 @@ type manualTradeArgs struct {
 	TrailingPriceType       string  `json:"trailing_price_type"`
 	TraderID                string  `json:"trader_id"`
 	ExchangeID              string  `json:"exchange_id"`
+	PositionSide            string  `json:"position_side"`
+	LifecycleID             string  `json:"lifecycle_id"`
+	LifecycleRevision       int64   `json:"lifecycle_revision"`
+	Revision                int64   `json:"revision"`
+	PositionQuantity        float64 `json:"position_quantity"`
 }
 
 type manualSelectedTrader struct {
@@ -125,6 +143,22 @@ func manualActionSide(action string) string {
 	}
 }
 
+// ManualActionSide returns the fixed side implied by an action, or "" for side-agnostic actions.
+func ManualActionSide(action string) string { return manualActionSide(action) }
+
+// ValidateNonOpenPositionSide requires an explicit canonical long/short side for
+// every non-open manual trade action and rejects sides that contradict the action.
+func ValidateNonOpenPositionSide(action, positionSide string) (string, error) {
+	side := strings.ToLower(strings.TrimSpace(positionSide))
+	if side != "long" && side != "short" {
+		return "", fmt.Errorf("position_side (long or short) is required for non-open manual trade action %s", action)
+	}
+	if fixed := manualActionSide(action); fixed != "" && fixed != side {
+		return "", fmt.Errorf("position_side %s conflicts with manual trade action %s", side, action)
+	}
+	return side, nil
+}
+
 func manualActionName(action, lang string) string {
 	namesZH := map[string]string{
 		"open_long":            "手动做多",
@@ -163,28 +197,40 @@ func manualActionName(action, lang string) string {
 }
 
 func manualTradeOptions(lang string, large bool) []ProposalOption {
-	if large {
-		confirm := ProposalOption{
-			Key: ProposalOptionConfirmLarge, Label: "确认大额执行", Style: "danger",
-			Description: "名义金额达到大额复核阈值，需明确点击大额确认后才会执行。",
-		}
-		cancel := ProposalOption{Key: ProposalOptionCancel, Label: "取消", Style: "secondary"}
-		if normalizeProposalLang(lang) == "en" {
-			confirm.Label = "Confirm large trade"
-			confirm.Description = "The notional value reached the large-order threshold; confirm explicitly to execute."
-			cancel.Label = "Cancel"
-		}
-		return []ProposalOption{confirm, cancel}
-	}
-	return defaultConfirmCancelOptions(lang, "primary")
+	_ = lang
+	return BuildManualTradeProposalOptions(large)
 }
 
 func manualAccountLabel(ex *store.Exchange) string {
 	if ex == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s [%s]", ex.DisplayName(ex.ID), ex.ID)
+	alias := strings.TrimSpace(ex.AccountName)
+	if alias == "" {
+		alias = strings.TrimSpace(ex.Name)
+	}
+	exch := strings.ToLower(strings.TrimSpace(ex.ExchangeType))
+	if alias == "" {
+		alias = exch
+	}
+	if alias == "" {
+		alias = "Account"
+	}
+	parts := []string{alias}
+	if exch != "" && !strings.Contains(strings.ToLower(alias), exch) {
+		parts = append(parts, exch)
+	}
+	if ex.Testnet {
+		parts = append(parts, "testnet")
+	} else {
+		parts = append(parts, "live")
+	}
+	return strings.Join(parts, " · ")
 }
+
+// ManualAccountBusinessLabel is the shared locale-neutral account label without
+// internal exchange config IDs.
+func ManualAccountBusinessLabel(ex *store.Exchange) string { return manualAccountLabel(ex) }
 
 func manualTradeSpecJSON(spec manualTradeSpec) (string, error) {
 	raw, err := json.Marshal(spec)
@@ -290,6 +336,21 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 	if (args.Action == "open_long" || args.Action == "open_short") && args.Quantity <= 0 && args.NotionalUSD <= 0 {
 		return marshalToolError("quantity or notional_usd must be > 0 for opening positions")
 	}
+	nonOpenSide := ""
+	requestedRevision := args.LifecycleRevision
+	if args.LifecycleRevision != 0 && args.Revision != 0 && args.LifecycleRevision != args.Revision {
+		return marshalToolError("lifecycle_revision and revision disagree")
+	}
+	if requestedRevision == 0 {
+		requestedRevision = args.Revision
+	}
+	if !strings.HasPrefix(args.Action, "open_") {
+		side, sideErr := ValidateNonOpenPositionSide(args.Action, args.PositionSide)
+		if sideErr != nil {
+			return marshalToolError(sideErr.Error())
+		}
+		nonOpenSide = side
+	}
 
 	ex, applicable, err := a.resolveManualTradeExchange(storeUserID, args)
 	if err != nil {
@@ -346,7 +407,10 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		TrailingOffsetPct:       args.TrailingOffsetPct,
 		TrailingActivationPrice: args.TrailingActivationPrice,
 		TrailingPriceType:       args.TrailingPriceType,
-		PositionSide:            manualActionSide(args.Action),
+		PositionSide:            nonOpenSide,
+	}
+	if strings.HasPrefix(args.Action, "open_") {
+		trade.PositionSide = manualActionSide(args.Action)
 	}
 	isCross := risk.IsCrossMargin
 	if args.IsCrossMargin != nil {
@@ -381,9 +445,7 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 	}
 
 	if !strings.HasPrefix(args.Action, "open_") {
-		if spec.PositionSide == "" {
-			spec.PositionSide = manualActionSide(args.Action)
-		}
+		spec.PositionSide = nonOpenSide
 		pos, ok := snapshot.findPosition(spec.Symbol, spec.PositionSide)
 		if !ok {
 			return marshalToolError(fmt.Sprintf("no open %s position found for %s", spec.PositionSide, spec.Symbol))
@@ -416,6 +478,37 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		}
 		spec.LifecycleID = lc.ID
 		spec.LifecycleRevision = lc.Revision
+		if lc.EndAt != 0 {
+			return marshalToolError("position lifecycle already ended")
+		}
+		if trimmed := strings.TrimSpace(args.LifecycleID); trimmed != "" && trimmed != lc.ID {
+			return marshalToolError(fmt.Sprintf("lifecycle_id %s does not match current open position lifecycle %s", trimmed, lc.ID))
+		}
+		if requestedRevision > 0 && requestedRevision != lc.Revision {
+			return marshalToolError(fmt.Sprintf("position revision %d is stale (current revision %d)", requestedRevision, lc.Revision))
+		}
+		if args.PositionQuantity > 0 && !manualNumbersEqual(args.PositionQuantity, pos.Quantity) {
+			return marshalToolError(fmt.Sprintf("position_quantity %.8g does not match current position quantity %.8g", args.PositionQuantity, pos.Quantity))
+		}
+		if args.Action == "update_stop_loss" || args.Action == "update_take_profit" {
+			if mgr, ok := adapter.(types.ProtectiveOrderManager); ok {
+				prot, pErr := mgr.PositionProtection(spec.Symbol, spec.PositionSide)
+				if pErr != nil {
+					return marshalToolError("read current protection for impact disclosure: " + pErr.Error())
+				}
+				spec.ObservedStopLossPrice = prot.ObservedStopLossPrice
+				spec.ObservedTakeProfitPrice = prot.ObservedTakeProfitPrice
+				spec.ObservedStopLossQuantity = prot.ObservedStopLossQuantity
+				spec.ObservedTakeProfitQuantity = prot.ObservedTakeProfitQuantity
+				targetKind := types.ProtectionStopLoss
+				if args.Action == "update_take_profit" {
+					targetKind = types.ProtectionTakeProfit
+				}
+				if !prot.KindCoversFullPosition(targetKind) {
+					spec.ProtectionImpact = "cancel_all_partial_and_replace_full"
+				}
+			}
+		}
 	}
 
 	argsJSONSpec, err := manualTradeSpecJSON(spec)
@@ -423,11 +516,12 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		return marshalToolError(err.Error())
 	}
 	card := manualTradeCard(ex, spec, risk, lang)
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, storeUserID)
 	proposal, err := a.ensureProposals().Create(ctx, storeUserID, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		ObjectType: "trade", ObjectID: ex.ID, ToolName: "execute_trade",
-		ArgsJSON: argsJSONSpec, Lang: lang,
-		Risk:            cardRisk(spec),
-		DataReliability: manualTradeDataReliability(risk, lang),
+		ArgsJSON: argsJSONSpec,
+		Risk:     cardRisk(spec),
 	}, card)
 	if err != nil {
 		return marshalToolError("create trade proposal: " + err.Error())
@@ -440,7 +534,6 @@ func marshalManualTradeProposalToolResult(proposal ActionProposal, spec manualTr
 	var payload map[string]any
 	_ = json.Unmarshal([]byte(marshalPendingProposalToolResult(proposal, lang)), &payload)
 	payload["exchange_id"] = spec.ExchangeID
-	payload["account_key"] = spec.AccountKey
 	payload["requires_large_order_confirmation"] = spec.RequiresLarge
 	payload["confirmation_option"] = ProposalOptionConfirm
 	if spec.RequiresLarge {
@@ -467,130 +560,16 @@ func cardRisk(spec manualTradeSpec) string {
 	return "medium"
 }
 
-func manualTradeDataReliability(risk manualRiskProfile, lang string) string {
-	if normalizeProposalLang(lang) == "en" {
-		if risk.Source == "running_trader" {
-			return "Real-time account equity/positions plus the running trader's current risk limits; manual trades do not consume autonomous capacity."
-		}
-		return "Real-time account equity/positions with default risk limits; no trader is running and no autonomous capacity is consumed."
-	}
-	if risk.Source == "running_trader" {
-		return "实时账户权益/仓位 + 运行中交易员当前风控限制；人工交易不占用自主运行资格。"
-	}
-	return "实时账户权益/仓位 + 默认风控与硬限额；无交易员运行，不占用自主运行资格。"
-}
-
 func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskProfile, lang string) ActionProposal {
-	en := normalizeProposalLang(lang) == "en"
-	actionLabel := manualActionName(spec.Action, lang)
-	titlePrefix := ""
-	if spec.RequiresLarge {
-		if en {
-			titlePrefix = "Confirm large "
-		} else {
-			titlePrefix = "确认大额"
-		}
-	} else if en {
-		titlePrefix = "Confirm "
-	} else {
-		titlePrefix = "确认"
-	}
-	title := fmt.Sprintf("%s%s %s · %s", titlePrefix, actionLabel, spec.Symbol, ex.ID)
-	if en && spec.RequiresLarge {
-		title = fmt.Sprintf("Confirm large %s %s · %s", actionLabel, spec.Symbol, ex.ID)
-	}
-
-	limitLabel := "USDT"
-	summary := ""
-	if en {
-		summary = fmt.Sprintf(
-			"Account %s; %s %s, quantity %.8g, estimated notional %.2f USDT, leverage %dx; equity %.2f USDT; risk basis: %s.",
-			manualAccountLabel(ex), actionLabel, spec.Symbol, spec.Quantity, spec.EstimatedNotional,
-			spec.Leverage, spec.EquityAtProposal, risk.Source,
-		)
-		if strings.HasPrefix(spec.Action, "open_") {
-			summary += fmt.Sprintf(" Attached stop-loss %.8g / take-profit %.8g (tag %s).", spec.StopLoss, spec.TakeProfit, types.OrderTextManual)
-		} else {
-			summary += fmt.Sprintf(" Reduce-only action against lifecycle %s revision %d.", spec.LifecycleID, spec.LifecycleRevision)
-		}
-		if spec.Action == "set_trailing_stop" {
-			summary += fmt.Sprintf(" Trailing callback %.2f%%, activation %.8g, price type %s.", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
-		}
-		if spec.MaxLossAtStopUSD > 0 {
-			summary += fmt.Sprintf(" Estimated risk: max loss at stop %.2f USDT, round-trip fee %.2f USDT, net R:R %.2fR.",
-				spec.MaxLossAtStopUSD, spec.RoundTripFeeUSD, spec.NetRR)
-		}
-		if spec.EstLiqPrice > 0 {
-			summary += fmt.Sprintf(" Estimated liquidation reference %.8g.", spec.EstLiqPrice)
-		}
-	} else {
-		summary = fmt.Sprintf(
-			"账户 %s；%s %s，数量 %.8g，估算名义 %.2f USDT，杠杆 %dx；当前权益 %.2f USDT；风控口径：%s。",
-			manualAccountLabel(ex), actionLabel, spec.Symbol, spec.Quantity, spec.EstimatedNotional,
-			spec.Leverage, spec.EquityAtProposal, manualRiskSourceLabel(risk.Source, risk.TraderID),
-		)
-		if strings.HasPrefix(spec.Action, "open_") {
-			summary += fmt.Sprintf(" 随单止损 %.8g / 止盈 %.8g（备注 %s）。", spec.StopLoss, spec.TakeProfit, types.OrderTextManual)
-		} else {
-			summary += fmt.Sprintf(" 针对生命周期 %s 修订 %d 的减仓动作。", spec.LifecycleID, spec.LifecycleRevision)
-		}
-		if spec.Action == "set_trailing_stop" {
-			summary += fmt.Sprintf(" 追踪回调 %.2f%%，激活价 %.8g，触发类型 %s。", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
-		}
-		if spec.MaxLossAtStopUSD > 0 {
-			summary += fmt.Sprintf(" 止损最大亏损 %.2f USDT，估算往返手续费 %.2f USDT，净盈亏比 %.2fR。",
-				spec.MaxLossAtStopUSD, spec.RoundTripFeeUSD, spec.NetRR)
-		}
-		if spec.EstLiqPrice > 0 {
-			summary += fmt.Sprintf(" 估算强平参考价 %.8g。", spec.EstLiqPrice)
-		}
-	}
-
-	warnings := make([]string, 0, 3)
-	if spec.RequiresLarge {
-		warnings = append(warnings, fmt.Sprintf("该订单触发大额复核（名义 %.2f USDT）；确认后才会执行。", spec.EstimatedNotional))
-	}
-	if strings.HasPrefix(spec.Action, "open_") {
-		if en {
-			warnings = append(warnings, fmt.Sprintf("Protected manual open uses order tag %s; protection is verified after fill.", types.OrderTextManual))
-		} else {
-			warnings = append(warnings, fmt.Sprintf("受保护手动开仓使用备注 %s，成交后核对止损止盈。", types.OrderTextManual))
-		}
-	}
-	if risk.Source != "running_trader" {
-		if en {
-			warnings = append(warnings, "No trader is running; this uses default risk limits and will not start or schedule a trader.")
-		} else {
-			warnings = append(warnings, "当前无运行中交易员；本次沿用默认风控与硬限额，不会创建或启动交易员。")
-		}
-	}
-
-	diff := []ProposalDiffItem{
-		{Field: "account", Label: "交易账户", Before: "未选择", After: manualAccountLabel(ex)},
-		{Field: "action", Label: "动作", Before: "未提交", After: actionLabel + " " + spec.Symbol},
-		{Field: "notional", Label: "名义金额", Before: "未提交", After: fmt.Sprintf("%.2f %s", spec.EstimatedNotional, limitLabel)},
-	}
-	if strings.HasPrefix(spec.Action, "open_") {
-		diff = append(diff, ProposalDiffItem{
-			Field: "protection", Label: "随单保护", Before: "无保护不提交",
-			After: fmt.Sprintf("SL %.8g / TP %.8g", spec.StopLoss, spec.TakeProfit),
-		})
-	}
-	if en {
-		diff[0] = ProposalDiffItem{Field: "account", Label: "Account", Before: "not selected", After: manualAccountLabel(ex)}
-		diff[1] = ProposalDiffItem{Field: "action", Label: "Action", Before: "not submitted", After: actionLabel + " " + spec.Symbol}
-		diff[2] = ProposalDiffItem{Field: "notional", Label: "Notional", Before: "not submitted", After: fmt.Sprintf("%.2f USDT", spec.EstimatedNotional)}
-	}
-
+	_ = lang
+	_ = risk
 	return ActionProposal{
-		ActionKind:      ProposalActionTradeExecute,
-		Title:           title,
-		Summary:         summary,
-		Diff:            diff,
-		Warnings:        warnings,
-		Options:         manualTradeOptions(lang, spec.RequiresLarge),
-		Risk:            cardRisk(spec),
-		DataReliability: manualTradeDataReliability(risk, lang),
+		ActionKind: ProposalActionTradeExecute,
+		TargetName: canonical.Symbol(spec.Symbol),
+		Diff:       BuildManualTradeProposalDiff(ex, spec),
+		Warnings:   BuildManualTradeProposalWarnings(spec),
+		Options:    BuildManualTradeProposalOptions(spec.RequiresLarge),
+		Risk:       cardRisk(spec),
 	}
 }
 
@@ -654,6 +633,14 @@ func decodeManualTradeSpec(argsJSON string) (manualTradeSpec, error) {
 	if strings.TrimSpace(spec.ExchangeID) == "" || strings.TrimSpace(spec.AccountKey) == "" ||
 		strings.TrimSpace(spec.Action) == "" || strings.TrimSpace(spec.Symbol) == "" {
 		return spec, fmt.Errorf("stored manual trade specification is incomplete")
+	}
+	if spec.LifecycleRevision == 0 {
+		var alias struct {
+			Revision int64 `json:"revision"`
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &alias); err == nil && alias.Revision != 0 {
+			spec.LifecycleRevision = alias.Revision
+		}
 	}
 	return spec, nil
 }
@@ -827,8 +814,22 @@ func (e *manualTradeExecutor) ExecuteTradeProposal(ctx context.Context, tx *gorm
 	if err != nil {
 		return store.ProposalResult{}, fmt.Errorf("%w: %v", ErrProposalExecution, err)
 	}
+	return prepareManualTradeProposalIntentTx(tx, p, spec)
+}
+
+// PrepareManualTradeProposalIntentTx prepares the unique ExecutionIntent for a
+// canonical manual trade spec on the caller's TX1 transaction and returns the
+// initial prepared ProposalResult to persist on the proposal row in TX1.
+func PrepareManualTradeProposalIntentTx(tx *gorm.DB, p *store.ActionProposal, spec ManualTradeSpec) (store.ProposalResult, error) {
+	return prepareManualTradeProposalIntentTx(tx, p, spec)
+}
+
+func prepareManualTradeProposalIntentTx(tx *gorm.DB, p *store.ActionProposal, spec manualTradeSpec) (store.ProposalResult, error) {
+	if tx == nil || p == nil {
+		return store.ProposalResult{}, fmt.Errorf("%w: tx and proposal are required for manual trade prepare", ErrProposalExecution)
+	}
 	intent := manualExecutionIntent(p, spec)
-	prepared, _, err := store.NewExecutionIntentStore(tx).Prepare(intent)
+	prepared, _, err := store.NewExecutionIntentStore(tx).PrepareTx(tx, intent)
 	if err != nil {
 		return store.ProposalResult{}, err
 	}
@@ -837,11 +838,11 @@ func (e *manualTradeExecutor) ExecuteTradeProposal(ctx context.Context, tx *gorm
 		Stage:         prepared.Stage,
 		RefreshScopes: tradeRefreshScopes(),
 		Payload: map[string]any{
-			"exchange_id": spec.ExchangeID,
-			"account_key": spec.AccountKey,
-			"action":      spec.Action,
-			"symbol":      canonical.Symbol(spec.Symbol),
-			"side":        strings.ToLower(manualSpecSide(spec)),
+			"operation_id": intent.ID,
+			"exchange_id":  spec.ExchangeID,
+			"action":       spec.Action,
+			"symbol":       canonical.Symbol(spec.Symbol),
+			"side":         strings.ToLower(manualSpecSide(spec)),
 		},
 	}, nil
 }
@@ -867,6 +868,14 @@ func (a *Agent) evaluateManualTradeState(
 	}
 	side := manualSpecSide(spec)
 	if !strings.HasPrefix(spec.Action, "open_") {
+		explicitSide, sideErr := ValidateNonOpenPositionSide(spec.Action, spec.PositionSide)
+		if sideErr != nil {
+			return nil, sideErr
+		}
+		side = explicitSide
+		if spec.PositionQuantity <= 0 {
+			return nil, fmt.Errorf("position_quantity must be positive for non-open manual trade")
+		}
 		pos, ok := snapshot.findPosition(spec.Symbol, side)
 		if !ok {
 			a.invalidateManualPositionLifecycle(spec, snapshot, nil, "manual_intervention")
@@ -889,6 +898,10 @@ func (a *Agent) evaluateManualTradeState(
 			lc.AccountKey != spec.AccountKey || canonical.Symbol(lc.Contract) != canonical.Symbol(spec.Symbol) ||
 			canonical.Side(lc.Side) != canonical.Side(side) {
 			return nil, fmt.Errorf("position lifecycle changed since the card was shown")
+		}
+		openLc, openErr := a.store.PositionManagement().OpenLifecycleByKey(spec.AccountKey, canonical.Symbol(spec.Symbol), canonical.Side(side))
+		if openErr != nil || openLc == nil || openLc.ID != lc.ID {
+			return nil, fmt.Errorf("position lifecycle was replaced since the card was shown")
 		}
 		trade.PositionSide = side
 		if spec.Quantity > 0 {
@@ -1088,9 +1101,24 @@ func (a *Agent) sendManualTradeAction(
 			kind = types.ProtectionTakeProfit
 			target = trade.TakeProfit
 		}
+		principal := 0.0
+		if kind == types.ProtectionStopLoss && snapshot != nil {
+			principal = snapshot.Balance.Principal
+		}
+		if kind == types.ProtectionStopLoss && snapshot != nil && principal > 0 {
+			if pos, ok := snapshot.findPosition(trade.Symbol, manualSpecSide(spec)); ok {
+				// Gate 上限错误是无类型字符串；先用本地数值上限校验返回可识别的类型化拒绝。
+				if capErr := kernel.ValidatePositionStopLossLoss(kernel.PositionInfo{
+					Side: manualSpecSide(spec), EntryPrice: pos.EntryPrice, Quantity: pos.Quantity,
+				}, target, principal); capErr != nil {
+					return trader.DispatchSendResult{}, capErr
+				}
+			}
+		}
 		res, err := mgr.UpdateProtection(types.ProtectionUpdateRequest{
 			Symbol: trade.Symbol, Side: manualSpecSide(spec), Kind: kind, Price: target,
 			AccountKey: spec.AccountKey, LifecycleID: spec.LifecycleID, LifecycleRevision: spec.LifecycleRevision,
+			Principal: principal, MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
 		})
 		if err != nil {
 			if errors.Is(err, types.ErrPositionUnprotected) {
@@ -1232,22 +1260,37 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 	if current == nil {
 		current = outcome.Intent
 	}
+	refreshCurrent := func() {
+		if got, err := e.agent.store.ExecutionIntent().Get(intent.ID); err == nil && got != nil {
+			current = got
+		}
+	}
+	if current != nil && current.Stage == store.IntentStagePrepared && dispatchErr != nil {
+		// Coordinator stopped before the conditional dispatch commit (for example
+		// account lock context cancellation): provably nothing was sent.
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, dispatchErr.Error())
+		refreshCurrent()
+	}
 	var payloadErr error
 	switch {
 	case preSendFailure != nil:
 		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, preSendFailure.reason())
-		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		refreshCurrent()
 		payloadErr = preSendFailure.Cause
 	case errors.Is(dispatchErr, store.ErrIntentStaleAuthority),
 		errors.Is(dispatchErr, store.ErrIntentInvalidated),
 		errors.Is(dispatchErr, store.ErrIntentConflict),
 		errors.Is(dispatchErr, trader.ErrPendingIntentConflict):
 		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, dispatchErr.Error())
-		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		refreshCurrent()
 		payloadErr = dispatchErr
 	case dispatchErr != nil && (errors.Is(dispatchErr, types.ErrCloseIncomplete) || manualLooksCloseIncomplete(dispatchErr)):
-		_ = e.agent.store.ExecutionIntent().MarkSent(intent.ID, current.ExchangeOrderID)
-		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		orderID := ""
+		if current != nil {
+			orderID = current.ExchangeOrderID
+		}
+		_ = e.agent.store.ExecutionIntent().MarkSent(intent.ID, orderID)
+		refreshCurrent()
 	case errors.Is(dispatchErr, store.ErrIntentPendingVerification):
 		// Already marked unknown by the coordinator. Nothing else is sent.
 	case dispatchErr != nil:
@@ -1258,21 +1301,27 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 		result.Stage = "close_incomplete"
 		result.Payload["remaining"] = e.manualRemainingPosition(adapter, spec)
 		result.Payload["requested_quantity"] = spec.PositionQuantity
-		result.Payload["error"] = dispatchErr.Error()
+		if _, hasTop := result.Payload["remaining_quantity"]; !hasTop {
+			if m, ok := result.Payload["remaining"].(map[string]any); ok {
+				if rq, has := m["remaining_quantity"]; has {
+					result.Payload["remaining_quantity"] = rq
+				}
+			}
+		}
 	}
 	if dispatchErr != nil && errors.Is(dispatchErr, store.ErrIntentPendingVerification) {
 		result.Stage = "pending_verification"
 		result.Payload["verification"] = e.manualVerifyUnknownOutcome(adapter, spec)
-		result.Payload["error"] = dispatchErr.Error()
+	}
+	if result.Stage == "" || result.Stage == "prepared" {
+		result.Stage = store.IntentStageNotSent
 	}
 	if capture.VerifyErr != nil {
 		result.Stage = "protection_unverified"
-		result.Payload["protection_error"] = capture.VerifyErr.Error()
 		e.agent.dispatchManualEmergencyClose(ctx, uid, row, spec, adapter, result.OperationID, &result)
 	}
 	if capture.UnprotectedErr != nil {
 		result.Stage = "protection_unprotected"
-		result.Payload["protection_error"] = capture.UnprotectedErr.Error()
 		e.agent.dispatchManualEmergencyClose(ctx, uid, row, spec, adapter, result.OperationID, &result)
 	}
 	if result.Stage == store.IntentStageSent || result.Stage == "protection_unverified" || result.Stage == "close_incomplete" {
@@ -1305,11 +1354,11 @@ func (e *manualTradeExecutor) resultFromIntent(row *store.ActionProposal, spec m
 	opID := manualOperationID(row.ID)
 	payload := map[string]any{
 		"operation_id": opID,
-		"exchange_id":  spec.ExchangeID, "account_key": spec.AccountKey,
-		"action": spec.Action, "symbol": canonical.Symbol(spec.Symbol),
+		"exchange_id":  spec.ExchangeID,
+		"action":       spec.Action, "symbol": canonical.Symbol(spec.Symbol),
 		"side":     strings.ToLower(manualSpecSide(spec)),
 		"quantity": spec.Quantity, "estimated_notional": spec.EstimatedNotional,
-		"risk_source": spec.RiskSource, "risk_trader_id": spec.RiskTraderID,
+		"risk_source":           spec.RiskSource,
 		"large_order_confirmed": spec.RequiresLarge,
 	}
 	stage := store.IntentStageFailed
@@ -1318,16 +1367,16 @@ func (e *manualTradeExecutor) resultFromIntent(row *store.ActionProposal, spec m
 		if intent.ExchangeOrderID != "" {
 			payload["order_id"] = intent.ExchangeOrderID
 		}
-		if intent.LastError != "" && cause == nil {
-			payload["error"] = intent.LastError
-		}
 	}
 	if spec.LifecycleID != "" {
 		payload["lifecycle_id"] = spec.LifecycleID
 		payload["lifecycle_revision"] = spec.LifecycleRevision
 	}
 	if cause != nil {
-		payload["error"] = cause.Error()
+		var capErr *kernel.LossAtStopCapError
+		if errors.As(cause, &capErr) {
+			payload["safe_reason"] = capErr.UserSafeMessage()
+		}
 	}
 	if capture != nil {
 		if capture.OpenResult != nil {
@@ -1688,7 +1737,7 @@ func tradeProposalMessage(lang, stage string, payload map[string]any, already bo
 	en := normalizeProposalLang(lang) == "en"
 	reason := ""
 	if payload != nil {
-		if raw, ok := payload["error"].(string); ok {
+		if raw, ok := payload["safe_reason"].(string); ok {
 			reason = strings.TrimSpace(raw)
 		}
 	}
@@ -1735,6 +1784,18 @@ func tradeProposalMessage(lang, stage string, payload map[string]any, already bo
 			msg = "The trade was not executed."
 		} else {
 			msg = "交易执行失败。"
+		}
+	case store.IntentStageCancelled:
+		if en {
+			msg = "The trade was cancelled before execution and no new order was sent."
+		} else {
+			msg = "交易在执行前已取消，未发出新委托。"
+		}
+	case "rejected":
+		if en {
+			msg = "The trade was rejected by pre-execution checks and not sent."
+		} else {
+			msg = "交易被提交前校验拒绝，未发出委托。"
 		}
 	default:
 		if en {

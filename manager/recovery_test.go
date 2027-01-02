@@ -45,7 +45,7 @@ func TestRecoveryPersistsFixedOrderAndOriginalStrategySnapshot(t *testing.T) {
 	row.Config = string(rawV2)
 	require.NoError(t, env.st.Strategy().Update(row))
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, tm, "trader-a")
 
@@ -71,7 +71,7 @@ func TestRecoveryIdentityUnverifiableAndChanged(t *testing.T) {
 			ExchangeOrderID: "hist-ord-1", Symbol: "BTCUSDT", Side: "BUY", Type: "MARKET", Status: "FILLED", Quantity: 1,
 		}))
 
-		tm := NewTraderManager()
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 		assertNotRunning(t, tm, "trader-unv")
 
@@ -103,7 +103,7 @@ func TestRecoveryIdentityUnverifiableAndChanged(t *testing.T) {
 
 		// Credential now points to another real Gate account UID.
 		env.fake.SetAccount("key-chg", 58000999)
-		tm := NewTraderManager()
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 		assertNotRunning(t, tm, "trader-chg")
 
@@ -134,8 +134,7 @@ func TestRecoveryStoppedTraderWithOpenPositionRestoresKeeperOnly(t *testing.T) {
 		EntryTime: time.Now().UTC().UnixMilli(),
 	}))
 
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	var probeCalls int
 	tm.SetAdapterFactory(func(ex *store.Exchange, userID string) (trader.Trader, error) {
 		probeCalls++
@@ -156,7 +155,7 @@ func TestRecoveryUserStopWinsMidRecovery(t *testing.T) {
 	ex := env.addExchange("key-mid", 58000906, "gate")
 	env.addTrader("trader-mid", ex.ID, true)
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	stopped := false
 	tm.SetRecoveryReconcileHook(func(traderID string) {
 		if traderID == "trader-mid" && !stopped {
@@ -191,7 +190,7 @@ func TestRecoveryMultiFlagConflictExplicitResolution(t *testing.T) {
 	env.addTrader("trader-c1", ex.ID, true)
 	env.addTrader("trader-c2", ex.ID, true)
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	assertNotRunning(t, tm, "trader-c1")
 	assertNotRunning(t, tm, "trader-c2")
@@ -264,7 +263,8 @@ func TestWorkspaceSummaryExposesRecoveryFieldsAndMonitorStates(t *testing.T) {
 	}
 	assert.Equal(t, store.TraderDesiredStopped, byID["ws-stopped"].DesiredState)
 	assert.Equal(t, store.TraderRuntimeStopped, byID["ws-stopped"].RuntimeStatus)
-	assert.Equal(t, "unmonitored", byID["ws-stopped"].ProtectionMonitorState)
+	assert.Equal(t, "unknown", byID["ws-stopped"].ProtectionMonitorState, "P1/AC-02: no live position read means snapshot unknown, not silent unmonitored")
+	assert.False(t, byID["ws-stopped"].QuietStopped)
 
 	assert.Equal(t, "unknown", byID["ws-open-unknown"].ProtectionMonitorState)
 	assert.Equal(t, "ws-open-unknown:new_risk", byID["ws-open-unknown"].RestrictedImpact)
@@ -343,7 +343,7 @@ func TestBuildWorkspaceRecoveryIgnoresTerminalFailedReplacement(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	resp, err := BuildWorkspaceRecovery(env.st, tm, authorityUser)
 	require.NoError(t, err)
 	assert.Equal(t, "ready", resp.Status, "terminal failed replacement must not permanently poison recovery")
@@ -364,8 +364,7 @@ func TestRestoreOneSetsAccountKeyAndRollsBackOnRecordOwnerFailure(t *testing.T) 
 		ex := env.addExchange("key-b1-res", 58000972, "gate")
 		key := env.key("58000972")
 		env.addTrader("trader-b1-res", ex.ID, true)
-		tm := NewTraderManager()
-		t.Cleanup(tm.StopAll)
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 		waitAuthorityRunning(t, tm, "trader-b1-res")
 		at, err := tm.GetTrader("trader-b1-res")
@@ -388,8 +387,7 @@ func TestRestoreOneSetsAccountKeyAndRollsBackOnRecordOwnerFailure(t *testing.T) 
 		beforeRecordOwner = func(string) error { return errors.New("injected recordOwner failure") }
 		t.Cleanup(func() { beforeRecordOwner = prevHook })
 
-		tm := NewTraderManager()
-		t.Cleanup(tm.StopAll)
+		tm := newStoppedOnCleanupManager(t)
 		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 		assertNotRunning(t, tm, "trader-h7-res")
 		grant, err := env.st.AccountExecution().Get(key)

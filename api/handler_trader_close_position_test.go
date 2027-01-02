@@ -122,6 +122,7 @@ func TestClosePositionGoesThroughExecutionIntent(t *testing.T) {
 	assert.Equal(t, store.IntentStageSent, first["stage"])
 	assert.NotEmpty(t, first["operation_id"])
 	assert.NotEmpty(t, first["lifecycle_id"], "the close names the durable lifecycle it committed against")
+	assert.Equal(t, position.LifecycleID, first["lifecycle_id"])
 	assert.Equal(t, 1, stub.closeLongCalls, "exactly one outbound close")
 	assert.Equal(t, "BTCUSDT", stub.closeSymbol)
 	assert.Zero(t, stub.closeQuantity, "the reviewed close is a full close")

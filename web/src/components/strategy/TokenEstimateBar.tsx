@@ -106,7 +106,7 @@ export function TokenEstimateBar({
 
   if (isLoading && !estimate) {
     return (
-      <div className="flex items-center gap-1.5 text-xs text-nofx-text-muted">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Loader2 className="w-3 h-3 animate-spin" />
         <span>{tr('tokenEstimating')}</span>
       </div>
@@ -139,14 +139,14 @@ export function TokenEstimateBar({
     referenceLimit > 0 ? Math.round((required * 100) / referenceLimit) : 0
   const barWidth = Math.min(pct, 100)
 
-  let barColor = 'var(--color-nofx-success)'
-  let textColor = 'var(--color-nofx-text-muted)'
+  let barColor = 'var(--color-success)'
+  let textColor = 'var(--color-muted-foreground)'
   let level = 'ok'
   // Exactly 100% is allowed by the gate; only an overflow is red. The
   // save warning uses the same strict ">" comparison.
   if (pct > 100) {
-    barColor = 'var(--color-nofx-danger)'
-    textColor = 'var(--color-nofx-danger)'
+    barColor = 'var(--color-destructive)'
+    textColor = 'var(--color-destructive)'
     level = 'danger'
   } else if (pct >= 80) {
     // The Flow theme maps the "gold" token to the brand blue; warnings stay yellow.
@@ -158,7 +158,7 @@ export function TokenEstimateBar({
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
-        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-nofx-bg-deeper">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
           <div
             className="h-full rounded-full transition-all duration-500"
             data-testid="token-estimate-fill"
@@ -179,8 +179,8 @@ export function TokenEstimateBar({
           )}
         </span>
         <div className="relative group">
-          <Info className="w-3 h-3 text-nofx-text-muted cursor-help" />
-          <div className="absolute bottom-full right-0 mb-1.5 px-2.5 py-1.5 rounded-lg text-[10px] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter text-nofx-text-muted shadow-lg">
+          <Info className="w-3 h-3 text-muted-foreground cursor-help" />
+          <div className="absolute bottom-full right-0 mb-1.5 px-2.5 py-1.5 rounded-lg text-[10px] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 border border-[rgba(25,36,52,0.14)] bg-card text-muted-foreground shadow-lg">
             {tr('tokenTooltip')} (~{required.toLocaleString()} /{' '}
             {referenceLimit > 0
               ? referenceLimit.toLocaleString()
@@ -199,7 +199,7 @@ export function TokenEstimateBar({
       </div>
       {upperBound && (
         <div
-          className="text-[10px] text-nofx-text-muted"
+          className="text-[10px] text-muted-foreground"
           data-testid="token-estimate-upper-bound"
         >
           {tr('upperBoundNotice')}
@@ -207,7 +207,7 @@ export function TokenEstimateBar({
       )}
       {observedRuntime && (
         <div
-          className="text-[10px] text-nofx-text-muted"
+          className="text-[10px] text-muted-foreground"
           data-testid="token-estimate-observed"
         >
           {tr('observedPromptNotice')}
@@ -215,7 +215,7 @@ export function TokenEstimateBar({
       )}
       {(estimate.notices || []).length > 0 && (
         <div
-          className="text-[10px] text-nofx-text-muted"
+          className="text-[10px] text-muted-foreground"
           data-testid="token-estimate-notice"
         >
           {estimate.notices?.join('；')}

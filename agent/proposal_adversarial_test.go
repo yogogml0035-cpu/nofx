@@ -35,7 +35,7 @@ func TestFailedProposalIdempotentResultMasksStoredError(t *testing.T) {
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_legacy_failed_leak", UserID: "user-a", Channel: store.AgentTaskChannelWeb,
 		ObjectType: "trader", ObjectID: "trader-x", ActionKind: ProposalActionTraderStart,
-		Title: "确认启动交易员「短线」", Status: store.ProposalStatusFailed,
+		TargetName: "短线", Status: store.ProposalStatusFailed,
 		Result: string(rawResult), ExpiresAt: now + 300000, CreatedAt: now, UpdatedAt: now,
 	}))
 
@@ -64,8 +64,9 @@ func TestRuntimeFailureErrorPrecedenceOverWrappedStale(t *testing.T) {
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "PROPOSAL_EXECUTION_FAILED", body["code"])
-	assert.Equal(t, "友好运行失败原因", body["error"])
-	assert.Equal(t, "友好运行失败原因", formatProposalTextOutcome(nil, rf, "zh"))
+	assert.IsType(t, map[string]any{}, body["params"])
+	assert.NotContains(t, body, "error")
+	assert.Equal(t, "友好运行失败原因", rf.Error())
 }
 
 func TestStoreConfirmFailurePreservesRefreshScopes(t *testing.T) {
@@ -78,7 +79,7 @@ func TestStoreConfirmFailurePreservesRefreshScopes(t *testing.T) {
 	row := &store.ActionProposal{
 		ID: "prop_db_fail_scopes", UserID: "user-a", Channel: store.AgentTaskChannelWeb,
 		ObjectType: "strategy", ObjectID: "strat-a1", ActionKind: ProposalActionStrategyUpdate,
-		Title: "确认修改策略", Options: string(opts), ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
+		TargetName: "动量策略", Options: string(opts), ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
 	}
 	require.NoError(t, st.ActionProposal().Create(ctx, row))
 
@@ -132,7 +133,7 @@ func TestAssistantProposalContextRescansAfterTruncation(t *testing.T) {
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_ctx_65hex", UserID: "user-a", Channel: store.AgentTaskChannelWeb,
 		ObjectType: "trader", ObjectID: "trader-h", ActionKind: ProposalActionTraderStart,
-		Title: craftedTitle, Status: store.ProposalStatusFailed,
+		TargetName: craftedTitle, Status: store.ProposalStatusFailed,
 		Result: string(rawResult), ExpiresAt: now + 300000, CreatedAt: now, UpdatedAt: now,
 	}))
 

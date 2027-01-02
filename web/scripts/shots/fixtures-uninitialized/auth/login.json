@@ -1,0 +1,6 @@
+{
+  "token": "t01-mock-token",
+  "user_id": "t01-mock-user",
+  "email": "trader@example.test",
+  "message": "Login successful"
+}

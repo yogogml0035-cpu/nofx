@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,41 @@ var (
 	ErrInvalidTaskRequest = errors.New("invalid assistant task request")
 	// ErrTaskStoreUnavailable means the task domain is not wired.
 	ErrTaskStoreUnavailable = errors.New("assistant task store is not configured")
+	// ErrProposalTargetRequired rejects standalone confirm directives that do
+	// not point to a specific confirmation card.
+	ErrProposalTargetRequired = errors.New("standalone confirm directive requires a specific proposal card")
 )
+
+// isStandaloneProposalDirective matches narrow standalone directives only:
+// exact 确认, case-insensitive confirm, or anchored prop_<id> (after trimming and
+// stripping at most one trailing ./。/!/！). Normal questions never match.
+func isStandaloneProposalDirective(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return false
+	}
+	r := []rune(s)
+	switch r[len(r)-1] {
+	case '.', '。', '!', '！':
+		s = strings.TrimSpace(string(r[:len(r)-1]))
+	}
+	if s == "确认" || strings.EqualFold(s, "confirm") {
+		return true
+	}
+	if !strings.HasPrefix(s, "prop_") {
+		return false
+	}
+	rest := s[len("prop_"):]
+	if rest == "" {
+		return false
+	}
+	for _, c := range rest {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // CreateTaskRequest is the validated public create payload.
 type CreateTaskRequest struct {
@@ -35,6 +70,7 @@ type CreateTaskRequest struct {
 	ModelID          string
 	SessionVersion   int64
 	WorkspaceContext *WorkspaceContext
+	PositionRefRaw   json.RawMessage
 }
 
 // CreateTaskResult is the create response body source.
@@ -188,6 +224,9 @@ func (s *TaskService) Create(ctx context.Context, storeUserID string, req Create
 			Cleared: true, SessionVersion: result.Generation, CancelledTasks: result.Cancelled,
 		}, nil
 	}
+	if isStandaloneProposalDirective(text) {
+		return CreateTaskResult{}, ErrProposalTargetRequired
+	}
 	if strings.TrimSpace(text) == "" {
 		return CreateTaskResult{}, fmt.Errorf("%w: message is required", ErrInvalidTaskRequest)
 	}
@@ -201,7 +240,31 @@ func (s *TaskService) Create(ctx context.Context, storeUserID string, req Create
 	if err != nil || model == nil || !model.Usable() {
 		return CreateTaskResult{}, ErrModelUnavailable
 	}
-	focus := sanitizeWorkspaceContextLogged(s.agent.store, userID, req.WorkspaceContext, s.log)
+	var rawRef *PositionRef
+	if req.PositionRefRaw != nil {
+		parsed, perr := parsePositionRefRaw(req.PositionRefRaw)
+		if perr != nil {
+			return CreateTaskResult{}, perr
+		}
+		rawRef = parsed
+	} else if req.WorkspaceContext != nil && req.WorkspaceContext.PositionRef != nil {
+		cp := *req.WorkspaceContext.PositionRef
+		rawRef = &cp
+	}
+	wcForFocus := req.WorkspaceContext
+	if rawRef != nil {
+		verifiedRef, lc, verr := validatePositionRef(s.agent.store, userID, req.WorkspaceContext, rawRef)
+		if verr != nil {
+			return CreateTaskResult{}, verr
+		}
+		if wcForFocus != nil {
+			cp := *wcForFocus
+			cp.ActiveSymbol = lc.Contract
+			cp.PositionRef = verifiedRef
+			wcForFocus = &cp
+		}
+	}
+	focus := sanitizeWorkspaceContextLogged(s.agent.store, userID, wcForFocus, s.log)
 	revision := modelRevision(model)
 	input, err := json.Marshal(agentTaskInput{
 		Message: text, Lang: lang, ModelID: model.ID, ModelRevision: revision,
@@ -328,9 +391,10 @@ func (s *TaskService) ReadEventsAfter(ctx context.Context, storeUserID, taskID s
 	view.Events = append(view.Events, events...)
 	if after < task.SnapshotSeq && task.SnapshotJSON != "" {
 		var snapshot store.AgentTaskSnapshot
-		if err := json.Unmarshal([]byte(task.SnapshotJSON), &snapshot); err == nil {
-			view.Snapshot = &snapshot
+		if err := json.Unmarshal([]byte(task.SnapshotJSON), &snapshot); err != nil {
+			return AgentTaskEventsView{}, fmt.Errorf("decode task snapshot: %w", err)
 		}
+		view.Snapshot = &snapshot
 	}
 	return view, nil
 }
@@ -396,6 +460,12 @@ func taskRequestDigest(message, lang, modelID string, focus *WorkspaceContext) s
 	focusKey := ""
 	if focus != nil {
 		focusKey = strings.Join([]string{focus.ViewMode, focus.TraderID, focus.StrategyID, focus.ActiveSymbol}, "\x1f")
+		if focus.PositionRef != nil {
+			focusKey = strings.Join([]string{
+				focusKey, focus.PositionRef.PositionSide, focus.PositionRef.LifecycleID,
+				strconv.FormatInt(focus.PositionRef.Revision, 10),
+			}, "\x1f")
+		}
 	}
 	raw, _ := json.Marshal(agentTaskDigest{Message: message, Lang: lang, ModelID: modelID, Focus: focusKey})
 	sum := sha256.Sum256(raw)

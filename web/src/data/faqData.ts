@@ -290,11 +290,6 @@ export const faqCategories: FAQCategory[] = [
         answerKey: 'faqStrategyStudioAnswer',
       },
       {
-        id: 'competition-mode',
-        questionKey: 'faqCompetitionMode',
-        answerKey: 'faqCompetitionModeAnswer',
-      },
-      {
         id: 'chain-of-thought',
         questionKey: 'faqChainOfThought',
         answerKey: 'faqChainOfThoughtAnswer',

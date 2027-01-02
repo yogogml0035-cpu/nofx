@@ -1,5 +1,7 @@
+import '@/components/ui/test-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -831,6 +833,38 @@ describe('WorkspacePage strip, overview, and empty state', () => {
   })
 })
 
+async function openPositionRowAskNofxi(symbol: string) {
+  let row: HTMLElement | undefined
+  await waitFor(() => {
+    row = screen
+      .getAllByRole('row')
+      .find(
+        (r) =>
+          r.textContent?.includes(symbol) &&
+          within(r).queryByRole('button', {
+            name: /^(More actions|更多操作)$/i,
+          })
+      )
+    expect(row).toBeTruthy()
+  })
+  const trigger = within(row as HTMLElement).getByRole('button', {
+    name: /^(More actions|更多操作)$/i,
+  })
+  fireEvent(
+    trigger,
+    new MouseEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      ctrlKey: false,
+    })
+  )
+  fireEvent.click(trigger)
+  fireEvent.click(
+    await screen.findByRole('menuitem', { name: /^(Ask NOFXi|问 NOFXi)$/i })
+  )
+}
+
 describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge', () => {
   it('renders identity header, operational alerts, 4 metrics, full-width ChartTabs, GridRiskPanel, and opens read-only config for running trader', async () => {
     vi.mocked(api.getStatus).mockResolvedValue({
@@ -839,6 +873,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
       grid_symbol: 'BTCUSDT',
       safe_mode: true,
       safe_mode_reason: 'exchange read error',
+      alert_reasons: [{ code: 'push_disconnected', params: {} }],
       protection_monitor: {
         state: 'degraded',
         ws_state: 'reconnecting',
@@ -880,10 +915,13 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     ).toBeInTheDocument()
 
     const statusBar = screen.getByTestId('workspace-status-bar')
-    expect(statusBar).toHaveTextContent('SAFE MODE')
-    expect(statusBar).toHaveTextContent('exchange read error')
-    expect(statusBar).toHaveTextContent('PROT: degraded (WS:reconnecting)')
-    expect(statusBar).toHaveTextContent('OPENS BLOCKED: protection unreadable')
+    expect(statusBar).toHaveTextContent('Running')
+    expect(statusBar).toHaveTextContent('Monitor degraded')
+    expect(statusBar).toHaveTextContent('Safe Mode')
+    expect(statusBar).toHaveTextContent('Opens Blocked')
+    expect(statusBar).not.toHaveTextContent(
+      /SAFE MODE|exchange read error|PROT:|WS:|OPENS BLOCKED|protection unreadable|push_disconnected/
+    )
 
     for (const label of [
       'Total Equity',
@@ -953,8 +991,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     expect(positionsTab).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('BTCUSDT')).toBeInTheDocument()
 
-    const askButtons = screen.getAllByRole('button', { name: /Ask NOFXi/i })
-    fireEvent.click(askButtons[0])
+    await openPositionRowAskNofxi('BTCUSDT')
 
     const copilot = await screen.findByTestId('copilot-slot')
     expect(copilot).toHaveTextContent('BTCUSDT')
@@ -1257,7 +1294,7 @@ describe('WorkspacePage safe start/stop controls', () => {
       is_running: false,
     })
 
-    renderWorkspace({ initialPath: '/workspace?trader=Beta-stop' })
+    renderWorkspace({ initialPath: '/workspace?trader=stopped-1111' })
     const startBtn = await screen.findByRole('button', { name: /^Start$/i })
 
     fireEvent.click(startBtn)
@@ -1284,7 +1321,7 @@ describe('WorkspacePage safe start/stop controls', () => {
     })
 
     const { unmount } = renderWorkspace({
-      initialPath: '/workspace?trader=Beta-stop',
+      initialPath: '/workspace?trader=stopped-1111',
     })
     fireEvent.click(await screen.findByRole('button', { name: /^Start$/i }))
     await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('Started'))
@@ -1433,9 +1470,19 @@ describe('WorkspacePage safe start/stop controls', () => {
       },
     })
 
+    vi.mocked(api.getPositions).mockResolvedValue([
+      {
+        ...samplePositions[0],
+        protection_status: 'tp_only',
+        protection_coverage_valid: false,
+        stop_loss: 0,
+        issues: [{ code: 'missing', params: { kind: 'stop_loss' } }],
+      },
+    ])
+
     renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const addProtBtn = await screen.findByRole('button', {
-      name: /^Add protection$/i,
+      name: /^Add stop-loss & handover$/i,
     })
     fireEvent.click(addProtBtn)
 
@@ -1452,22 +1499,22 @@ describe('WorkspacePage safe start/stop controls', () => {
     const proposal: ActionProposal = {
       proposal_id: 'prop_ws_1',
       action_kind: 'trader.stop',
-      title: 'Confirm stop trader: Alpha',
-      summary: 'Stop Alpha.',
+      target_name: 'Alpha',
       diff: [
         {
           field: 'is_running',
-          label: 'Run Status',
-          before: 'Running',
-          after: 'Stopped',
+          before: 'running',
+          after: 'stopped',
         },
       ],
+      warnings: [],
+      params: {},
       affected_traders: [
         { trader_id: 'running-2222', trader_name: 'Alpha', is_running: true },
       ],
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'danger' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'danger' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
@@ -1496,7 +1543,8 @@ describe('WorkspacePage safe start/stop controls', () => {
             type: 'tool_granted',
             payload: JSON.stringify({
               call_id: 'c-1',
-              name: 'get_trader_protection_status',
+              kind: 'protection_status',
+              state: 'running',
             }),
             size_bytes: 50,
             created_at: '2026-12-28T10:00:00Z',
@@ -1556,7 +1604,6 @@ describe('WorkspacePage safe start/stop controls', () => {
       status: 'confirmed',
       action_kind: 'trader.stop',
       option: 'confirm',
-      message: 'Trader stopped.',
       refresh_scopes: [
         'workspace_summary',
         'traders',
@@ -1573,8 +1620,7 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(within(strip).getByRole('button', { name: /Close NOFXi/i }))
     expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
 
-    const askBtn = await screen.findByRole('button', { name: /Ask NOFXi/i })
-    fireEvent.click(askBtn)
+    await openPositionRowAskNofxi('BTCUSDT')
 
     const focusBar = await screen.findByTestId('copilot-focus-bar')
     expect(focusBar).toHaveTextContent('Alpha')
@@ -1609,11 +1655,11 @@ describe('WorkspacePage safe start/stop controls', () => {
     await waitFor(() =>
       expect(api.confirmAgentProposal).toHaveBeenCalledWith(
         'prop_ws_1',
-        { option: 'confirm', target_trader_id: undefined, lang: 'en' },
+        { session_version: 0, option: 'confirm', target_trader_id: undefined, lang: 'en' },
         { token: 'jwt-token' }
       )
     )
-    await waitFor(() => expect(card).toHaveTextContent('Trader stopped.'))
+    await waitFor(() => expect(card).toHaveTextContent('Stopped'))
 
     await waitFor(() => {
       expect(
@@ -1759,5 +1805,580 @@ describe('WorkspacePage safe start/stop controls', () => {
     const panel = await screen.findByTestId('workspace-recovery-panel')
     expect(api.getWorkspaceRecovery).toHaveBeenCalledWith(true)
     expect(panel).toHaveTextContent(/version/i)
+  })
+})
+
+describe('T09 two-tier workspace shell and floating copilot (AC-01 / AC-02)', () => {
+  beforeAll(() => {
+    if (!window.ResizeObserver) {
+      class ResizeObserverStub {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+      window.ResizeObserver =
+        ResizeObserverStub as unknown as typeof window.ResizeObserver
+      globalThis.ResizeObserver = window.ResizeObserver
+    }
+  })
+
+  function setInnerWidth(width: number) {
+    Object.defineProperty(window, 'innerWidth', {
+      writable: true,
+      configurable: true,
+      value: width,
+    })
+  }
+
+  const readCopilotSize = () => {
+    const slot = document.querySelector(
+      '[data-panel-id="workspace-copilot-panel-slot"]'
+    ) as HTMLElement | null
+    expect(slot).not.toBeNull()
+    return Number(slot!.getAttribute('data-panel-size') || slot!.style.flexGrow)
+  }
+
+  it.each([1024, 1506])(
+    'renders non-modal rounded floating Resizable panel at %ipx with localized keyboard clamp, no 1100 branch and clean header',
+    async (width) => {
+      setInnerWidth(width)
+      vi.mocked(api.getModelConfigs).mockResolvedValue([
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          provider: 'openai',
+          enabled: true,
+          usable: true,
+        },
+      ])
+
+      renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+
+      const aside = await screen.findByTestId('workspace-copilot-panel')
+      expect(aside.tagName).toBe('ASIDE')
+      expect(aside).not.toHaveAttribute('role', 'dialog')
+      expect(aside).not.toHaveAttribute('aria-modal')
+      expect(aside).toHaveClass('rounded-2xl', 'border-border', 'bg-card', 'shadow')
+      expect(aside.className).toContain('m-3')
+      expect(aside.className).not.toContain('1100')
+      expect(aside.className).not.toContain('w-[380px]')
+      expect(aside.className).not.toContain('xl:w-[400px]')
+      expect(screen.queryByTestId('workspace-copilot-backdrop')).toBeNull()
+
+      const inner = screen.getByTestId('workspace-copilot-inner')
+      expect(
+        within(inner).queryByText(/Context-bound trading copilot|上下文绑定的交易副驾驶/)
+      ).toBeNull()
+      expect(inner.querySelectorAll('.lucide-sparkles')).toHaveLength(0)
+      expect(
+        screen.queryByText(/NOFXi may make mistakes|NOFXi 可能会出错/)
+      ).toBeNull()
+
+      const strip = screen.getByTestId('workspace-overview-strip')
+      expect(within(strip).getByText('All Overview')).toBeInTheDocument()
+      expect(
+        within(strip).getByRole('button', { name: 'Create trader' })
+      ).toBeInTheDocument()
+
+      const separator = screen.getByRole('separator', {
+        name: 'Resize assistant panel',
+      })
+      expect(separator).toHaveAttribute('tabindex', '0')
+      separator.focus()
+      expect(separator).toHaveFocus()
+
+      const initialSize = readCopilotSize()
+      fireEvent.keyDown(separator, { key: 'ArrowLeft' })
+      const widerSize = readCopilotSize()
+      expect(widerSize).toBeGreaterThan(initialSize)
+
+      for (let i = 0; i < 40; i += 1) {
+        fireEvent.keyDown(separator, { key: 'ArrowLeft' })
+      }
+      const maxBound = readCopilotSize()
+      for (let i = 0; i < 10; i += 1) {
+        fireEvent.keyDown(separator, { key: 'ArrowLeft' })
+      }
+      expect(readCopilotSize()).toBeCloseTo(maxBound, 0)
+      expect(maxBound).toBeLessThanOrEqual(50)
+
+      fireEvent.keyDown(separator, { key: 'End' })
+      const minBound = readCopilotSize()
+      expect(minBound).toBeLessThan(maxBound)
+      expect(minBound).toBeGreaterThan(0)
+      for (let i = 0; i < 30; i += 1) {
+        fireEvent.keyDown(separator, { key: 'ArrowRight' })
+      }
+      expect(readCopilotSize()).toBeCloseTo(minBound, 0)
+
+      fireEvent.keyDown(separator, { key: 'Home' })
+      expect(readCopilotSize()).toBeCloseTo(maxBound, 0)
+
+      fireEvent.keyDown(window, { key: 'k', metaKey: true })
+      expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+      expect(screen.queryByRole('separator')).toBeNull()
+      const mainSlot = document.querySelector(
+        '[data-panel-id="workspace-main"]'
+      ) as HTMLElement | null
+      expect(mainSlot).not.toBeNull()
+      expect(document.querySelectorAll('[data-panel]')).toHaveLength(1)
+      expect(mainSlot!.style.flexGrow).toBe('1')
+
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+      expect(await screen.findByTestId('workspace-copilot-panel')).toBeInTheDocument()
+    }
+  )
+
+  it('folded desktop panel leaves zero hidden focusable copilot buttons in DOM', async () => {
+    setInnerWidth(1440)
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+    await screen.findByTestId('workspace-copilot-panel')
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+    expect(screen.queryByTestId('workspace-copilot-inner')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Close NOFXi' })).toBeNull()
+  })
+
+  it.each([1023, 390])(
+    'renders labelled focus-managed Sheet below 1024 at %ipx with one localized close button and focus return to strip toggle',
+    async (width) => {
+      setInnerWidth(width)
+      renderWorkspace({ initialPath: '/workspace?view=overview' })
+
+      expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+      const strip = screen.getByTestId('workspace-overview-strip')
+      const stripToggle = within(strip).getByRole('button', {
+        name: 'Open NOFXi',
+      }) as HTMLButtonElement
+      expect(stripToggle).toBeEnabled()
+
+      fireEvent.click(stripToggle)
+
+      const dialog = await screen.findByRole('dialog', { name: 'NOFXi' })
+      expect(dialog.getAttribute('data-testid')).toBe('workspace-copilot-panel')
+      expect(dialog).toHaveAttribute('aria-modal', 'true')
+      expect(
+        within(dialog).getByRole('heading', { name: 'NOFXi' })
+      ).toBeInTheDocument()
+      expect(
+        within(dialog).getAllByRole('button', { name: 'Close NOFXi' })
+      ).toHaveLength(1)
+      const directButtons = Array.from(dialog.children).filter(
+        (el) => el.tagName === 'BUTTON' && el.classList.contains('absolute')
+      )
+      expect(directButtons).toHaveLength(1)
+      expect(directButtons[0].textContent?.trim()).toBe('Close')
+      expect(dialog.className).toContain('[&>button.absolute]:hidden')
+
+      await waitFor(() =>
+        expect(dialog.contains(document.activeElement)).toBe(true)
+      )
+      expect(stripToggle).toBeEnabled()
+      expect(stripToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(strip.closest('[aria-hidden="true"]')).not.toBeNull()
+
+    for (let i = 0; i < 12; i += 1) {
+      fireEvent.keyDown(document.activeElement || document.body, {
+        key: 'Tab',
+      })
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    }
+    for (let i = 0; i < 5; i += 1) {
+      fireEvent.keyDown(document.activeElement || document.body, {
+        key: 'Tab',
+        shiftKey: true,
+      })
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    }
+
+    const textarea = within(dialog).getByRole('textbox')
+    fireEvent.keyDown(textarea, {
+      key: 'Escape',
+      isComposing: true,
+    })
+    expect(dialog).toBeInTheDocument()
+    fireEvent.keyDown(textarea, {
+      key: 'Escape',
+      keyCode: 229,
+    })
+    expect(dialog).toBeInTheDocument()
+
+      fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+      await waitFor(() =>
+        expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+      )
+      await waitFor(() => expect(stripToggle).toHaveFocus())
+      expect(stripToggle.getAttribute('aria-expanded')).toBe('false')
+      expect(stripToggle).toBeEnabled()
+    }
+  )
+
+  it('mouse pointer drag on separator changes copilot width and clamps to min/max preserving main area', async () => {
+    setInnerWidth(1024)
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+    await screen.findByTestId('workspace-copilot-panel')
+
+    const group = document.querySelector(
+      '[data-panel-group="true"], [data-panel-group]'
+    ) as HTMLElement | null
+    expect(group).not.toBeNull()
+    group!.getBoundingClientRect = () =>
+      ({
+        width: 1024,
+        height: 900,
+        left: 0,
+        top: 0,
+        right: 1024,
+        bottom: 900,
+        x: 0,
+        y: 0,
+        toJSON() {},
+      }) as DOMRect
+
+    const separator = screen.getByRole('separator', {
+      name: 'Resize assistant panel',
+    })
+    const handleCenterX = () => {
+      const mainPanel = document.querySelector(
+        '[data-panel-id="workspace-main"]'
+      ) as HTMLElement | null
+      const mainPct = Number(mainPanel?.getAttribute('data-panel-size') || '0')
+      return (mainPct / 100) * 1024
+    }
+    separator.getBoundingClientRect = () => {
+      const left = handleCenterX() - 4
+      return {
+        width: 8,
+        height: 600,
+        left,
+        top: 124,
+        right: left + 8,
+        bottom: 724,
+        x: left,
+        y: 124,
+        toJSON() {},
+      } as DOMRect
+    }
+
+    const firePointer = (
+      target: EventTarget,
+      type: string,
+      clientX: number,
+      buttons: number
+    ) => {
+      act(() => {
+        const ev = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY: 200,
+          button: 0,
+          buttons,
+        })
+        Object.defineProperty(ev, 'isPrimary', { value: true })
+        target.dispatchEvent(ev)
+      })
+    }
+
+    const startSize = readCopilotSize()
+    const c0 = handleCenterX()
+    firePointer(document.body, 'pointermove', c0, 0)
+    firePointer(separator, 'pointerdown', c0, 1)
+    firePointer(document.body, 'pointermove', c0 - 100, 1)
+    firePointer(document.body, 'pointerup', c0 - 100, 0)
+
+    const draggedSize = readCopilotSize()
+    expect(draggedSize).toBeGreaterThan(startSize)
+
+    const c1 = handleCenterX()
+    firePointer(separator, 'pointerdown', c1, 1)
+    firePointer(document.body, 'pointermove', c1 - 5000, 1)
+    firePointer(document.body, 'pointerup', c1 - 5000, 0)
+    const maxDragSize = readCopilotSize()
+    expect(maxDragSize).toBeLessThanOrEqual(50)
+
+    const c2 = handleCenterX()
+    firePointer(separator, 'pointerdown', c2, 1)
+    firePointer(document.body, 'pointermove', c2 + 5000, 1)
+    firePointer(document.body, 'pointerup', c2 + 5000, 0)
+    const minDragSize = readCopilotSize()
+    expect(minDragSize).toBeLessThan(maxDragSize)
+    expect(minDragSize).toBeGreaterThanOrEqual(30)
+
+    // Cross-check pointer extremes against keyboard Home/End extremes.
+    fireEvent.keyDown(separator, { key: 'End' })
+    expect(readCopilotSize()).toBeCloseTo(minDragSize, 0)
+    fireEvent.keyDown(separator, { key: 'Home' })
+    expect(readCopilotSize()).toBeCloseTo(maxDragSize, 0)
+  })
+
+  it('ignores IME composition Escape on window and on narrow drawer', async () => {
+    setInnerWidth(1023)
+    renderWorkspace({ initialPath: '/workspace?view=overview' })
+    const strip = screen.getByTestId('workspace-overview-strip')
+    fireEvent.click(
+      within(strip).getByRole('button', { name: 'Open NOFXi' })
+    )
+    await screen.findByRole('dialog', { name: 'NOFXi' })
+
+    const composingEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    })
+    fireEvent(window, composingEscape)
+    expect(screen.getByTestId('workspace-copilot-panel')).toBeInTheDocument()
+
+    const key229 = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    } as KeyboardEventInit)
+    fireEvent(window, key229)
+    expect(screen.getByTestId('workspace-copilot-panel')).toBeInTheDocument()
+  })
+
+  it.each([
+    { width: 1205, zoom: '1506@125%' },
+    { width: 1024, zoom: '1280@125%' },
+    { width: 1004, zoom: '1506@150%' },
+    { width: 853, zoom: '1280@150%' },
+    { width: 753, zoom: '1506@200%' },
+    { width: 640, zoom: '1280@200%' },
+  ])(
+    'adapts shell to live CSS innerWidth at $zoom (effective ${width}px)',
+    async ({ width }) => {
+      setInnerWidth(width)
+      vi.mocked(api.getModelConfigs).mockResolvedValue([
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          provider: 'openai',
+          enabled: true,
+          usable: true,
+        },
+      ])
+      renderWorkspace({ initialPath: '/workspace?view=overview' })
+
+      if (width >= 1024) {
+        const aside = await screen.findByTestId('workspace-copilot-panel')
+        expect(aside.tagName).toBe('ASIDE')
+        expect(screen.getByRole('separator')).toBeInTheDocument()
+        expect(screen.queryByRole('dialog')).toBeNull()
+      } else {
+        expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+        const strip = screen.getByTestId('workspace-overview-strip')
+        fireEvent.click(
+          within(strip).getByRole('button', { name: 'Open NOFXi' })
+        )
+        const dialog = await screen.findByRole('dialog', { name: 'NOFXi' })
+        expect(within(dialog).getByRole('textbox')).toBeInTheDocument()
+        expect(
+          within(dialog).getByRole('button', { name: 'Send' })
+        ).toBeInTheDocument()
+        expect(
+          within(dialog).getByRole('button', { name: 'OpenAI' })
+        ).toBeInTheDocument()
+      }
+    }
+  )
+
+  it.each([390, 1023])(
+    'keeps narrow main content wrapper flex-grow contract so inline-size container cannot collapse at %ipx',
+    async (width) => {
+      setInnerWidth(width)
+      renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+
+      const stage = await screen.findByTestId('workspace-trader-stage')
+      const mainWrapper = stage.closest(
+        '.\\@container'
+      ) as HTMLElement | null
+      expect(mainWrapper).not.toBeNull()
+
+      const strip = screen.getByTestId('workspace-overview-strip')
+      const flexRow = strip?.parentElement
+        ?.nextElementSibling as HTMLElement | null
+      expect(flexRow).not.toBeNull()
+      expect(flexRow!.classList.contains('flex')).toBe(true)
+      expect(flexRow!.classList.contains('flex-col')).toBe(false)
+      expect(mainWrapper!.parentElement).toBe(flexRow)
+      expect(mainWrapper!.closest('[data-panel]')).toBeNull()
+
+      // @container applies inline-size containment (zero intrinsic inline
+      // width), so as a row flex item the main wrapper must grow and shrink.
+      expect(mainWrapper!).toHaveClass('flex-1')
+      expect(mainWrapper!).toHaveClass('min-w-0')
+      expect(mainWrapper!.className).not.toMatch(
+        /(?:^|\s)(?:flex-none|w-0|w-\[[^\]]+\])(?=\s|$)/
+      )
+    }
+  )
+
+  it('keeps narrow overview main content flex-grow contract inside row flex shell', async () => {
+    setInnerWidth(390)
+    renderWorkspace({ initialPath: '/workspace?view=overview' })
+
+    const overviewHeading = await screen.findByRole('heading', {
+      level: 1,
+      name: 'Portfolio Overview',
+    })
+    const mainWrapper = overviewHeading.closest(
+      '.\\@container'
+    ) as HTMLElement | null
+    expect(mainWrapper).not.toBeNull()
+    const strip = screen.getByTestId('workspace-overview-strip')
+    const flexRow = strip?.parentElement
+      ?.nextElementSibling as HTMLElement | null
+    expect(flexRow).not.toBeNull()
+    expect(flexRow!.classList.contains('flex')).toBe(true)
+    expect(mainWrapper!.parentElement).toBe(flexRow)
+    expect(mainWrapper!).toHaveClass('flex-1')
+    expect(mainWrapper!).toHaveClass('min-w-0')
+    expect(mainWrapper!.className).not.toMatch(
+      /(?:^|\s)(?:flex-none|w-0|w-\[[^\]]+\])(?=\s|$)/
+    )
+  })
+})
+
+describe('WorkspacePage T13 exact-id deep links', () => {
+  function renderWithFocus(initialPath: string) {
+    return renderWorkspace({
+      initialPath,
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+        </div>
+      ),
+    })
+  }
+
+  it('selects exact full ID among duplicate names and shared prefixes', async () => {
+    const first = {
+      ...sampleSummary.traders[1],
+      trader_id: 'abcd-1111-first',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyOne',
+      is_running: true,
+    }
+    const second = {
+      ...sampleSummary.traders[0],
+      trader_id: 'abcd-2222-second',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyTwo',
+      is_running: false,
+    }
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [first, second],
+    })
+
+    renderWithFocus('/workspace?trader=abcd-2222-second')
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toHaveTextContent('StrategyTwo')
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|abcd-2222-second'
+    )
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?trader=abcd-2222-second'
+    )
+  })
+
+  it('gives view=overview priority over valid trader param without rewriting URL', async () => {
+    renderWithFocus('/workspace?view=overview&trader=stopped-1111')
+    expect(
+      await screen.findByTestId('overview-traders-table')
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?view=overview&trader=stopped-1111'
+    )
+    expect(api.getStatus).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '/workspace?trader=Beta',
+    '/workspace?trader=Beta-stop',
+    '/workspace?trader=stopped-111',
+    '/workspace?trader=%20stopped-1111%20',
+    '/workspace?trader=stopped-1111%20',
+    '/workspace?trader=',
+    '/workspace?trader=%20%20',
+    '/workspace?trader=stopped-1111&trader=running-2222',
+    '/workspace?trader=other-user-secret-999',
+  ])('resets invalid trader deep link to overview: %s', async (initialPath) => {
+    renderWithFocus(initialPath)
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-location').textContent).toBe(
+        '/workspace?view=overview'
+      )
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+    expect(api.getStatus).not.toHaveBeenCalled()
+    expect(api.getAccount).not.toHaveBeenCalled()
+    expect(api.getPositions).not.toHaveBeenCalled()
+    const rawParam = decodeURIComponent(
+      initialPath.split('trader=')[1].split('&')[0]
+    )
+    expect(
+      vi.mocked(api.getStatus).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+    expect(
+      vi.mocked(api.getAccount).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+    expect(
+      vi.mocked(api.getPositions).mock.calls.every((c) => !String(c[0]).includes(rawParam))
+    ).toBe(true)
+  })
+
+  it('resets trader deep link when loaded summary has zero owned traders', async () => {
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [],
+    })
+    renderWithFocus('/workspace?trader=stopped-1111')
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-location').textContent).toBe(
+        '/workspace?view=overview'
+      )
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(api.getStatus).not.toHaveBeenCalled()
+  })
+
+  it('does not reset a valid trader deep link while summary is still loading', async () => {
+    let resolveSummary!: (value: WorkspaceSummary) => void
+    vi.mocked(api.getWorkspaceSummary).mockReturnValue(
+      new Promise<WorkspaceSummary>((res) => {
+        resolveSummary = res
+      })
+    )
+    renderWithFocus('/workspace?trader=stopped-1111')
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?trader=stopped-1111'
+    )
+    expect(api.getStatus).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveSummary(sampleSummary)
+    })
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('workspace-location').textContent).toBe(
+      '/workspace?trader=stopped-1111'
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|stopped-1111'
+    )
   })
 })

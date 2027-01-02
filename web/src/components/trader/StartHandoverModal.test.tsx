@@ -1,3 +1,5 @@
+import '@/components/ui/test-dom'
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StartHandoverModal } from './StartHandoverModal'
@@ -355,7 +357,7 @@ describe('StartHandoverModal', () => {
     const cancelButtons = screen.getAllByRole('button', { name: '取消' })
     fireEvent.click(cancelButtons[cancelButtons.length - 1])
     expect(onClose).toHaveBeenCalledTimes(1)
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(2)
     expect(onConfirm).not.toHaveBeenCalled()
     expect(onRefreshContext).not.toHaveBeenCalled()
@@ -429,5 +431,231 @@ describe('StartHandoverModal', () => {
     expect(res.summary).toContain('已接管：1')
     expect(res.summary).toContain('已保留限时禁动：1')
     expect(res.summary).toContain('已设为仅人工：1')
+  })
+
+  it('AC-04: Escape during submitting keeps dialog open and never calls onClose', async () => {
+    let resolveConfirm: (() => void) | undefined
+    const onConfirm = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConfirm = resolve
+        })
+    )
+    const onClose = vi.fn()
+    render(
+      <StartHandoverModal
+        isOpen={true}
+        traderName="Alpha"
+        context={buildContext({ positions: [buildContext().positions[1]] })}
+        language="zh"
+        onConfirm={onConfirm}
+        onRefreshContext={vi.fn()}
+        onClose={onClose}
+      />
+    )
+
+    const btn = screen.getByRole('button', { name: '确认并启动' })
+    fireEvent.click(btn)
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
+    expect(btn).toBeDisabled()
+
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    expect(screen.getByTestId('start-handover-modal')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    resolveConfirm?.()
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: '确认并启动' })
+      ).not.toBeDisabled()
+    )
+  })
+
+  it('U2: moves focus into dialog on open and returns focus to opener on Escape close', async () => {
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      const onClose = vi.fn(() => setOpen(false))
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开交接弹窗
+          </button>
+          {open && (
+            <StartHandoverModal
+              isOpen={open}
+              traderName="Alpha"
+              context={buildContext({
+                positions: [buildContext().positions[1]],
+              })}
+              language="zh"
+              onConfirm={vi.fn()}
+              onRefreshContext={vi.fn()}
+              onClose={onClose}
+            />
+          )}
+        </div>
+      )
+    }
+    render(<Harness />)
+    const opener = screen.getByRole('button', { name: '打开交接弹窗' })
+    opener.focus()
+    fireEvent.click(opener)
+
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    )
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    )
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+})
+
+describe('StartHandoverModal R2 persistent-mount focus return', () => {
+  it('persistent isOpen returns focus to opener A on Escape and opener B on second-open Cancel with exact close counts', async () => {
+    const onClose = vi.fn()
+    const onConfirm = vi.fn()
+    const ctx = buildContext({ positions: [] })
+    function Host() {
+      const [open, setOpen] = useState(false)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            交接入口A
+          </button>
+          <button type="button" onClick={() => setOpen(true)}>
+            交接入口B
+          </button>
+          <StartHandoverModal
+            isOpen={open}
+            traderName="Alpha"
+            context={ctx}
+            language="zh"
+            onConfirm={onConfirm}
+            onRefreshContext={vi.fn()}
+            onClose={() => {
+              onClose()
+              setOpen(false)
+            }}
+          />
+        </div>
+      )
+    }
+    render(<Host />)
+    expect(document.activeElement).toBe(document.body)
+    const btnA = screen.getByRole('button', { name: '交接入口A' })
+    const btnB = screen.getByRole('button', { name: '交接入口B' })
+    btnA.focus()
+    fireEvent.click(btnA)
+    const dialog1 = await screen.findByTestId('start-handover-modal')
+    await waitFor(() =>
+      expect(dialog1.contains(document.activeElement)).toBe(true)
+    )
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(btnA))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    btnB.focus()
+    fireEvent.click(btnB)
+    const dialog2 = await screen.findByTestId('start-handover-modal')
+    await waitFor(() =>
+      expect(dialog2.contains(document.activeElement)).toBe(true)
+    )
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(btnB))
+    expect(onClose).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(btnA)
+    await screen.findByTestId('start-handover-modal')
+    fireEvent.click(screen.getByRole('button', { name: '确认并启动' }))
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('programmatic isOpen false->true->false rerender without unmount or onClose returns focus to pre-open button', async () => {
+    const onClose = vi.fn()
+    const ctx = buildContext({ positions: [] })
+    const view = (open: boolean) => (
+      <div>
+        <button type="button" data-testid="r2-handover-pre">
+          pre
+        </button>
+        <StartHandoverModal
+          isOpen={open}
+          traderName="Alpha"
+          context={ctx}
+          language="zh"
+          onConfirm={vi.fn()}
+          onRefreshContext={vi.fn()}
+          onClose={onClose}
+        />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    const pre = screen.getByTestId('r2-handover-pre')
+    pre.focus()
+    rerender(view(true))
+    const dialog = await screen.findByTestId('start-handover-modal')
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    )
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(pre))
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('open with body focus or disconnected opener never throws or leaves focus on a detached node', async () => {
+    const ctx = buildContext({ positions: [] })
+    const view = (open: boolean) => (
+      <div>
+        <StartHandoverModal
+          isOpen={open}
+          traderName="Alpha"
+          context={ctx}
+          language="zh"
+          onConfirm={vi.fn()}
+          onRefreshContext={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur()
+    expect(document.activeElement).toBe(document.body)
+    rerender(view(true))
+    await screen.findByTestId('start-handover-modal')
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement?.isConnected).toBe(true))
+    expect(document.activeElement?.closest('[role="dialog"]')).toBeNull()
+
+    const btn = document.createElement('button')
+    btn.textContent = 'temporary handover opener'
+    document.body.appendChild(btn)
+    btn.focus()
+    rerender(view(true))
+    await screen.findByTestId('start-handover-modal')
+    btn.remove()
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement?.isConnected).toBe(true))
+    expect(document.activeElement).not.toBe(btn)
   })
 })

@@ -141,6 +141,13 @@ func ClassifyCallError(err error) *CallError {
 	if errors.As(err, &callErr) {
 		return callErr
 	}
+	var upstreamErr *mcp.UpstreamError
+	if errors.As(err, &upstreamErr) {
+		return &CallError{Err: err, Accepted: false, Unknown: false}
+	}
+	if errors.Is(err, mcp.ErrRequestNotSent) {
+		return &CallError{Err: err, Accepted: false, Unknown: false}
+	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return &CallError{Err: err, Accepted: false}
@@ -154,6 +161,23 @@ func ClassifyCallError(err error) *CallError {
 	default:
 		return &CallError{Err: err, Unknown: true}
 	}
+}
+
+func isUpstreamModelRejection(err error) bool {
+	var upstreamErr *mcp.UpstreamError
+	return errors.As(err, &upstreamErr)
+}
+
+func safeModelErrorCode(err error) (string, bool) {
+	var upstreamErr *mcp.UpstreamError
+	if errors.As(err, &upstreamErr) {
+		return upstreamErr.Code, true
+	}
+	var transportErr *mcp.TransportError
+	if errors.As(err, &transportErr) {
+		return transportErr.Code, true
+	}
+	return "", false
 }
 
 func hashRequest(req *mcp.Request) string {

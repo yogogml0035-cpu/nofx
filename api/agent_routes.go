@@ -76,9 +76,10 @@ func newAgentTaskHarnessConfig(st *store.Store) HarnessInternalConfig {
 			assistant: &agentTaskHarnessStore{tasks: tasks},
 			trader:    &traderHarnessTaskStore{},
 		},
-		Tools:       router,
-		Credentials: router,
-		Events:      &agentTaskEventSink{tasks: tasks},
+		Tools:             router,
+		Credentials:       router,
+		Events:            &agentTaskEventSink{tasks: tasks},
+		MissingMigrations: st.MissingMigrations,
 	}
 }
 
@@ -246,9 +247,13 @@ type agentTaskEventSink struct {
 }
 
 func (a *agentTaskEventSink) ReturnEvent(ctx context.Context, event harness.Event) (int64, error) {
+	payload := string(event.Payload)
+	if norm, changed := store.NormalizeAgentToolEventPayload(event.Type, event.Payload); changed {
+		payload = string(norm)
+	}
 	appendEvent, duplicate, err := a.tasks.AppendTaskEvent(ctx, store.AppendAgentTaskEvent{
 		TaskID: event.TaskID, Attempt: event.Attempt, SourceSeq: event.Seq,
-		Type: event.Type, Payload: string(event.Payload),
+		Type: event.Type, Payload: payload,
 	})
 	if err != nil {
 		return 0, mapAgentTaskEventError(err)

@@ -569,7 +569,7 @@ func TestOpenAIChatCompletionsKeepsItsFieldDifferences(t *testing.T) {
 	}
 }
 
-func TestChatCompletionsMaxEffortRejectionIsSurfacedVerbatim(t *testing.T) {
+func TestChatCompletionsMaxEffortUnstructuredRejectionMapsToSafeCode(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -594,8 +594,11 @@ func TestChatCompletionsMaxEffortRejectionIsSurfacedVerbatim(t *testing.T) {
 	if err == nil {
 		t.Fatal("an upstream 400 for max must be surfaced, not swallowed")
 	}
-	if !strings.Contains(err.Error(), "max is not supported by this model") {
-		t.Fatalf("upstream error text must reach the caller verbatim, got: %v", err)
+	if !strings.Contains(err.Error(), "MODEL_REQUEST_REJECTED") {
+		t.Fatalf("unstructured 400 must map to MODEL_REQUEST_REJECTED, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "max is not supported by this model") {
+		t.Fatalf("raw upstream message must not reach the caller, got: %v", err)
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("a rejected effort level must not trigger a downgrade retry, got %d attempts", got)

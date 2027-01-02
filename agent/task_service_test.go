@@ -22,10 +22,11 @@ func TestTaskServiceClearVoidsPendingProposals(t *testing.T) {
 	ctx := context.Background()
 	channel, generation := a.CurrentProposalSession(ctx, "user-a")
 	_, err := a.ensureProposals().Create(ctx, "user-a", proposalMeta{
-		Channel: channel, ObjectType: "strategy", ObjectID: "strat-a1", ObjectVersion: 1,
-		ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-a1"}`, Lang: "zh",
+		SessionGeneration: generationPtr(0),
+		Channel:           channel, ObjectType: "strategy", ObjectID: "strat-a1", ObjectVersion: 1,
+		ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-a1"}`,
 	}, ActionProposal{
-		ActionKind: ProposalActionStrategyUpdate, Title: "Pending", Summary: "Pending",
+		ActionKind: ProposalActionStrategyUpdate, TargetName: "Pending",
 		Options: defaultConfirmCancelOptions("zh", "primary"),
 	})
 	require.NoError(t, err)

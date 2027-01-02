@@ -1,5 +1,7 @@
+import '@/components/ui/test-dom'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { formatStopError, formatStopResult } from './stopResult'
 import { StopTraderDialog } from './StopTraderDialog'
 import { ApiError } from '../../lib/httpClient'
@@ -303,5 +305,263 @@ describe('StopTraderDialog (AC-08)', () => {
       expect(dialog).not.toHaveTextContent('当前无可撤销')
       unmount()
     }
+  })
+
+  it('C10: confirm button calls onConfirm once and never triggers onCancel; stays open while submitting', async () => {
+    const onConfirm = vi.fn()
+    const onCancel = vi.fn()
+    const { rerender } = render(
+      <StopTraderDialog
+        isOpen={true}
+        traderName="Alpha"
+        context={gridContext}
+        language="zh"
+        isSubmitting={false}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />
+    )
+
+    const confirmBtn = screen.getByRole('button', { name: '确认停止' })
+    fireEvent.click(confirmBtn)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onCancel).toHaveBeenCalledTimes(0)
+    expect(screen.getByTestId('stop-trader-dialog')).toBeInTheDocument()
+
+    rerender(
+      <StopTraderDialog
+        isOpen={true}
+        traderName="Alpha"
+        context={gridContext}
+        language="zh"
+        isSubmitting={true}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />
+    )
+    const busyBtn = screen.getByRole('button', { name: /Stopping|正在停止|提交中/ })
+    expect(busyBtn).toBeDisabled()
+    expect(busyBtn).toHaveAttribute('aria-busy', 'true')
+
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    expect(screen.getByTestId('stop-trader-dialog')).toBeInTheDocument()
+    expect(onCancel).toHaveBeenCalledTimes(0)
+  })
+
+  it('U1: Escape when idle calls onCancel exactly once and returns focus to the opener button', async () => {
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      const [cancelCount, setCancelCount] = useState(0)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开停止弹窗
+          </button>
+          <output data-testid="cancel-count">{cancelCount}</output>
+          {open && (
+            <StopTraderDialog
+              isOpen={open}
+              traderName="Alpha"
+              context={null}
+              language="zh"
+              isSubmitting={false}
+              onConfirm={vi.fn()}
+              onCancel={() => {
+                setCancelCount((c) => c + 1)
+                setOpen(false)
+              }}
+            />
+          )}
+        </div>
+      )
+    }
+    render(<Harness />)
+    const opener = screen.getByRole('button', { name: '打开停止弹窗' })
+    opener.focus()
+    fireEvent.click(opener)
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveAttribute('data-testid', 'stop-trader-dialog')
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    )
+
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    expect(screen.getByTestId('cancel-count')).toHaveTextContent('1')
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
+  it('U1: cancel button click calls onCancel once when dialog unmounts on close', async () => {
+    const onCancel = vi.fn()
+    function Harness() {
+      const [open, setOpen] = useState(true)
+      return open ? (
+        <StopTraderDialog
+          isOpen={open}
+          traderName="Alpha"
+          context={null}
+          language="zh"
+          isSubmitting={false}
+          onConfirm={vi.fn()}
+          onCancel={() => {
+            onCancel()
+            setOpen(false)
+          }}
+        />
+      ) : null
+    }
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('StopTraderDialog R2 persistent-mount focus return', () => {
+  it('persistent isOpen returns focus to opener A on Escape and opener B on second-open Cancel with exact callback counts', async () => {
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn()
+    function Host() {
+      const [open, setOpen] = useState(false)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            入口A
+          </button>
+          <button type="button" onClick={() => setOpen(true)}>
+            入口B
+          </button>
+          <StopTraderDialog
+            isOpen={open}
+            traderName="Alpha"
+            context={null}
+            language="zh"
+            isSubmitting={false}
+            onConfirm={onConfirm}
+            onCancel={() => {
+              onCancel()
+              setOpen(false)
+            }}
+          />
+        </div>
+      )
+    }
+    render(<Host />)
+    expect(document.activeElement).toBe(document.body)
+    const btnA = screen.getByRole('button', { name: '入口A' })
+    const btnB = screen.getByRole('button', { name: '入口B' })
+    btnA.focus()
+    fireEvent.click(btnA)
+    const dialog1 = await screen.findByTestId('stop-trader-dialog')
+    await waitFor(() =>
+      expect(dialog1.contains(document.activeElement)).toBe(true)
+    )
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(btnA))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    btnB.focus()
+    fireEvent.click(btnB)
+    const dialog2 = await screen.findByTestId('stop-trader-dialog')
+    await waitFor(() =>
+      expect(dialog2.contains(document.activeElement)).toBe(true)
+    )
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(btnB))
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(btnA)
+    await screen.findByTestId('stop-trader-dialog')
+    fireEvent.click(screen.getByRole('button', { name: '确认停止' }))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onCancel).toHaveBeenCalledTimes(2)
+  })
+
+  it('programmatic isOpen false->true->false rerender without unmount or onCancel returns focus to pre-open button', async () => {
+    const onCancel = vi.fn()
+    const view = (open: boolean) => (
+      <div>
+        <button type="button" data-testid="r2-stop-pre">
+          pre
+        </button>
+        <StopTraderDialog
+          isOpen={open}
+          traderName="Alpha"
+          context={null}
+          language="zh"
+          isSubmitting={false}
+          onConfirm={vi.fn()}
+          onCancel={onCancel}
+        />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    const pre = screen.getByTestId('r2-stop-pre')
+    pre.focus()
+    rerender(view(true))
+    const dialog = await screen.findByTestId('stop-trader-dialog')
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    )
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(pre))
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('open with body focus or disconnected opener never throws or leaves focus on a detached node', async () => {
+    const view = (open: boolean) => (
+      <div>
+        <StopTraderDialog
+          isOpen={open}
+          traderName="Alpha"
+          context={null}
+          language="zh"
+          isSubmitting={false}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur()
+    expect(document.activeElement).toBe(document.body)
+    rerender(view(true))
+    await screen.findByTestId('stop-trader-dialog')
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement?.isConnected).toBe(true))
+    expect(document.activeElement?.closest('[role="alertdialog"]')).toBeNull()
+
+    const btn = document.createElement('button')
+    btn.textContent = 'temporary opener'
+    document.body.appendChild(btn)
+    btn.focus()
+    rerender(view(true))
+    await screen.findByTestId('stop-trader-dialog')
+    btn.remove()
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement?.isConnected).toBe(true))
+    expect(document.activeElement).not.toBe(btn)
   })
 })

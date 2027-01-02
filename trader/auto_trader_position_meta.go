@@ -19,17 +19,25 @@ const estimatedTakerFeeRate = 0.0005
 // positionProtectionSnapshot 是本进程最近一次从交易所实际回读到的有效保护快照（R5 / T2）。
 // 页面只展示这份带采集时刻与过期阈值的只读快照，API 请求不再额外访问交易所。
 type positionProtectionSnapshot struct {
-	StopLoss          float64
-	TakeProfit        float64
-	StopLossOrderID   string
-	TakeProfitOrderID string
-	StopLossStatus    string
-	TakeProfitStatus  string
-	Status            types.ProtectionStatus
-	CoverageValid     bool
-	Reason            string
-	CapturedAtMs      int64
-	StaleAfterMs      int64
+	StopLoss                   float64
+	TakeProfit                 float64
+	StopLossOrderID            string
+	TakeProfitOrderID          string
+	StopLossStatus             string
+	TakeProfitStatus           string
+	Status                     types.ProtectionStatus
+	CoverageValid              bool
+	Reason                     string
+	CapturedAtMs               int64
+	StaleAfterMs               int64
+	PositionQuantity           float64
+	StopLossCoveredQuantity    float64
+	TakeProfitCoveredQuantity  float64
+	ObservedStopLossPrice      float64
+	ObservedTakeProfitPrice    float64
+	ObservedStopLossQuantity   float64
+	ObservedTakeProfitQuantity float64
+	Issues                     []types.ProtectionIssue
 }
 
 func (at *AutoTrader) setPositionFirstSeen(key string, ms int64) {
@@ -59,6 +67,18 @@ func (at *AutoTrader) setPositionProtectionSnapshot(key string, snap positionPro
 	}
 	at.protectionSnapshots[key] = snap
 	at.protectionSnapshotMutex.Unlock()
+}
+
+func (s positionProtectionSnapshot) withProtection(p types.PositionProtection) positionProtectionSnapshot {
+	s.PositionQuantity = p.PositionQuantity
+	s.StopLossCoveredQuantity = p.StopLossCoveredQuantity
+	s.TakeProfitCoveredQuantity = p.TakeProfitCoveredQuantity
+	s.ObservedStopLossPrice = p.ObservedStopLossPrice
+	s.ObservedTakeProfitPrice = p.ObservedTakeProfitPrice
+	s.ObservedStopLossQuantity = p.ObservedStopLossQuantity
+	s.ObservedTakeProfitQuantity = p.ObservedTakeProfitQuantity
+	s.Issues = p.Issues
+	return s
 }
 
 func (at *AutoTrader) positionProtectionSnapshot(key string) (positionProtectionSnapshot, bool) {
@@ -103,19 +123,27 @@ func (at *AutoTrader) EffectiveProtectionSnapshots() map[string]types.EffectiveP
 			status = types.ProtectionStatusNotCaptured
 		}
 		out[mapKey] = types.EffectiveProtectionSnapshot{
-			Symbol:            symbol,
-			Side:              side,
-			StopLoss:          snap.StopLoss,
-			TakeProfit:        snap.TakeProfit,
-			StopLossOrderID:   snap.StopLossOrderID,
-			TakeProfitOrderID: snap.TakeProfitOrderID,
-			StopLossStatus:    snap.StopLossStatus,
-			TakeProfitStatus:  snap.TakeProfitStatus,
-			Status:            status,
-			CoverageValid:     snap.CoverageValid,
-			Reason:            snap.Reason,
-			CapturedAtMs:      snap.CapturedAtMs,
-			StaleAfterMs:      staleAfterMs,
+			Symbol:                     symbol,
+			Side:                       side,
+			StopLoss:                   snap.StopLoss,
+			TakeProfit:                 snap.TakeProfit,
+			StopLossOrderID:            snap.StopLossOrderID,
+			TakeProfitOrderID:          snap.TakeProfitOrderID,
+			StopLossStatus:             snap.StopLossStatus,
+			TakeProfitStatus:           snap.TakeProfitStatus,
+			Status:                     status,
+			CoverageValid:              snap.CoverageValid,
+			Reason:                     snap.Reason,
+			CapturedAtMs:               snap.CapturedAtMs,
+			StaleAfterMs:               staleAfterMs,
+			PositionQuantity:           snap.PositionQuantity,
+			StopLossCoveredQuantity:    snap.StopLossCoveredQuantity,
+			TakeProfitCoveredQuantity:  snap.TakeProfitCoveredQuantity,
+			ObservedStopLossPrice:      snap.ObservedStopLossPrice,
+			ObservedTakeProfitPrice:    snap.ObservedTakeProfitPrice,
+			ObservedStopLossQuantity:   snap.ObservedStopLossQuantity,
+			ObservedTakeProfitQuantity: snap.ObservedTakeProfitQuantity,
+			Issues:                     snap.Issues,
 		}
 	}
 	return out

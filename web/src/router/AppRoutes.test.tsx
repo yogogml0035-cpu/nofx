@@ -6,6 +6,10 @@ import { AppRoutes } from './AppRoutes'
 const h = vi.hoisted(() => ({
   user: null as null | { id: string; email: string },
   token: null as null | string,
+  systemConfig: { initialized: true } as { initialized: boolean } | null,
+  configLoading: false,
+  configError: null as string | null,
+  configRefresh: vi.fn(),
 }))
 
 vi.mock('../contexts/AuthContext', () => ({
@@ -22,7 +26,12 @@ vi.mock('../contexts/LanguageContext', () => ({
 }))
 
 vi.mock('../hooks/useSystemConfig', () => ({
-  useSystemConfig: () => ({ config: { initialized: true }, loading: false }),
+  useSystemConfig: () => ({
+    config: h.systemConfig,
+    loading: h.configLoading,
+    error: h.configError,
+    refresh: h.configRefresh,
+  }),
 }))
 
 vi.mock('../lib/api', () => ({ api: {} }))
@@ -87,6 +96,9 @@ describe('AppRoutes shell and unified workspace route behavior', () => {
   beforeEach(() => {
     h.user = null
     h.token = null
+    h.systemConfig = { initialized: true }
+    h.configLoading = false
+    h.configError = null
   })
 
   afterEach(() => {
@@ -122,22 +134,32 @@ describe('AppRoutes shell and unified workspace route behavior', () => {
     expect(screen.getByTestId('route-location')).toHaveTextContent('/workspace')
   })
 
-  it('preserves semantics across /dashboard?trader=..., /competition, and #competition redirects', () => {
+  it('renders 404 at unchanged URL for deleted paths and never maps old hashes', () => {
+    for (const auth of [false, true]) {
+      h.user = auth ? { id: 'u1', email: 'u@example.com' } : null
+      h.token = auth ? 'jwt-token' : null
+      for (const path of ['/dashboard?trader=alpha-1234', '/competition', '/agent', '/data']) {
+        const { unmount } = renderAt(path)
+        expect(screen.getByRole('heading', { name: '404' })).toBeInTheDocument()
+        expect(screen.getByTestId('route-location').textContent).toBe(path)
+        expect(screen.queryByTestId('workspace-page')).toBeNull()
+        unmount()
+      }
+    }
+
+    h.user = null
+    h.token = null
+    const { unmount } = renderAt('/#competition')
+    expect(screen.getByText('Landing page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location').textContent).toBe('/')
+    unmount()
+
     h.user = { id: 'u1', email: 'u@example.com' }
     h.token = 'jwt-token'
-
-    const cases: Array<[string, string]> = [
-      ['/dashboard?trader=alpha-1234', '/workspace?trader=alpha-1234'],
-      ['/competition', '/workspace?view=overview'],
-      ['/#competition', '/workspace?view=overview'],
-    ]
-
-    for (const [from, expected] of cases) {
-      const { unmount } = renderAt(from)
-      expect(screen.getByTestId('workspace-page')).toBeInTheDocument()
-      expect(screen.getByTestId('route-location')).toHaveTextContent(expected)
-      unmount()
-    }
+    renderAt('/#competition')
+    expect(screen.getByTestId('route-location').textContent).toBe(
+      '/workspace?view=overview'
+    )
   })
 
   it('keeps the local 404 page inside the new shell', () => {
@@ -192,5 +214,78 @@ describe('AppRoutes shell and unified workspace route behavior', () => {
         String(url).includes('/api/market')
       )
     ).toBe(false)
+  })
+})
+
+describe('AppRoutes T13 initialization and auth guards', () => {
+  beforeEach(() => {
+    h.user = null
+    h.token = null
+    h.systemConfig = { initialized: true }
+    h.configLoading = false
+    h.configError = null
+  })
+
+  it('redirects signed-in root, login, and setup to overview', () => {
+    h.user = { id: 'u1', email: 'u@example.com' }
+    h.token = 'jwt-token'
+    for (const path of ['/', '/login', '/setup']) {
+      const { unmount } = renderAt(path)
+      expect(screen.getByTestId('route-location').textContent).toBe(
+        '/workspace?view=overview'
+      )
+      expect(screen.queryByText('Login page')).toBeNull()
+      unmount()
+    }
+  })
+
+  it('redirects initialized guest setup to login and keeps register at /register', () => {
+    const { unmount } = renderAt('/setup')
+    expect(screen.getByTestId('route-location').textContent).toBe('/login')
+    expect(screen.getByText('Login page')).toBeInTheDocument()
+    unmount()
+
+    renderAt('/register')
+    expect(screen.getByTestId('route-location').textContent).toBe('/register')
+    expect(screen.getByText('Register page')).toBeInTheDocument()
+  })
+
+  it('renders public FAQ but setup form at /setup and /register when uninitialized', () => {
+    h.systemConfig = { initialized: false }
+    const { unmount: u1 } = renderAt('/faq')
+    expect(screen.getByText('FAQ page')).toBeInTheDocument()
+    expect(screen.queryByText('Setup page')).toBeNull()
+    u1()
+
+    const { unmount: u2 } = renderAt('/faq#about')
+    expect(screen.getByText('FAQ page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location').textContent).toBe('/faq')
+    u2()
+
+    const { unmount: u3 } = renderAt('/setup')
+    expect(screen.getByText('Setup page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location').textContent).toBe('/setup')
+    u3()
+
+    renderAt('/register')
+    expect(screen.getByText('Setup page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location').textContent).toBe('/register')
+  })
+
+  it('never opens setup or hijacks login when system config is unknown or failed', () => {
+    h.systemConfig = null
+    h.configError = 'FETCH_FAILED'
+    const { unmount: u1 } = renderAt('/login')
+    expect(screen.getByText('Login page')).toBeInTheDocument()
+    expect(screen.queryByText('Setup page')).toBeNull()
+    u1()
+
+    const { unmount: u2 } = renderAt('/faq')
+    expect(screen.getByText('FAQ page')).toBeInTheDocument()
+    expect(screen.queryByText('Setup page')).toBeNull()
+    u2()
+
+    renderAt('/settings?tab=models')
+    expect(screen.getByTestId('route-location').textContent).toBe('/login')
   })
 })

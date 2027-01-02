@@ -332,24 +332,32 @@ func (a *Agent) toolQueryTraderEvidence(ctx context.Context, storeUserID, argsJS
 }
 
 type traderProtectionPositionView struct {
-	Symbol            string  `json:"symbol"`
-	Side              string  `json:"side"`
-	Quantity          float64 `json:"quantity,omitempty"`
-	EntryPrice        float64 `json:"entry_price,omitempty"`
-	Leverage          int     `json:"leverage,omitempty"`
-	EntryTime         int64   `json:"entry_time,omitempty"`
-	ProtectionStatus  string  `json:"protection_status"`
-	StopLoss          float64 `json:"stop_loss"`
-	TakeProfit        float64 `json:"take_profit"`
-	StopLossOrderID   string  `json:"stop_loss_order_id,omitempty"`
-	TakeProfitOrderID string  `json:"take_profit_order_id,omitempty"`
-	StopLossStatus    string  `json:"stop_loss_status,omitempty"`
-	TakeProfitStatus  string  `json:"take_profit_status,omitempty"`
-	CoverageValid     bool    `json:"coverage_valid"`
-	Reason            string  `json:"reason,omitempty"`
-	CapturedAtMs      int64   `json:"captured_at_ms,omitempty"`
-	StaleAfterMs      int64   `json:"stale_after_ms,omitempty"`
-	IsStale           bool    `json:"is_stale,omitempty"`
+	Symbol                     string                  `json:"symbol"`
+	Side                       string                  `json:"side"`
+	Quantity                   float64                 `json:"quantity,omitempty"`
+	EntryPrice                 float64                 `json:"entry_price,omitempty"`
+	Leverage                   int                     `json:"leverage,omitempty"`
+	EntryTime                  int64                   `json:"entry_time,omitempty"`
+	ProtectionStatus           string                  `json:"protection_status"`
+	StopLoss                   float64                 `json:"stop_loss"`
+	TakeProfit                 float64                 `json:"take_profit"`
+	StopLossOrderID            string                  `json:"stop_loss_order_id,omitempty"`
+	TakeProfitOrderID          string                  `json:"take_profit_order_id,omitempty"`
+	StopLossStatus             string                  `json:"stop_loss_status,omitempty"`
+	TakeProfitStatus           string                  `json:"take_profit_status,omitempty"`
+	CoverageValid              bool                    `json:"coverage_valid"`
+	Reason                     string                  `json:"reason,omitempty"`
+	CapturedAtMs               int64                   `json:"captured_at_ms,omitempty"`
+	StaleAfterMs               int64                   `json:"stale_after_ms,omitempty"`
+	IsStale                    bool                    `json:"is_stale,omitempty"`
+	PositionQuantity           float64                 `json:"position_quantity"`
+	StopLossCoveredQuantity    float64                 `json:"stop_loss_covered_quantity"`
+	TakeProfitCoveredQuantity  float64                 `json:"take_profit_covered_quantity"`
+	ObservedStopLossPrice      float64                 `json:"observed_stop_loss_price"`
+	ObservedTakeProfitPrice    float64                 `json:"observed_take_profit_price"`
+	ObservedStopLossQuantity   float64                 `json:"observed_stop_loss_quantity"`
+	ObservedTakeProfitQuantity float64                 `json:"observed_take_profit_quantity"`
+	Issues                     []types.ProtectionIssue `json:"issues"`
 }
 
 func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, argsJSON string) string {
@@ -417,6 +425,19 @@ func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, 
 		if snap.CapturedAtMs > 0 && snap.StaleAfterMs > 0 && nowMs-snap.CapturedAtMs > snap.StaleAfterMs {
 			view.IsStale = true
 		}
+		if snap.PositionQuantity > 0 {
+			view.PositionQuantity = snap.PositionQuantity
+		}
+		view.StopLossCoveredQuantity = snap.StopLossCoveredQuantity
+		view.TakeProfitCoveredQuantity = snap.TakeProfitCoveredQuantity
+		view.ObservedStopLossPrice = snap.ObservedStopLossPrice
+		view.ObservedTakeProfitPrice = snap.ObservedTakeProfitPrice
+		view.ObservedStopLossQuantity = snap.ObservedStopLossQuantity
+		view.ObservedTakeProfitQuantity = snap.ObservedTakeProfitQuantity
+		view.Issues = []types.ProtectionIssue{}
+		if snap.Issues != nil {
+			view.Issues = append(view.Issues, snap.Issues...)
+		}
 	}
 
 	for _, pos := range openPositions {
@@ -432,10 +453,12 @@ func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, 
 			Symbol:           sym,
 			Side:             side,
 			Quantity:         pos.Quantity,
+			PositionQuantity: pos.Quantity,
 			EntryPrice:       pos.EntryPrice,
 			Leverage:         pos.Leverage,
 			EntryTime:        pos.EntryTime,
 			ProtectionStatus: string(types.ProtectionStatusNotCaptured),
+			Issues:           []types.ProtectionIssue{{Code: "not_captured", Params: map[string]string{}}},
 		}
 		if snap, ok := snapshots[key]; ok {
 			applySnapshot(&view, snap)
@@ -455,6 +478,7 @@ func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, 
 			Symbol:           sym,
 			Side:             side,
 			ProtectionStatus: string(types.ProtectionStatusNotCaptured),
+			Issues:           []types.ProtectionIssue{},
 		}
 		applySnapshot(&view, snap)
 		positions = append(positions, view)
@@ -491,6 +515,18 @@ func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, 
 	}
 	if traderCfg.LastStoppedAt != nil {
 		payload["last_stopped_at"] = traderCfg.LastStoppedAt.UTC()
+	}
+	accountKey := ""
+	if ex, exErr := a.store.Exchange().GetByID(traderCfg.UserID, traderCfg.ExchangeID); exErr == nil && ex != nil {
+		accountKey = strings.TrimSpace(ex.AccountKey)
+	}
+	ps := manager.BuildTraderProtectionRuntime(a.store, a.traderManager, traderCfg, accountKey, len(openPositions), isRunning, nowMs, true)
+	fields := ps.Fields()
+	for _, k := range []string{"safe_mode", "safe_mode_reason", "open_blocked", "open_block_reason"} {
+		delete(fields, k)
+	}
+	for k, v := range fields {
+		payload[k] = v
 	}
 
 	out, err := json.Marshal(payload)

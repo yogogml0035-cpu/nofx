@@ -46,7 +46,7 @@ func restoredRunner(t *testing.T, env *authorityEnv, tm *TraderManager, id strin
 // its mark, and sends no close to the exchange.
 func TestStopTraderWritesIntentEpochAndOperationAndClosesNothing(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	row, _ := restoredRunner(t, env, tm, "trader-stop", 58000903)
 	instance, err := tm.GetTrader("trader-stop")
 	require.NoError(t, err)
@@ -88,7 +88,7 @@ func TestStopTraderWritesIntentEpochAndOperationAndClosesNothing(t *testing.T) {
 // effect; a stop that names an older batch leaves the running batch alone.
 func TestStopTraderIsIdempotentAndRefusesAStaleBatch(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	row, _ := restoredRunner(t, env, tm, "trader-idem", 58000904)
 
 	first, err := tm.StopTrader(env.st, authorityUser, "trader-idem", StopRequest{OperationID: "op-same", ExpectedRunID: row.RunID})
@@ -128,7 +128,7 @@ func TestStopTraderIsIdempotentAndRefusesAStaleBatch(t *testing.T) {
 // mark stays on the volume and the instance can no longer write.
 func TestStopTraderReturnsPendingWhenTheDBFails(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	row, _ := restoredRunner(t, env, tm, "trader-pending", 58000905)
 	instance, err := tm.GetTrader("trader-pending")
 	require.NoError(t, err)
@@ -168,7 +168,7 @@ func TestStopTraderReturnsPendingWhenTheDBFails(t *testing.T) {
 // result is severe and no fact claims the stop took effect.
 func TestStopTraderReturnsSevereWhenMarkAndDBBothFail(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	row, _ := restoredRunner(t, env, tm, "trader-severe", 58000906)
 	require.NoError(t, env.st.GormDB().Exec(`CREATE TRIGGER stop_op_insert_fail BEFORE INSERT ON stop_operations
 		BEGIN SELECT RAISE(ABORT, 'injected stop failure'); END`).Error)
@@ -202,7 +202,7 @@ func TestRestoreRefusesAnUnconfirmedStopMark(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	assertNotRunning(t, tm, "trader-mark")
 	marked, err := env.st.Trader().GetByID("trader-mark")
@@ -224,7 +224,7 @@ func TestRestoreRefusesAnUnconfirmedStopMark(t *testing.T) {
 	// The stop intent is confirmed in the database: the next load clears the
 	// mark and never restores a stopped trader.
 	require.NoError(t, env.st.Trader().MarkStopped(authorityUser, "trader-mark", store.TraderStopReasonManual))
-	tm2 := NewTraderManager()
+	tm2 := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm2.LoadUserTradersFromStore(env.st, authorityUser))
 	assertNotRunning(t, tm2, "trader-mark")
 	marks, err = store.ListStopPending(key)
@@ -233,7 +233,7 @@ func TestRestoreRefusesAnUnconfirmedStopMark(t *testing.T) {
 
 	// A later explicit batch supersedes nothing old: the restore runs again.
 	require.NoError(t, env.st.Trader().MarkStarted(authorityUser, "trader-mark"))
-	tm3 := NewTraderManager()
+	tm3 := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm3.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, tm3, "trader-mark")
 }
@@ -241,7 +241,7 @@ func TestRestoreRefusesAnUnconfirmedStopMark(t *testing.T) {
 // AC-14: the stop never waits on an exchange read or a model response.
 func TestStopTraderDoesNotWaitOnTheExchange(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	row, _ := restoredRunner(t, env, tm, "trader-fast", 58000908)
 	// Any positions read now blocks until release; the stop itself must not
 	// perform one (the keeper it starts may block on it).
@@ -290,7 +290,7 @@ func (s *keeperProbeStub) callCount() int {
 // the detached instance's protection keeper reconciling.
 func TestModelDisableKeepsTheProtectionKeeper(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	restoredRunner(t, env, tm, "trader-model", 58000929)
 	stub := &keeperProbeStub{}
 	tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) { return stub, nil })
@@ -305,7 +305,6 @@ func TestModelDisableKeepsTheProtectionKeeper(t *testing.T) {
 	assert.Equal(t, store.TraderDesiredStopped, row.DesiredState, "the model deny takes the decision authority")
 	require.Eventually(t, func() bool { return stub.callCount() >= 1 }, 2*time.Second, 5*time.Millisecond,
 		"the detached instance keeps its protection and reconciliation keeper")
-	t.Cleanup(func() { tm.StopAll() })
 }
 
 type keeperCriticalStub struct {
@@ -362,7 +361,7 @@ func (s *keeperCriticalStub) count() int {
 // is_running=false) and are stopped cleanly by StopAll.
 func TestDetachedKeeperSurfacedInWorkspaceSummaryAndStoppedByStopAll(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	env.fake.SetPositions("key-trader-dk", []gatefake.Position{
 		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
 	})
@@ -370,7 +369,6 @@ func TestDetachedKeeperSurfacedInWorkspaceSummaryAndStoppedByStopAll(t *testing.
 		{"id": 9101, "status": "open", "order_type": "close-long-position", "trigger": map[string]interface{}{"price": "49000", "rule": 2}, "initial": map[string]interface{}{"contract": "BTC_USDT", "size": 0, "price": "0", "tif": "ioc", "auto_size": "close_long", "reduce_only": true}},
 	})
 	restoredRunner(t, env, tm, "trader-dk", 58000930)
-	t.Cleanup(func() { tm.StopAll() })
 	// Seed an own open position matching the exchange position so the initial
 	// sync keeps it open and the detached keeper monitors it.
 	require.NoError(t, env.st.GormDB().Create(&store.TraderPosition{
@@ -428,7 +426,7 @@ func TestRestoreRefusesUnverifiedExchangeStopMark(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	assertNotRunning(t, tm, "trader-unv")
 	marked, err := env.st.Trader().GetByID("trader-unv")
@@ -438,7 +436,7 @@ func TestRestoreRefusesUnverifiedExchangeStopMark(t *testing.T) {
 
 	// Once stopped intent is confirmed, reconcile clears the unverified mark.
 	require.NoError(t, env.st.Trader().MarkStopped(authorityUser, "trader-unv", store.TraderStopReasonManual))
-	tm2 := NewTraderManager()
+	tm2 := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm2.LoadUserTradersFromStore(env.st, authorityUser))
 	marks, err := store.ListStopPending("unverified-" + ex.ID)
 	require.NoError(t, err)
@@ -449,7 +447,7 @@ func TestRestoreRefusesUnverifiedExchangeStopMark(t *testing.T) {
 // reading the trader row and freezing must never freeze or drop the new batch.
 func TestStopTraderStaleBatchRaceLeavesNewAuthorityIntact(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	row, auth := restoredRunner(t, env, tm, "trader-race", 58000932)
 	t.Cleanup(func() { tm.RemoveTrader("trader-race") })
 
@@ -553,8 +551,7 @@ func TestStopTraderGridInvokesCancelGridForStop(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, env.st.Trader().MarkStartedAdopted(authorityUser, "trader-grid-stop",
 		store.RunStrategyRef{ID: "strat-grid-stop", Version: snapshot.Version}))
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, tm, "trader-grid-stop")
 	row, err := env.st.Trader().GetByID("trader-grid-stop")
@@ -630,8 +627,7 @@ func probeFlockHeld(t *testing.T, lockDir, accountKey string) bool {
 
 func TestDropFrozenAuthorityKeepsFlockWhenMarkNotWrittenOrRunning(t *testing.T) {
 	env := newAuthorityEnv(t)
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	row, auth := restoredRunner(t, env, tm, "trader-h4-drop", 58000981)
 	key := env.key("58000981")
 	lockDir := os.Getenv("NOFX_EXECUTION_LOCK_DIR")
@@ -661,8 +657,7 @@ func TestAcquireAndStartHandoverSetAccountKeyStopKeeperAndRollbackOnRecordOwnerF
 		require.NoError(t, env.st.Exchange().SetAccountKey(authorityUser, ex.ID, key, time.Now()))
 		env.addTrader("trader-old", ex.ID, false)
 		env.addTrader("trader-new", ex.ID, false)
-		tm := NewTraderManager()
-		t.Cleanup(tm.StopAll)
+		tm := newStoppedOnCleanupManager(t)
 		tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) {
 			return &gridStopCancelStub{}, nil
 		})
@@ -699,8 +694,7 @@ func TestAcquireAndStartHandoverSetAccountKeyStopKeeperAndRollbackOnRecordOwnerF
 		require.NoError(t, env.st.Exchange().SetAccountKey(authorityUser, ex.ID, key, time.Now()))
 		env.addTrader("trader-ho-old", ex.ID, false)
 		env.addTrader("trader-ho-new", ex.ID, false)
-		tm := NewTraderManager()
-		t.Cleanup(tm.StopAll)
+		tm := newStoppedOnCleanupManager(t)
 		tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) {
 			return &gridStopCancelStub{}, nil
 		})
@@ -751,8 +745,7 @@ func TestRevokeAuthoritySerializedWithAcquireExecution(t *testing.T) {
 	lockDir := os.Getenv("NOFX_EXECUTION_LOCK_DIR")
 	env.addTrader("trader-r1", ex.ID, false)
 	env.addTrader("trader-r2", ex.ID, false)
-	tm := NewTraderManager()
-	t.Cleanup(tm.StopAll)
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	cfg1, _ := env.st.Trader().GetByID("trader-r1")
 	cfg2, _ := env.st.Trader().GetByID("trader-r2")

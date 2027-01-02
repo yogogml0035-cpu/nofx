@@ -29,6 +29,34 @@ describe('translation completeness', () => {
   it('does not ship the removed Indonesian dictionary', () => {
     expect('id' in translations).toBe(false)
   })
+
+  it('removes the 11 verified zero-reference legacy leaf keys in both languages', () => {
+    const removedPaths = [
+      'marketContext.title',
+      'marketContext.desc',
+      'marketContext.overviewLabel',
+      'marketContext.overviewDesc',
+      'marketContext.fearGreedLabel',
+      'marketContext.fearGreedDesc',
+      'marketContext.newsSentimentLabel',
+      'marketContext.newsSentimentDesc',
+      'loginButton',
+      'registerButton',
+      'agentChat.disclaimer',
+    ]
+    for (const language of ['en', 'zh'] as const) {
+      const dict = translations[language] as unknown as Record<string, unknown>
+      for (const path of removedPaths) {
+        const value = path.split('.').reduce<unknown>((acc, key) => (
+          acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[key] : undefined
+        ), dict)
+        expect(value, `${language}.${path}`).toBeUndefined()
+      }
+      const nested = dict.loginRequired as Record<string, string>
+      expect(nested.loginButton).toBe(language === 'en' ? 'Sign in' : '登录')
+      expect(nested.registerButton).toBe(language === 'en' ? 'Create account' : '注册')
+    }
+  })
 })
 
 describe('model capability i18n', () => {

@@ -54,7 +54,7 @@ func TestRestoreKeepsTheAdoptedSnapshotAfterSave(t *testing.T) {
 	adoptedTrader(t, env, "trader-a", ex.ID)
 	require.Equal(t, int64(2), setStrategyCoins(t, env, "ETHUSDT"))
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	candidates, err := tm.loadUserTraders(env.st, authorityUser, "")
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
@@ -73,7 +73,7 @@ func TestExplicitAdoptUsesTheLastSavedVersion(t *testing.T) {
 	require.Equal(t, int64(2), setStrategyCoins(t, env, "ETHUSDT"))
 	require.Equal(t, int64(3), setStrategyCoins(t, env, "SOLUSDT"))
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	candidates, err := tm.loadUserTraders(env.st, authorityUser, "")
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
@@ -105,7 +105,7 @@ func TestRestoreWithoutAnAdoptedVersionIsRestricted(t *testing.T) {
 	}))
 	setStrategyCoins(t, env, "ETHUSDT")
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	_, err := tm.GetTrader("trader-legacy")
 	require.Error(t, err, "an unproven runner gets no instance")
@@ -177,7 +177,7 @@ func TestRestoreGateChecksTheAdoptedSnapshot(t *testing.T) {
 	}, nil, 0, "")
 	require.True(t, gate.Blocked, "the pending save must overflow the shrunk model")
 
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	candidates, err := tm.loadUserTraders(env.st, authorityUser, "")
 	require.NoError(t, err)
 	require.Len(t, candidates, 1, "the adopted version still fits; the pending save is not gated here")

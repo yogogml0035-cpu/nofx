@@ -67,89 +67,108 @@ type WorkspaceAccountCoverage struct {
 }
 
 type WorkspaceTraderSummary struct {
-	TraderID               string                  `json:"trader_id"`
-	TraderName             string                  `json:"trader_name"`
-	IsRunning              bool                    `json:"is_running"`
-	DesiredState           string                  `json:"desired_state,omitempty"`
-	RuntimeStatus          string                  `json:"runtime_status,omitempty"`
-	Reason                 string                  `json:"reason,omitempty"`
-	RestrictedImpact       string                  `json:"restricted_impact,omitempty"`
-	ProtectionMonitorState string                  `json:"protection_monitor_state,omitempty"`
-	AIModel                string                  `json:"ai_model"`
-	ExchangeID             string                  `json:"exchange_id"`
-	ExchangeName           string                  `json:"exchange_name"`
-	SharedAccount          bool                    `json:"shared_account"`
-	StrategyID             string                  `json:"strategy_id"`
-	StrategyName           string                  `json:"strategy_name"`
-	Present                bool                    `json:"present"`
-	AmountKnown            bool                    `json:"amount_known"`
-	State                  string                  `json:"state"`
-	Net                    *string                 `json:"net"`
-	KnownSubtotal          string                  `json:"known_subtotal"`
-	Complete               bool                    `json:"complete"`
-	PendingReview          bool                    `json:"pending_review"`
-	Gaps                   []store.ContributionGap `json:"gaps"`
-	Return                 *float64                `json:"return,omitempty"`
-	PositionCount          int                     `json:"position_count"`
-	SafeMode               bool                    `json:"safe_mode"`
-	SafeModeReason         string                  `json:"safe_mode_reason,omitempty"`
-	ProtectionAlertLevel   string                  `json:"protection_alert_level,omitempty"`
-	ProtectionAlertMessage string                  `json:"protection_alert_message,omitempty"`
-	OpenBlocked            bool                    `json:"open_blocked"`
-	OpenBlockReason        string                  `json:"open_block_reason,omitempty"`
+	TraderID                     string                  `json:"trader_id"`
+	TraderName                   string                  `json:"trader_name"`
+	IsRunning                    bool                    `json:"is_running"`
+	DesiredState                 string                  `json:"desired_state,omitempty"`
+	RuntimeStatus                string                  `json:"runtime_status,omitempty"`
+	Reason                       string                  `json:"reason,omitempty"`
+	RestrictedImpact             string                  `json:"restricted_impact,omitempty"`
+	ProtectionMonitorState       string                  `json:"protection_monitor_state,omitempty"`
+	AIModel                      string                  `json:"ai_model"`
+	ExchangeID                   string                  `json:"exchange_id"`
+	ExchangeName                 string                  `json:"exchange_name"`
+	SharedAccount                bool                    `json:"shared_account"`
+	StrategyID                   string                  `json:"strategy_id"`
+	StrategyName                 string                  `json:"strategy_name"`
+	Present                      bool                    `json:"present"`
+	AmountKnown                  bool                    `json:"amount_known"`
+	State                        string                  `json:"state"`
+	Net                          *string                 `json:"net"`
+	KnownSubtotal                string                  `json:"known_subtotal"`
+	Complete                     bool                    `json:"complete"`
+	PendingReview                bool                    `json:"pending_review"`
+	Gaps                         []store.ContributionGap `json:"gaps"`
+	Return                       *float64                `json:"return,omitempty"`
+	PositionCount                int                     `json:"position_count"`
+	SafeMode                     bool                    `json:"safe_mode"`
+	SafeModeReason               string                  `json:"safe_mode_reason,omitempty"`
+	ProtectionAlertLevel         string                  `json:"protection_alert_level,omitempty"`
+	ProtectionAlertMessage       string                  `json:"protection_alert_message,omitempty"`
+	OpenBlocked                  bool                    `json:"open_blocked"`
+	OpenBlockReason              string                  `json:"open_block_reason,omitempty"`
+	InstanceGeneration           uint64                  `json:"instance_generation,omitempty"`
+	KeeperState                  string                  `json:"keeper_state,omitempty"`
+	KeeperCheckedAtMs            int64                   `json:"keeper_checked_at_ms,omitempty"`
+	CheckInterval                int64                   `json:"check_interval,omitempty"`
+	KeeperReason                 string                  `json:"keeper_reason,omitempty"`
+	PositionSnapshotKnown        bool                    `json:"position_snapshot_known"`
+	PendingIntents               int64                   `json:"pending_intents"`
+	PendingStopOps               int64                   `json:"pending_stop_ops"`
+	ActiveProtectionReplacements int64                   `json:"active_protection_replacements"`
+	QuietStopped                 bool                    `json:"quiet_stopped"`
+	AlertReasons                 []types.ProtectionIssue `json:"alert_reasons"`
 }
 
 type WorkspacePositionSummary struct {
-	LifecycleID             string  `json:"lifecycle_id,omitempty"`
-	AccountKey              string  `json:"account_key,omitempty"`
-	TraderID                string  `json:"trader_id"`
-	TraderName              string  `json:"trader_name"`
-	ExchangeID              string  `json:"exchange_id,omitempty"`
-	ExchangeName            string  `json:"exchange_name,omitempty"`
-	SharedAccount           bool    `json:"shared_account"`
-	ManagementStatus        string  `json:"management_status"`
-	Manual                  bool    `json:"manual"`
-	Pending                 bool    `json:"pending"`
-	Origin                  string  `json:"origin,omitempty"`
-	Symbol                  string  `json:"symbol"`
-	Side                    string  `json:"side"`
-	Quantity                float64 `json:"quantity"`
-	EntryPrice              float64 `json:"entry_price"`
-	Leverage                int     `json:"leverage"`
-	EntryTime               int64   `json:"entry_time"`
-	ProtectionStatus        string  `json:"protection_status"`
-	ProtectionCoverageValid bool    `json:"protection_coverage_valid"`
-	ProtectionCapturedAtMs  int64   `json:"protection_captured_at_ms,omitempty"`
-	ProtectionStaleAfterMs  int64   `json:"protection_stale_after_ms,omitempty"`
-	ProtectionReason        string  `json:"protection_reason,omitempty"`
-	StopLoss                float64 `json:"stop_loss"`
-	TakeProfit              float64 `json:"take_profit"`
-	EntryReason             string  `json:"entry_reason,omitempty"`
-	Invalidation            string  `json:"invalidation,omitempty"`
+	LifecycleID                string                  `json:"lifecycle_id,omitempty"`
+	AccountKey                 string                  `json:"account_key,omitempty"`
+	TraderID                   string                  `json:"trader_id"`
+	TraderName                 string                  `json:"trader_name"`
+	ExchangeID                 string                  `json:"exchange_id,omitempty"`
+	ExchangeName               string                  `json:"exchange_name,omitempty"`
+	SharedAccount              bool                    `json:"shared_account"`
+	ManagementStatus           string                  `json:"management_status"`
+	Manual                     bool                    `json:"manual"`
+	Pending                    bool                    `json:"pending"`
+	Origin                     string                  `json:"origin,omitempty"`
+	Symbol                     string                  `json:"symbol"`
+	Side                       string                  `json:"side"`
+	Quantity                   float64                 `json:"quantity"`
+	EntryPrice                 float64                 `json:"entry_price"`
+	Leverage                   int                     `json:"leverage"`
+	EntryTime                  int64                   `json:"entry_time"`
+	ProtectionStatus           string                  `json:"protection_status"`
+	ProtectionCoverageValid    bool                    `json:"protection_coverage_valid"`
+	ProtectionCapturedAtMs     int64                   `json:"protection_captured_at_ms,omitempty"`
+	ProtectionStaleAfterMs     int64                   `json:"protection_stale_after_ms,omitempty"`
+	ProtectionReason           string                  `json:"protection_reason,omitempty"`
+	StopLoss                   float64                 `json:"stop_loss"`
+	TakeProfit                 float64                 `json:"take_profit"`
+	EntryReason                string                  `json:"entry_reason,omitempty"`
+	Invalidation               string                  `json:"invalidation,omitempty"`
+	PositionQuantity           float64                 `json:"position_quantity"`
+	StopLossCoveredQuantity    float64                 `json:"stop_loss_covered_quantity"`
+	TakeProfitCoveredQuantity  float64                 `json:"take_profit_covered_quantity"`
+	ObservedStopLossPrice      float64                 `json:"observed_stop_loss_price"`
+	ObservedTakeProfitPrice    float64                 `json:"observed_take_profit_price"`
+	ObservedStopLossQuantity   float64                 `json:"observed_stop_loss_quantity"`
+	ObservedTakeProfitQuantity float64                 `json:"observed_take_profit_quantity"`
+	Issues                     []types.ProtectionIssue `json:"issues"`
 }
 
 type WorkspaceSummary struct {
-	From                 string                           `json:"from"`
-	To                   string                           `json:"to"`
-	Hours                int                              `json:"hours"`
-	Revision             int64                            `json:"revision"`
-	AccountCoverage      WorkspaceAccountCoverage         `json:"account_coverage"`
-	AccountCount         int                              `json:"account_count"`
-	TotalEquity          float64                          `json:"total_equity"`
-	TotalPnL             float64                          `json:"total_pnl"`
-	EquityAvailable      bool                             `json:"equity_available"`
-	TraderContribution   WorkspaceContributionAmount      `json:"trader_contribution"`
-	KnownUnattributed    WorkspaceContributionAmount      `json:"known_unattributed"`
-	ManualOnly           WorkspaceContributionAmount      `json:"manual_only"`
-	ManualIndependent    WorkspaceContributionAmount      `json:"manual_independent"`
-	Completeness         WorkspaceCompleteness            `json:"completeness"`
-	Conservation         []store.ContributionConservation `json:"conservation"`
-	Traders              []WorkspaceTraderSummary         `json:"traders"`
-	RunningCount         int                              `json:"running_count"`
-	TotalPositions       int                              `json:"total_positions"`
-	ManagedPositionCount int                              `json:"managed_position_count"`
-	ManualPositionCount  int                              `json:"manual_position_count"`
-	PendingPositionCount int                              `json:"pending_position_count"`
+	From                    string                           `json:"from"`
+	To                      string                           `json:"to"`
+	Hours                   int                              `json:"hours"`
+	Revision                int64                            `json:"revision"`
+	AccountCoverage         WorkspaceAccountCoverage         `json:"account_coverage"`
+	AccountCount            int                              `json:"account_count"`
+	TotalEquity             float64                          `json:"total_equity"`
+	TotalPnL                float64                          `json:"total_pnl"`
+	EquityAvailable         bool                             `json:"equity_available"`
+	TraderContribution      WorkspaceContributionAmount      `json:"trader_contribution"`
+	KnownUnattributed       WorkspaceContributionAmount      `json:"known_unattributed"`
+	ManualOnly              WorkspaceContributionAmount      `json:"manual_only"`
+	ManualIndependent       WorkspaceContributionAmount      `json:"manual_independent"`
+	Completeness            WorkspaceCompleteness            `json:"completeness"`
+	Conservation            []store.ContributionConservation `json:"conservation"`
+	Traders                 []WorkspaceTraderSummary         `json:"traders"`
+	RunningCount            int                              `json:"running_count"`
+	TotalPositions          int                              `json:"total_positions"`
+	ManagedPositionCount    int                              `json:"managed_position_count"`
+	ManualPositionCount     int                              `json:"manual_position_count"`
+	PendingPositionCount    int                              `json:"pending_position_count"`
 	AlertCount              int                              `json:"alert_count"`
 	RecoveryAttentionNeeded bool                             `json:"recovery_attention_needed"`
 	Positions               []WorkspacePositionSummary       `json:"positions"`
@@ -624,37 +643,35 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 		item.PendingReview = amount.PendingReview
 		item.Gaps = amount.Gaps
 
-		if rt, ok := tm.LookupWorkspaceRuntime(trader.ID); ok {
-			if status := rt.GetStatus(); status != nil {
-				if running, ok := status["is_running"].(bool); ok {
-					item.IsRunning = running
+		if tm != nil {
+			if rt, ok := tm.LookupWorkspaceRuntime(trader.ID); ok && rt != nil {
+				if status := rt.GetStatus(); status != nil {
+					if running, ok := status["is_running"].(bool); ok {
+						item.IsRunning = running
+					}
 				}
 			}
-			item.SafeMode, item.SafeModeReason = rt.IsSafeMode()
-			health := rt.ProtectionMonitorHealth()
-			if health.State != "" {
-				item.ProtectionMonitorState = health.State
-			} else {
-				item.ProtectionMonitorState = "unknown"
+			accountKey := ""
+			if ex := model.exchangeByID[trader.ExchangeID]; ex != nil {
+				accountKey = strings.TrimSpace(ex.AccountKey)
 			}
-			item.ProtectionAlertLevel = health.AlertLevel
-			item.ProtectionAlertMessage = health.AlertMessage
-			item.OpenBlocked = health.OpenBlocked
-			item.OpenBlockReason = health.OpenBlockReason
+			BuildTraderProtectionRuntime(st, tm, trader, accountKey, item.PositionCount, item.IsRunning, tm.nowMs(), true).applyToSummary(&item)
 		} else {
-			// Distinguish intentionally unmonitored (stopped, no open positions)
-			// from unknown (running/recovering/restricted/failed or holding open positions without live runtime).
-			if item.PositionCount == 0 &&
-				(item.DesiredState == store.TraderDesiredStopped || item.DesiredState == "") &&
-				(item.RuntimeStatus == store.TraderRuntimeStopped || item.RuntimeStatus == "") {
-				item.ProtectionMonitorState = "unmonitored"
-			} else {
-				item.ProtectionMonitorState = "unknown"
-			}
+			item.ProtectionMonitorState = "unknown"
+			item.AlertReasons = []types.ProtectionIssue{}
 		}
 
 		if item.RuntimeStatus == store.TraderRuntimeRunning {
 			summary.RunningCount++
+		}
+		if tm != nil {
+			if kt, ok := tm.keeperTelemetryAt(trader.ID, tm.nowMs()); ok {
+				item.InstanceGeneration = kt.InstanceGeneration
+				item.KeeperState = kt.KeeperState
+				item.KeeperCheckedAtMs = kt.KeeperCheckedAtMs
+				item.CheckInterval = kt.CheckInterval
+				item.KeeperReason = kt.KeeperReason
+			}
 		}
 		if item.SafeMode || item.OpenBlocked || item.ProtectionAlertLevel != "" {
 			summary.AlertCount++
@@ -1156,8 +1173,13 @@ func bucketDisplayFallback(bucket *workspaceAccountBucket) string {
 }
 
 func applyWorkspaceProtection(tm *TraderManager, traderID string, entry *WorkspacePositionSummary) {
+	if entry == nil {
+		return
+	}
 	entry.ProtectionStatus = string(types.ProtectionStatusNotCaptured)
-	if entry == nil || tm == nil || traderID == "" {
+	entry.PositionQuantity = entry.Quantity
+	entry.Issues = []types.ProtectionIssue{}
+	if tm == nil || traderID == "" {
 		return
 	}
 	runtime, ok := tm.LookupWorkspaceRuntime(traderID)
@@ -1181,6 +1203,18 @@ func applyWorkspaceProtection(tm *TraderManager, traderID string, entry *Workspa
 	entry.ProtectionCapturedAtMs = snap.CapturedAtMs
 	entry.ProtectionStaleAfterMs = snap.StaleAfterMs
 	entry.ProtectionReason = snap.Reason
+	if snap.PositionQuantity > 0 {
+		entry.PositionQuantity = snap.PositionQuantity
+	}
+	entry.StopLossCoveredQuantity = snap.StopLossCoveredQuantity
+	entry.TakeProfitCoveredQuantity = snap.TakeProfitCoveredQuantity
+	entry.ObservedStopLossPrice = snap.ObservedStopLossPrice
+	entry.ObservedTakeProfitPrice = snap.ObservedTakeProfitPrice
+	entry.ObservedStopLossQuantity = snap.ObservedStopLossQuantity
+	entry.ObservedTakeProfitQuantity = snap.ObservedTakeProfitQuantity
+	if snap.Issues != nil {
+		entry.Issues = snap.Issues
+	}
 }
 
 type WorkspaceContributionPoint struct {

@@ -29,6 +29,10 @@ func NewMemory(llm mcp.AIClient) *Memory {
 	return &Memory{llm: llm}
 }
 
+func (m *Memory) SetLLM(llm mcp.AIClient) {
+	m.llm = llm
+}
+
 // Add appends a message and triggers compaction if threshold exceeded
 func (m *Memory) Add(role, content string) {
 	m.ShortTerm = append(m.ShortTerm, Message{Role: role, Content: content})

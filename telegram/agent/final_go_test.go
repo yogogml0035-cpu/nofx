@@ -233,12 +233,12 @@ func TestTelegramFinalizeExecutingSucceedsWithCancelledContext(t *testing.T) {
 		DesiredState: store.TraderDesiredRunning, RuntimeStatus: store.TraderRuntimeRunning, IsRunning: true, RunID: 3,
 	}))
 
-	var cancelFn context.CancelFunc
+	requestArrived := make(chan struct{})
+	cancelSent := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/traders/tr-n5/stop" {
-			if cancelFn != nil {
-				cancelFn()
-			}
+			close(requestArrived)
+			<-cancelSent
 			_, _ = w.Write([]byte(`{"operation_id":"op-n5","status":"succeeded","intent_written":true,"authority_revoked":true}`))
 			return
 		}
@@ -252,11 +252,20 @@ func TestTelegramFinalizeExecutingSucceedsWithCancelledContext(t *testing.T) {
 	a := New(port, "bot-token-test", "user-a", nil, testPrompt)
 	a.st = st
 	a.chatID = 1001
+	a.SetBotSelfID(testBotSelfID)
 	a.permCheck = func(string, int64, string) (bool, string) { return true, "" }
 
 	trRow, err := st.Trader().GetByID("tr-n5")
 	require.NoError(t, err)
 	binding, err := a.captureBinding()
+	require.NoError(t, err)
+	_, _, err = st.AgentTask().CreateTask(context.Background(), store.CreateAgentTaskRequest{
+		ID: "task_n5", UserID: "user-a", Channel: ChannelTelegram, SessionGeneration: 0,
+		RequestID: "req-task-n5", RequestDigest: "d-task-n5", Role: store.AgentTaskRoleAssistant,
+		InputJSON: `{"message":"stop"}`, Deadline: time.Now().Add(store.AgentTaskTimeout).UTC(),
+	})
+	require.NoError(t, err)
+	_, err = st.AgentTask().MarkRunning(context.Background(), "task_n5")
 	require.NoError(t, err)
 	card, err := a.persistProposal(context.Background(), "task_n5", binding, proposalDraftInput{
 		ObjectType:    "trader",
@@ -264,19 +273,22 @@ func TestTelegramFinalizeExecutingSucceedsWithCancelledContext(t *testing.T) {
 		ObjectVersion: traderVersion(trRow),
 		ActionKind:    nofxiagent.ProposalActionTraderStop,
 		ToolName:      "draft_trader_action",
-		Title:         "Stop N5",
-		Summary:       "Stop N5",
-		Options:       []nofxiagent.ProposalOption{{Key: nofxiagent.ProposalOptionConfirm, Label: "Confirm", Style: "primary"}},
+		TargetName:    "N5",
+		Options:       []nofxiagent.ProposalOption{{Key: nofxiagent.ProposalOptionConfirm, Style: "primary"}},
 		Risk:          "high",
-		Lang:          "en",
 		Payload:       map[string]any{"action": "stop", "trader_id": "tr-n5"},
 		ExpiresAt:     time.Now().UTC().Add(5 * time.Minute),
 	})
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancelFn = cancel
-	_, confirmErr := a.ConfirmProposal(ctx, "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "en")
+	go func() {
+		<-requestArrived
+		// Deterministically cancel while the backend round-trip is parked, before response bytes are sent.
+		cancel()
+		close(cancelSent)
+	}()
+	_, confirmErr := a.ConfirmProposal(ctx, "user-a", 1001, card.ProposalID, nofxiagent.ProposalOptionConfirm, "", "en", tgTestAuth(st, 1001, card.ProposalID))
 	require.Error(t, confirmErr)
 
 	row, getErr := st.ActionProposal().GetForUser(context.Background(), "user-a", card.ProposalID)

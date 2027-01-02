@@ -73,37 +73,45 @@ export function WebCryptoEnvironmentCheck({
 
   const isCompact = variant === 'compact'
   const containerClass = isCompact
-    ? 'p-3 rounded-sm border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter space-y-3'
-    : 'p-4 rounded-sm border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter space-y-4'
+    ? 'space-y-2 rounded-md border border-border bg-card p-3 text-card-foreground'
+    : 'space-y-3 rounded-md border border-border bg-card p-4 text-card-foreground'
 
-  const descriptionColor = isCompact ? '#707e92' : '#707e92'
-  const showInfo = status !== 'idle'
-
+  const isWarning = status === 'insecure' || status === 'unsupported'
   const statusRendererMap: Record<WebCryptoCheckStatus, () => ReactNode> = {
     secure: () => (
-      <div className="flex items-start gap-2 text-nofx-success text-xs">
-        <ShieldCheck className="w-4 h-4 shrink-0" />
+      <div className="flex items-start gap-2 text-xs text-foreground">
+        <ShieldCheck
+          className="h-4 w-4 shrink-0 text-success"
+          aria-hidden="true"
+        />
         <div>
           <div className="font-semibold">
             {t('environmentCheck.secureTitle', language)}
           </div>
-          <div>{t('environmentCheck.secureDesc', language)}</div>
+          <div className="text-muted-foreground">
+            {t('environmentCheck.secureDesc', language)}
+          </div>
         </div>
       </div>
     ),
     insecure: () => (
-      <div className="text-xs" style={{ color: '#F59E0B' }}>
-        <div className="flex items-start gap-2 mb-1">
-          <ShieldAlert className="w-4 h-4 shrink-0" />
+      <div className="text-xs text-foreground">
+        <div className="mb-1 flex items-start gap-2">
+          <ShieldAlert
+            className="h-4 w-4 shrink-0 text-destructive"
+            aria-hidden="true"
+          />
           <div className="font-semibold">
             {t('environmentCheck.insecureTitle', language)}
           </div>
         </div>
-        <div>{t('environmentCheck.insecureDesc', language)}</div>
+        <div className="text-muted-foreground">
+          {t('environmentCheck.insecureDesc', language)}
+        </div>
         <div className="mt-2 font-semibold">
           {t('environmentCheck.tipsTitle', language)}
         </div>
-        <ul className="list-disc pl-5 space-y-1 mt-1">
+        <ul className="mt-1 list-disc space-y-1 pl-5">
           <li>{t('environmentCheck.tipHTTPS', language)}</li>
           <li>{t('environmentCheck.tipLocalhost', language)}</li>
           <li>{t('environmentCheck.tipIframe', language)}</li>
@@ -111,33 +119,40 @@ export function WebCryptoEnvironmentCheck({
       </div>
     ),
     unsupported: () => (
-      <div className="text-xs" style={{ color: '#D6433A' }}>
-        <div className="flex items-start gap-2 mb-1">
-          <ShieldAlert className="w-4 h-4 shrink-0" />
+      <div className="text-xs text-foreground">
+        <div className="mb-1 flex items-start gap-2">
+          <ShieldAlert
+            className="h-4 w-4 shrink-0 text-destructive"
+            aria-hidden="true"
+          />
           <div className="font-semibold">
             {t('environmentCheck.unsupportedTitle', language)}
           </div>
         </div>
-        <div>{t('environmentCheck.unsupportedDesc', language)}</div>
+        <div className="text-muted-foreground">
+          {t('environmentCheck.unsupportedDesc', language)}
+        </div>
       </div>
     ),
     disabled: () => (
-      <div className="flex items-start gap-2 text-nofx-text-muted text-xs">
-        <ShieldMinus className="w-4 h-4 shrink-0" />
+      <div className="flex items-start gap-2 text-xs text-foreground">
+        <ShieldMinus
+          className="h-4 w-4 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
         <div>
           <div className="font-semibold">
             {t('environmentCheck.disabledTitle', language)}
           </div>
-          <div>{t('environmentCheck.disabledDesc', language)}</div>
+          <div className="text-muted-foreground">
+            {t('environmentCheck.disabledDesc', language)}
+          </div>
         </div>
       </div>
     ),
     checking: () => (
-      <div
-        className="flex items-center gap-2 text-xs"
-        style={{ color: '#192434' }}
-      >
-        <Loader2 className="w-4 h-4 animate-spin" />
+      <div className="flex items-center gap-2 text-xs text-foreground">
+        <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
         <span>{t('environmentCheck.checking', language)}</span>
       </div>
     ),
@@ -148,14 +163,18 @@ export function WebCryptoEnvironmentCheck({
 
   return (
     <div className={containerClass}>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        {showInfo && (
-          <div className="text-xs" style={{ color: descriptionColor }}>
+      {status !== 'idle' && (
+        <div
+          role={isWarning ? 'alert' : 'status'}
+          aria-busy={status === 'checking'}
+          className="space-y-2"
+        >
+          <div className="text-xs text-muted-foreground">
             {summary ?? t('environmentCheck.description', language)}
           </div>
-        )}
-      </div>
-      {showInfo && <div className="min-h-6">{renderStatus()}</div>}
+          <div className="min-h-6">{renderStatus()}</div>
+        </div>
+      )}
     </div>
   )
 }

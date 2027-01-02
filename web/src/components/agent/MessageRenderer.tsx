@@ -18,7 +18,7 @@ export function renderInline(text: string): (string | JSX.Element)[] {
       result.push(
         <code
           key={i}
-          className="rounded-[5px] border border-[#dae4ff] bg-[#edf2ff] px-1.5 py-0.5 font-mono text-[0.88em] text-[#204bc4]"
+          className="rounded-md border border-border bg-accent px-1.5 py-0.5 font-mono text-[0.88em] text-accent-foreground"
         >
           {part.slice(1, -1)}
         </code>
@@ -51,7 +51,7 @@ export function renderInline(text: string): (string | JSX.Element)[] {
             href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-nofx-gold underline underline-offset-2"
+            className="text-primary underline underline-offset-2"
           >
             {match[1]}
           </a>
@@ -81,7 +81,7 @@ export function renderMessageContent(text: string) {
         elements.push(
           <pre
             key={`code-${i}`}
-            className="my-2 overflow-x-auto rounded-[10px] border border-[var(--line)] bg-[#f8faff] px-3.5 py-3 font-mono text-xs leading-relaxed text-nofx-text"
+            className="my-2 overflow-x-auto rounded-lg border border-border bg-muted px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground"
           >
             {codeContent.trim()}
           </pre>
@@ -104,7 +104,7 @@ export function renderMessageContent(text: string) {
       elements.push(
         <div
           key={i}
-          className="my-3 text-sm font-bold tracking-tight text-nofx-text"
+          className="my-3 text-sm font-bold text-foreground"
         >
           {renderInline(line.slice(4))}
         </div>
@@ -115,7 +115,7 @@ export function renderMessageContent(text: string) {
       elements.push(
         <div
           key={i}
-          className="mb-1.5 mt-3.5 text-[15px] font-bold tracking-tight text-nofx-text"
+          className="mb-1.5 mt-3.5 text-[15px] font-bold text-foreground"
         >
           {renderInline(line.slice(3))}
         </div>
@@ -126,7 +126,7 @@ export function renderMessageContent(text: string) {
       elements.push(
         <div
           key={i}
-          className="mb-2 mt-4 text-base font-bold tracking-tight text-nofx-text"
+          className="mb-2 mt-4 text-base font-bold text-foreground"
         >
           {renderInline(line.slice(2))}
         </div>
@@ -138,7 +138,12 @@ export function renderMessageContent(text: string) {
     if (line.match(/^[-•*]\s/)) {
       elements.push(
         <div key={i} className="flex gap-2 py-0.5 leading-relaxed">
-          <span className="mt-[7px] shrink-0 text-[8px] text-nofx-gold">●</span>
+          <span
+            aria-hidden="true"
+            className="mt-[7px] shrink-0 text-[8px] text-primary"
+          >
+            ●
+          </span>
           <span>{renderInline(line.replace(/^[-•*]\s/, ''))}</span>
         </div>
       )
@@ -150,7 +155,7 @@ export function renderMessageContent(text: string) {
       const num = line.match(/^(\d+)\./)?.[1]
       elements.push(
         <div key={i} className="flex gap-2 py-0.5 leading-relaxed">
-          <span className="min-w-4 shrink-0 font-mono text-xs font-semibold text-nofx-text-muted">
+          <span className="min-w-4 shrink-0 font-mono text-xs font-semibold text-muted-foreground">
             {num}.
           </span>
           <span>{renderInline(line.replace(/^\d+\.\s/, ''))}</span>
@@ -162,7 +167,7 @@ export function renderMessageContent(text: string) {
     // Horizontal rule
     if (line.match(/^---+$/)) {
       elements.push(
-        <hr key={i} className="my-3 border-t border-[var(--line)]" />
+        <hr key={i} className="my-3 border-t border-border" />
       )
       continue
     }

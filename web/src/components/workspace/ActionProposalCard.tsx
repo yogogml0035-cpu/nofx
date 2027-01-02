@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   RefreshCw,
   ShieldAlert,
+  TriangleAlert,
   XCircle,
 } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
@@ -16,11 +18,36 @@ import type {
   MessageActionProposal,
   ProposalAffectedTrader,
   ProposalOption,
+  ProposalWarning,
   StopContextResponse,
   WorkspaceFocusContext,
 } from '../../types'
 import { StopPreviewList } from '../trader/StopTraderDialog'
-import { NofxSelect, type SelectOption } from '../ui/select'
+import { Card } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import { Combobox, type SelectOption } from '@/components/ui/select'
+import {
+  KNOWN_CARD_ACTION_KINDS,
+  STATUS_LABEL_KEYS,
+  buildCardOutcomeView,
+  formatCardDiffFieldLabel,
+  formatCardDiffValue,
+  formatCardErrorReason,
+  formatCardOptionDescription,
+  formatCardOptionLabel,
+  formatCardRuntimeLabel,
+  formatCardTitle,
+  formatCardWarning,
+  isKnownProposalOptionKey,
+  safeCardErrorCode,
+  safeCardOperationId,
+} from './proposalV2Labels'
 
 export interface ActionProposalCardProps {
   proposal: MessageActionProposal
@@ -32,261 +59,135 @@ export interface ActionProposalCardProps {
     targetTraderId?: string
   ) => Promise<void>
   onCheckStopOperation?: (proposal: MessageActionProposal) => void
+  onRecheckProposal?: (proposal: MessageActionProposal) => void
 }
 
-function formatExpiryTime(iso: string): string {
-  if (!iso) return ''
-  const parsed = new Date(iso)
-  if (Number.isNaN(parsed.getTime())) return iso
-  return parsed.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-}
+const DRAFT_OCCUPANCY_CODES = new Set([
+  'account_occupied_running',
+  'account_occupied_opaque',
+  'account_start_card_mutex',
+])
 
-function statusMeta(
-  proposal: MessageActionProposal,
-  language: Language
-): { label: string; badgeClass: string; borderClass: string } {
-  if (proposal.invalidated) {
-    return {
-      label: t('workspace.proposal.statusInvalidated', language),
-      badgeClass: 'bg-[#eef2f8] text-nofx-text-muted border-[var(--line)]',
-      borderClass: 'border-[var(--line)] bg-[#f8fafd] opacity-80',
-    }
-  }
-  if (proposal.alreadyResolved && proposal.status === 'pending') {
-    return {
-      label: t('workspace.proposalStatusResolved', language),
-      badgeClass: 'bg-[#eef2f8] text-nofx-text-muted border-[var(--line)]',
-      borderClass: 'border-[var(--line)] bg-[#f8fafd]',
-    }
-  }
-  switch (proposal.status) {
-    case 'executing':
-      return {
-        label: t('workspace.proposal.statusExecuting', language),
-        badgeClass: 'bg-[#edf2ff] text-[#295be8] border-[#c8d7fc]',
-        borderClass: 'border-[#c8d7fc] bg-[#f8faff]',
-      }
-    case 'confirmed':
-      return {
-        label: t('workspace.proposalStatusConfirmed', language),
-        badgeClass:
-          proposal.stopOutcomeKind === 'error'
-            ? 'bg-nofx-danger/12 text-nofx-danger border-nofx-danger/30'
-            : proposal.stopOutcomeKind === 'warning'
-              ? 'bg-amber-500/12 text-amber-700 border-amber-500/30'
-              : 'bg-nofx-success/12 text-nofx-success border-nofx-success/30',
-        borderClass:
-          proposal.stopOutcomeKind === 'error'
-            ? 'border-nofx-danger/35 bg-[#fdf8f8]'
-            : proposal.stopOutcomeKind === 'warning'
-              ? 'border-amber-300/70 bg-[#fffdf7]'
-              : 'border-nofx-success/35 bg-[#f7fcf9]',
-      }
-    case 'cancelled':
-      return {
-        label: t('workspace.proposalStatusCancelled', language),
-        badgeClass: 'bg-[#eef2f8] text-nofx-text-muted border-[var(--line)]',
-        borderClass: 'border-[var(--line)] bg-[#f8fafd]',
-      }
-    case 'expired':
-      return {
-        label: t('workspace.proposalStatusExpired', language),
-        badgeClass: 'bg-amber-500/12 text-amber-700 border-amber-500/30',
-        borderClass: 'border-amber-300/70 bg-[#fffdf7]',
-      }
-    case 'superseded':
-      return {
-        label: t('workspace.proposal.statusSuperseded', language),
-        badgeClass: 'bg-amber-500/12 text-amber-700 border-amber-500/30',
-        borderClass: 'border-amber-300/70 bg-[#fffdf7]',
-      }
-    case 'failed':
-      return {
-        label: t('workspace.proposal.statusFailed', language),
-        badgeClass: 'bg-nofx-danger/12 text-nofx-danger border-nofx-danger/30',
-        borderClass: 'border-nofx-danger/35 bg-[#fdf8f8]',
-      }
-    case 'pending':
-    default:
-      return {
-        label: t('workspace.proposalStatusPending', language),
-        badgeClass: 'bg-[#edf2ff] text-[#295be8] border-[#c8d7fc]',
-        borderClass: 'border-[#c8d7fc] bg-white',
-      }
-  }
-}
+const KNOWN_TRADE_ACTIONS = new Set([
+  'open_long',
+  'open_short',
+  'close_long',
+  'close_short',
+  'close_all',
+  'close_long_partial',
+  'close_short_partial',
+  'update_stop_loss',
+  'update_take_profit',
+  'set_trailing_stop',
+  'cancel_trailing_stop',
+])
 
-function riskMeta(
-  risk: string | undefined,
-  language: Language
-): { label: string; className: string } | null {
-  if (!risk) return null
-  switch (risk.trim().toLowerCase()) {
-    case 'high':
-      return {
-        label: t('workspace.proposal.riskHigh', language),
-        className: 'border-nofx-danger/30 bg-nofx-danger/10 text-nofx-danger',
-      }
-    case 'low':
-      return {
-        label: t('workspace.proposal.riskLow', language),
-        className:
-          'border-nofx-success/30 bg-nofx-success/10 text-nofx-success',
-      }
-    case 'medium':
-      return {
-        label: t('workspace.proposal.riskMedium', language),
-        className: 'border-amber-500/30 bg-amber-500/10 text-amber-800',
-      }
-    default:
-      return {
-        label: risk,
-        className: 'border-[var(--line)] bg-[#f4f7fc] text-nofx-text-muted',
-      }
-  }
-}
-
-function isInFlightStopWarning(text: string): boolean {
-  const normalized = text.toLowerCase()
-  return (
-    text.includes('无法撤回') ||
-    text.includes('送达交易所') ||
-    normalized.includes('cannot be recalled')
-  )
-}
-
-function optionButtonClass(option: ProposalOption): string {
-  if (option.style === 'danger') {
-    return 'border-nofx-danger bg-nofx-danger text-white hover:bg-[#be352c] focus-visible:ring-nofx-danger'
-  }
-  if (option.style === 'primary' || option.key === 'confirm') {
-    return 'border-[#295be8] bg-[#295be8] text-white hover:bg-[#204bc4] focus-visible:ring-[#295be8]'
-  }
-  return 'border-[var(--line)] bg-white text-nofx-text-main hover:bg-[#f4f7fc] focus-visible:ring-[#295be8]'
-}
+const TRADE_META_FIELDS = new Set([
+  'account',
+  'action',
+  'symbol',
+  'risk_source',
+  'protection_impact',
+])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function readResultSummaryRows(
-  proposal: MessageActionProposal,
-  language: Language
-): Array<{ label: string; value: string; mono?: boolean }> {
-  const rows: Array<{ label: string; value: string; mono?: boolean }> = []
-  const payload = proposal.resultPayload
-  if (proposal.operationId) {
-    rows.push({
-      label: t('workspace.proposal.resultOperationId', language),
-      value: proposal.operationId,
-      mono: true,
-    })
+function stableSerialize(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableSerialize).join(',')}]`
   }
-  if (proposal.stage) {
-    rows.push({
-      label: t('workspace.proposal.resultStage', language),
-      value: proposal.stage,
-      mono: true,
-    })
+  if (isRecord(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableSerialize(value[k])}`)
+      .join(',')}}`
   }
-  if (payload && typeof payload.order_id === 'string' && payload.order_id) {
-    rows.push({
-      label: t('workspace.proposal.resultOrderId', language),
-      value: payload.order_id,
-      mono: true,
-    })
-  }
-  if (payload && isRecord(payload.protection)) {
-    const status =
-      typeof payload.protection.status === 'string'
-        ? payload.protection.status
-        : ''
-    const valid =
-      typeof payload.protection.coverage_valid === 'boolean'
-        ? payload.protection.coverage_valid
-          ? t('workspace.proposal.resultYes', language)
-          : t('workspace.proposal.resultNo', language)
-        : ''
-    if (status || valid) {
-      rows.push({
-        label: t('workspace.proposal.resultProtection', language),
-        value: [status, valid].filter(Boolean).join(' · '),
-        mono: true,
-      })
-    }
-  }
-  if (payload && isRecord(payload.verification)) {
-    const checked = payload.verification.checked === true
-    const resent = payload.verification.resent === true
-    const parts = [
-      checked
-        ? `${t('workspace.proposal.resultYes', language)}`
-        : `${t('workspace.proposal.resultNo', language)}`,
-    ]
-    if (typeof payload.verification.resent === 'boolean') {
-      parts.push(`resent=${resent ? 'true' : 'false'}`)
-    }
-    rows.push({
-      label: t('workspace.proposal.resultVerification', language),
-      value: parts.join(' · '),
-      mono: true,
-    })
-  }
-  if (payload && isRecord(payload.remaining)) {
-    const qty = payload.remaining.remaining_quantity
-    if (typeof qty === 'number' || typeof qty === 'string') {
-      rows.push({
-        label: t('workspace.proposal.resultRemaining', language),
-        value: String(qty),
-        mono: true,
-      })
-    }
-  }
-  if (payload && isRecord(payload.emergency_close)) {
-    const stage =
-      typeof payload.emergency_close.stage === 'string'
-        ? payload.emergency_close.stage
-        : ''
-    const orderId =
-      typeof payload.emergency_close.order_id === 'string'
-        ? payload.emergency_close.order_id
-        : ''
-    if (stage || orderId) {
-      rows.push({
-        label: t('workspace.proposal.resultEmergencyClose', language),
-        value: [stage, orderId].filter(Boolean).join(' · '),
-        mono: true,
-      })
-    }
-  }
-  return rows
+  return JSON.stringify(value) ?? 'null'
 }
 
-function fallbackResolutionMessage(
-  proposal: MessageActionProposal,
-  language: Language
-): string {
-  if (proposal.invalidated) {
-    return t('workspace.proposal.invalidatedFallback', language)
+function warningKey(w: ProposalWarning): string {
+  return `${w.code.trim()}|${stableSerialize(w.params ?? {})}`
+}
+
+function isPositiveFiniteText(value: string | undefined): boolean {
+  const text = (value || '').trim()
+  if (!text) return false
+  const n = Number(text)
+  return Number.isFinite(n) && n > 0
+}
+
+function hasMissingTradeInfo(
+  actionKind: string,
+  diff: MessageActionProposal['diff']
+): boolean {
+  if (actionKind !== 'trade.execute') return false
+  const actionRow = diff.find((d) => d.field === 'action')
+  const actionCode = (actionRow?.after || '').trim()
+  if (!actionRow || !KNOWN_TRADE_ACTIONS.has(actionCode)) return true
+  if (actionCode === 'update_stop_loss' || actionCode === 'update_take_profit') {
+    return !isPositiveFiniteText(
+      diff.find((d) => d.field === 'target_price')?.after
+    )
   }
-  switch (proposal.status) {
-    case 'executing':
-      return t('workspace.proposal.executingFallback', language)
-    case 'confirmed':
-      return t('workspace.proposalConfirmedFallback', language)
-    case 'expired':
-      return t('workspace.proposalExpiredError', language)
-    case 'superseded':
-      return t('workspace.proposal.supersededFallback', language)
-    case 'failed':
-      return t('workspace.proposal.failedFallback', language)
-    default:
-      return t('workspace.proposalCancelledFallback', language)
+  if (actionCode.startsWith('open_')) {
+    return !(
+      isPositiveFiniteText(diff.find((d) => d.field === 'quantity')?.after) ||
+      isPositiveFiniteText(diff.find((d) => d.field === 'notional')?.after)
+    )
   }
+  return !diff.some(
+    (d) =>
+      !TRADE_META_FIELDS.has(d.field) && isPositiveFiniteText(d.after)
+  )
+}
+
+function OutcomeIcon({
+  tone,
+  executing,
+}: {
+  tone: 'success' | 'warning' | 'error' | 'info'
+  executing: boolean
+}) {
+  if (executing) {
+    return (
+      <RefreshCw
+        className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+        aria-hidden="true"
+      />
+    )
+  }
+  if (tone === 'warning') {
+    return (
+      <TriangleAlert
+        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
+        aria-hidden="true"
+      />
+    )
+  }
+  if (tone === 'error') {
+    return (
+      <XCircle
+        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
+        aria-hidden="true"
+      />
+    )
+  }
+  if (tone === 'success') {
+    return (
+      <CheckCircle2
+        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
+        aria-hidden="true"
+      />
+    )
+  }
+  return (
+    <Clock
+      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground"
+      aria-hidden="true"
+    />
+  )
 }
 
 export function ActionProposalCard({
@@ -295,78 +196,138 @@ export function ActionProposalCard({
   language,
   onResolve,
   onCheckStopOperation,
+  onRecheckProposal,
 }: ActionProposalCardProps) {
   const [submittingKey, setSubmittingKey] = useState<string | null>(null)
   const submittingRef = useRef(false)
-  // Capture mount-time focus once so switching traders never transfers an open card.
-  const initialFocusTraderIdRef = useRef(focusContext.trader_id)
+  const initialFocusTraderIdRef = useRef(focusContext?.trader_id)
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
-  const forkOption = useMemo(
-    () => proposal.options.find((opt) => opt.key === 'fork_for_trader'),
+  const diffItems = useMemo(
+    () => (Array.isArray(proposal.diff) ? proposal.diff : []),
+    [proposal.diff]
+  )
+  const options = useMemo(
+    () => (Array.isArray(proposal.options) ? proposal.options : []),
     [proposal.options]
   )
+  const uniqueAffected = useMemo(() => {
+    const seen = new Set<string>()
+    const out: ProposalAffectedTrader[] = []
+    for (const tr of Array.isArray(proposal.affected_traders)
+      ? proposal.affected_traders
+      : []) {
+      if (!tr) continue
+      const key = tr.trader_id || `name:${tr.trader_name || ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(tr)
+    }
+    return out
+  }, [proposal.affected_traders])
 
-  const isActionable =
+  const expiresAtMs = useMemo(() => {
+    const ms = Date.parse(proposal.expires_at || '')
+    return Number.isFinite(ms) ? ms : undefined
+  }, [proposal.expires_at])
+
+  const targetOk =
+    typeof proposal.target_name === 'string' &&
+    proposal.target_name.trim().length > 0
+  const knownActionKind = KNOWN_CARD_ACTION_KINDS.has(proposal.action_kind)
+  const actionableOptions = useMemo(
+    () => options.filter((opt) => isKnownProposalOptionKey(opt.key)),
+    [options]
+  )
+  const hasKnownConfirmOption = actionableOptions.some(
+    (opt) => opt.key !== 'cancel'
+  )
+  const isMissingRequiredInfo =
+    !targetOk ||
+    !knownActionKind ||
+    !hasKnownConfirmOption ||
+    hasMissingTradeInfo(proposal.action_kind, diffItems)
+
+  const isPendingCard =
     proposal.status === 'pending' &&
     !proposal.alreadyResolved &&
     !proposal.invalidated
+  const showActiveCountdown =
+    isPendingCard &&
+    !proposal.reconcileRequired &&
+    !isMissingRequiredInfo &&
+    expiresAtMs !== undefined
 
-  const needsForkTargetSelect =
-    isActionable &&
+  useEffect(() => {
+    if (!showActiveCountdown) return
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [showActiveCountdown, expiresAtMs])
+
+  const remainingSec =
+    expiresAtMs !== undefined
+      ? Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000))
+      : 0
+  const isExpiredNow = expiresAtMs !== undefined && nowMs >= expiresAtMs
+  const canSubmit =
+    showActiveCountdown && !isExpiredNow && remainingSec > 0
+
+  const forkOption = actionableOptions.find(
+    (opt) => opt.key === 'fork_for_trader'
+  )
+  const showForkPicker =
+    isPendingCard &&
+    !proposal.reconcileRequired &&
+    !isMissingRequiredInfo &&
+    !isExpiredNow &&
     Boolean(forkOption) &&
     !forkOption?.target_trader_id &&
-    proposal.affected_traders.length > 0
+    uniqueAffected.length > 0
 
   const pinnedForkTraderId = useMemo(() => {
-    if (proposal.affected_traders.length === 0) return ''
+    if (uniqueAffected.length === 0) return ''
     if (
       proposal.boundTargetTraderId &&
-      proposal.affected_traders.some(
-        (tr) => tr.trader_id === proposal.boundTargetTraderId
-      )
+      uniqueAffected.some((tr) => tr.trader_id === proposal.boundTargetTraderId)
     ) {
       return proposal.boundTargetTraderId
     }
     if (
       forkOption?.target_trader_id &&
-      proposal.affected_traders.some(
-        (tr) => tr.trader_id === forkOption.target_trader_id
-      )
+      uniqueAffected.some((tr) => tr.trader_id === forkOption.target_trader_id)
     ) {
       return forkOption.target_trader_id
     }
     const mountedFocusId = initialFocusTraderIdRef.current
     if (
       mountedFocusId &&
-      proposal.affected_traders.some((tr) => tr.trader_id === mountedFocusId)
+      uniqueAffected.some((tr) => tr.trader_id === mountedFocusId)
     ) {
       return mountedFocusId
     }
-    return proposal.affected_traders[0].trader_id
-  }, [
-    forkOption?.target_trader_id,
-    proposal.affected_traders,
-    proposal.boundTargetTraderId,
-  ])
+    return ''
+  }, [forkOption?.target_trader_id, uniqueAffected, proposal.boundTargetTraderId])
 
   const [selectedForkTraderId, setSelectedForkTraderId] =
     useState(pinnedForkTraderId)
 
   useEffect(() => {
     setSelectedForkTraderId((prev) => {
-      if (
-        prev &&
-        proposal.affected_traders.some((tr) => tr.trader_id === prev)
-      ) {
+      if (prev && uniqueAffected.some((tr) => tr.trader_id === prev)) {
         return prev
       }
       return pinnedForkTraderId
     })
-  }, [pinnedForkTraderId, proposal.affected_traders])
+  }, [pinnedForkTraderId, uniqueAffected])
 
-  const isStopPreview = proposal.action_kind === 'trader.stop' && isActionable
+  const isStopPreview =
+    isPendingCard &&
+    !proposal.reconcileRequired &&
+    proposal.action_kind === 'trader.stop'
   const stopTargetTraderId =
-    proposal.object_id || proposal.affected_traders[0]?.trader_id || ''
+    proposal.object_id || uniqueAffected[0]?.trader_id || ''
   const [stopContext, setStopContext] = useState<StopContextResponse | null>(
     null
   )
@@ -384,9 +345,7 @@ export function ActionProposalCard({
       .getStopContext(stopTargetTraderId, true)
       .then((data) => {
         if (cancelled) return
-        if (data && typeof data === 'object') {
-          setStopContext(data)
-        }
+        if (data && typeof data === 'object') setStopContext(data)
       })
       .catch(() => {
         if (cancelled) return
@@ -398,227 +357,377 @@ export function ActionProposalCard({
     }
   }, [isStopPreview, stopTargetTraderId])
 
+  const traderStateLabel = (tr: ProposalAffectedTrader) =>
+    formatCardRuntimeLabel(tr.runtime_status, isTraderActive(tr), language)
+
   const duplicateTraderNames = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const tr of proposal.affected_traders) {
-      if (!tr.trader_name) continue
-      counts.set(tr.trader_name, (counts.get(tr.trader_name) ?? 0) + 1)
+    for (const tr of uniqueAffected) {
+      const name = (tr.trader_name || '').trim()
+      if (!name) continue
+      counts.set(name, (counts.get(name) ?? 0) + 1)
     }
     return new Set(
       [...counts.entries()]
         .filter(([, count]) => count > 1)
         .map(([name]) => name)
     )
-  }, [proposal.affected_traders])
+  }, [uniqueAffected])
 
-  const formatTraderLabel = (tr: ProposalAffectedTrader) =>
-    tr.trader_name
-      ? duplicateTraderNames.has(tr.trader_name)
-        ? `${tr.trader_name} · ${tr.trader_id}`
-        : tr.trader_name
-      : tr.trader_id
-
-  const traderStateLabel = (tr: ProposalAffectedTrader) => {
-    switch (tr.runtime_status) {
-      case 'recovering':
-        return t('workspace.overview.statusRecovering', language)
-      case 'restricted':
-        return t('workspace.overview.statusRestricted', language)
-      case 'failed':
-        return t('workspace.overview.statusFailed', language)
-      case 'running':
-        return t('running', language)
-      case 'stopped':
-        return t('stopped', language)
-      default:
-        return isTraderActive(tr)
-          ? t('running', language)
-          : t('stopped', language)
-    }
+  const traderAccountLabel = (tr: ProposalAffectedTrader) => {
+    const entry = proposal.account_contexts?.[tr.trader_id]
+    return entry && typeof entry.account_label === 'string'
+      ? entry.account_label.trim()
+      : ''
   }
 
-  const forkTraderOptions = useMemo<SelectOption[]>(
-    () =>
-      proposal.affected_traders.map((tr) => ({
-        value: tr.trader_id,
-        label: formatTraderLabel(tr),
-        description: traderStateLabel(tr),
-      })),
-    [duplicateTraderNames, language, proposal.affected_traders]
-  )
+  const formatForkTargetName = (tr: ProposalAffectedTrader) => {
+    const rawName = (tr.trader_name || '').trim()
+    const name = rawName || t('copilotUi.card.unnamedTrader', language)
+    const accountLabel = traderAccountLabel(tr)
+    return duplicateTraderNames.has(rawName) && accountLabel
+      ? `${name} · ${accountLabel}`
+      : name
+  }
 
-  const boundTargetLabel = useMemo(() => {
-    if (needsForkTargetSelect && selectedForkTraderId) {
-      const match = proposal.affected_traders.find(
-        (tr) => tr.trader_id === selectedForkTraderId
-      )
-      return match ? formatTraderLabel(match) : selectedForkTraderId
-    }
-    if (proposal.action_kind.startsWith('trader.') && stopTargetTraderId) {
-      const match = proposal.affected_traders.find(
-        (tr) => tr.trader_id === stopTargetTraderId
-      )
-      return match?.trader_name || stopTargetTraderId
-    }
-    return ''
-  }, [
-    duplicateTraderNames,
-    needsForkTargetSelect,
-    proposal.action_kind,
-    proposal.affected_traders,
-    selectedForkTraderId,
-    stopTargetTraderId,
-  ])
+  const formatTraderLabel = (tr: ProposalAffectedTrader) => {
+    const name = (tr.trader_name || '').trim()
+    if (!name) return t('copilotUi.card.unnamedTrader', language)
+    return duplicateTraderNames.has(name)
+      ? `${formatForkTargetName(tr)} · ${traderStateLabel(tr)}`
+      : name
+  }
 
-  const hasLargeOrderOption = proposal.options.some(
-    (opt) => opt.key === 'confirm_large'
+  const forkTraderOptions: SelectOption[] = uniqueAffected.map((tr) => {
+    const isDup = duplicateTraderNames.has((tr.trader_name || '').trim())
+    return {
+      value: tr.trader_id,
+      label: formatTraderLabel(tr),
+      description: isDup ? undefined : traderStateLabel(tr),
+    }
+  })
+
+  const hasDuplicateLabels =
+    new Set(forkTraderOptions.map((opt) => opt.label)).size <
+    forkTraderOptions.length
+
+  const matchedForkTrader = uniqueAffected.find(
+    (tr) => tr.trader_id === selectedForkTraderId
   )
+  const selectedForkTraderName = matchedForkTrader
+    ? formatForkTargetName(matchedForkTrader)
+    : undefined
+
+  const errorCodeForReason =
+    typeof proposal.errorCode === 'string'
+      ? proposal.errorCode.trim()
+      : proposal.status === 'failed' && typeof proposal.code === 'string'
+        ? proposal.code.trim()
+        : ''
+  const showReasonAlert =
+    proposal.status === 'failed' ||
+    Boolean(proposal.errorCode) ||
+    Boolean(proposal.reconcileRequired)
 
   const visibleWarnings = useMemo(() => {
-    const raw = proposal.warnings ?? []
-    if (proposal.action_kind !== 'trader.stop') return raw
-    return raw.filter((warning) => !isInFlightStopWarning(warning))
-  }, [proposal.action_kind, proposal.warnings])
-
-  const baseResolvedMessage =
-    proposal.resolutionMessage || fallbackResolutionMessage(proposal, language)
-  const needsReproposeHint =
-    !proposal.invalidated &&
-    (proposal.errorCode === 'PROPOSAL_ALREADY_RESOLVED' ||
-      proposal.errorCode === 'PROPOSAL_EXPIRED' ||
-      proposal.errorCode === 'PROPOSAL_STALE' ||
-      proposal.errorCode === 'PROPOSAL_NOT_FOUND' ||
-      proposal.status === 'expired' ||
-      proposal.status === 'superseded' ||
-      proposal.alreadyResolved === true) &&
-    !baseResolvedMessage.includes('NOFXi')
-  const resolvedMessage = needsReproposeHint
-    ? `${baseResolvedMessage} ${t('workspace.proposal.reproposeHint', language)}`
-    : baseResolvedMessage
-
-  const visibleResolutionWarnings = useMemo(() => {
-    const raw = proposal.resolutionWarnings ?? []
-    const normalizedMsg = resolvedMessage.trim()
-    return raw.filter((warning) => {
-      const trimmed = warning.trim()
-      if (!trimmed) return false
-      if (normalizedMsg.includes(trimmed)) return false
+    const raw = [
+      ...(Array.isArray(proposal.warnings) ? proposal.warnings : []),
+      ...(proposal.status !== 'pending' &&
+      Array.isArray(proposal.resolutionWarnings)
+        ? proposal.resolutionWarnings
+        : []),
+    ]
+    const seen = new Set<string>()
+    const out: ProposalWarning[] = []
+    for (const w of raw) {
+      if (!w || typeof w.code !== 'string' || !w.code.trim()) continue
+      const code = w.code.trim()
       if (
-        proposal.stopOutcomeKind &&
-        isInFlightStopWarning(trimmed) &&
-        isInFlightStopWarning(normalizedMsg)
+        proposal.action_kind === 'trader.stop' &&
+        code === 'in_flight_order_stop'
       ) {
-        return false
+        continue
       }
-      return true
-    })
-  }, [proposal.resolutionWarnings, proposal.stopOutcomeKind, resolvedMessage])
+      if (showReasonAlert && errorCodeForReason && code === errorCodeForReason) {
+        continue
+      }
+      if (
+        proposal.status !== 'pending' &&
+        DRAFT_OCCUPANCY_CODES.has(code)
+      ) {
+        continue
+      }
+      const key = warningKey(w)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ ...w, code })
+    }
 
-  const resultRows = useMemo(
-    () => readResultSummaryRows(proposal, language),
-    [language, proposal]
+    const hasPartialReplace = diffItems.some(
+      (d) =>
+        d.field === 'protection_impact' &&
+        d.after === 'cancel_all_partial_and_replace_full'
+    )
+    if (
+      hasPartialReplace &&
+      !out.some((w) => w.code === 'protection_replace_full')
+    ) {
+      out.push({ code: 'protection_replace_full', params: {} })
+    }
+    return out
+  }, [
+    diffItems,
+    errorCodeForReason,
+    proposal.action_kind,
+    proposal.resolutionWarnings,
+    proposal.status,
+    proposal.warnings,
+    showReasonAlert,
+  ])
+
+  const renderedDiffItems = diffItems.filter(
+    (item) =>
+      !(
+        item.field === 'protection_impact' &&
+        item.after === 'cancel_all_partial_and_replace_full'
+      )
   )
 
-  const meta = statusMeta(proposal, language)
-  const risk = riskMeta(proposal.risk, language)
-  const expiryLabel = formatExpiryTime(proposal.expires_at)
+  const showAffected =
+    uniqueAffected.length > 1 ||
+    (uniqueAffected.length === 1 &&
+      uniqueAffected[0].trader_id !== focusContext?.trader_id)
 
   const handleOptionClick = async (option: ProposalOption) => {
-    if (!isActionable || submittingRef.current) return
+    if (!canSubmit || submittingRef.current) return
+    if (option.key === 'fork_for_trader') {
+      if (hasDuplicateLabels) return
+      const target =
+        option.target_trader_id || selectedForkTraderId || undefined
+      if (!target) return
+      submittingRef.current = true
+      setSubmittingKey(option.key)
+      try {
+        await onResolve(proposal, option, target)
+      } finally {
+        submittingRef.current = false
+        setSubmittingKey(null)
+      }
+      return
+    }
     submittingRef.current = true
     setSubmittingKey(option.key)
     try {
-      const targetTraderId =
-        option.key === 'fork_for_trader'
-          ? option.target_trader_id || selectedForkTraderId || undefined
-          : option.target_trader_id
-      await onResolve(proposal, option, targetTraderId)
+      await onResolve(proposal, option, option.target_trader_id)
     } finally {
       submittingRef.current = false
       setSubmittingKey(null)
     }
   }
 
+  const primaryOptionIndex = actionableOptions.findIndex(
+    (opt) =>
+      opt.key !== 'cancel' &&
+      opt.key !== 'confirm_large' &&
+      opt.style !== 'danger'
+  )
+
+  const hasLargeOrderOption = options.some(
+    (opt) => opt.key === 'confirm_large'
+  )
+
+  const statusKey = proposal.invalidated
+    ? 'invalidated'
+    : proposal.alreadyResolved && proposal.status === 'pending'
+      ? 'resolved'
+      : STATUS_LABEL_KEYS[proposal.status]
+        ? proposal.status
+        : 'unknown'
+  const statusLabel = t(STATUS_LABEL_KEYS[statusKey], language)
+
+  const outcome = useMemo(
+    () => buildCardOutcomeView(proposal, language),
+    [language, proposal]
+  )
+
+  const accountContextItems = useMemo(() => {
+    const ac = proposal.account_contexts
+    if (!ac || typeof ac !== 'object') {
+      return [] as Array<{ label: string; testnet: boolean }>
+    }
+    const ids: string[] = []
+    const seenIds = new Set<string>()
+    const pushId = (id: unknown) => {
+      if (typeof id !== 'string') return
+      const trimmed = id.trim()
+      if (!trimmed || seenIds.has(trimmed)) return
+      seenIds.add(trimmed)
+      ids.push(trimmed)
+    }
+    for (const tr of uniqueAffected) pushId(tr.trader_id)
+    pushId(proposal.object_id)
+    const out: Array<{ label: string; testnet: boolean }> = []
+    const seenLabels = new Set<string>()
+    for (const id of ids) {
+      const entry = ac[id]
+      if (!entry || typeof entry !== 'object') continue
+      const label =
+        typeof entry.account_label === 'string'
+          ? entry.account_label.trim()
+          : ''
+      if (!label) continue
+      const testnet = entry.testnet === true
+      const dedupeKey = `${label}|${testnet}`
+      if (seenLabels.has(dedupeKey)) continue
+      seenLabels.add(dedupeKey)
+      out.push({ label, testnet })
+    }
+    return out
+  }, [proposal.account_contexts, proposal.object_id, uniqueAffected])
+
+  const safeCode =
+    safeCardErrorCode(proposal.errorCode) ||
+    safeCardErrorCode(proposal.code) ||
+    safeCardErrorCode(proposal.result?.code) ||
+    safeCardErrorCode(proposal.resultPayload?.code)
+  const safeOperationId =
+    safeCardOperationId(proposal.operationId) ||
+    safeCardOperationId(proposal.result?.operation_id) ||
+    safeCardOperationId(proposal.resultPayload?.operation_id)
+  const hasError =
+    proposal.status === 'failed' ||
+    Boolean(safeCode) ||
+    proposal.hasLocalError === true
+  const showDetails = hasError && Boolean(safeCode || safeOperationId)
+
+  const riskLevel = (proposal.risk || '').trim().toLowerCase()
+  const showRisk = riskLevel === 'medium' || riskLevel === 'high'
+  const countdownMinutes = Math.floor(remainingSec / 60)
+  const countdownSeconds = remainingSec % 60
+  const payloadStageRaw = (proposal.resultPayload ?? proposal.result)?.stage
+  const currentStage =
+    proposal.stage ||
+    (typeof payloadStageRaw === 'string' ? payloadStageRaw : '')
+
   return (
-    <div
+    <Card
       data-testid={`action-proposal-card-${proposal.proposal_id}`}
-      className={`mt-2.5 min-w-0 max-w-full overflow-hidden rounded-xl border p-3 text-xs shadow-2xs ${meta.borderClass}`}
+      className="mt-2 min-w-0 max-w-full overflow-hidden rounded-lg border-border bg-card p-3 text-xs text-card-foreground shadow-sm"
     >
-      <div className="flex min-w-0 items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="break-all font-mono text-[10px] uppercase tracking-wide text-nofx-text-muted">
-              {proposal.action_kind}
-            </span>
-            {risk && (
-              <span
-                className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${risk.className}`}
-              >
-                {t('workspace.proposal.riskLabel', language)}: {risk.label}
-              </span>
-            )}
-            {hasLargeOrderOption && (
-              <span className="rounded-full border border-nofx-danger/30 bg-nofx-danger/10 px-1.5 py-0.5 text-[10px] font-semibold text-nofx-danger">
-                {t('workspace.proposal.largeOrderBadge', language)}
-              </span>
-            )}
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          {(showRisk || hasLargeOrderOption) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {showRisk && (
+                <Badge
+                  data-testid="proposal-risk-badge"
+                  variant="outline"
+                  className="border-border px-2 py-0 text-[11px] font-medium text-foreground"
+                >
+                  {riskLevel === 'high'
+                    ? t('copilotUi.card.riskHigh', language)
+                    : t('copilotUi.card.riskMedium', language)}
+                </Badge>
+              )}
+              {hasLargeOrderOption && (
+                <Badge
+                  variant="secondary"
+                  className="border-border px-2 py-0 text-[11px] font-medium text-foreground"
+                >
+                  {t('copilotUi.card.largeOrderBadge', language)}
+                </Badge>
+              )}
+            </div>
+          )}
+          <div className="min-w-0 break-all text-[13px] font-semibold leading-snug text-foreground">
+            {formatCardTitle(proposal, hasLargeOrderOption, language)}
           </div>
-          <div className="mt-0.5 break-words text-[13px] font-semibold leading-snug text-nofx-text-main">
-            {proposal.title}
-          </div>
+          {accountContextItems.length > 0 && (
+            <div
+              data-testid="proposal-account-context"
+              className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground"
+            >
+              <span>
+                {t('copilotUi.card.accountContext', language)}
+                {' · '}
+              </span>
+              {accountContextItems.map((item, idx) => (
+                <span
+                  key={idx}
+                  className="inline-flex min-w-0 flex-wrap items-center gap-1"
+                >
+                  {idx > 0 && <span aria-hidden="true">·</span>}
+                  <span className="break-words text-foreground">
+                    {item.label}
+                  </span>
+                  {item.testnet && (
+                    <Badge
+                      variant="outline"
+                      className="border-border px-1.5 py-0 text-[11px] font-medium text-foreground"
+                    >
+                      {t('copilotUi.card.testnetBadge', language)}
+                    </Badge>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
-        <span
-          className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}
+        <Badge
+          data-testid="proposal-status-badge"
+          variant={
+            proposal.status === 'confirmed' && outcome.isProtectionOrVerifyPending
+              ? 'outline'
+              : 'secondary'
+          }
+          className="shrink-0 gap-1 whitespace-normal break-words border-border px-2 py-0.5 text-[11px] font-semibold text-foreground"
         >
-          {meta.label}
-        </span>
+          {proposal.status === 'executing' ? (
+            <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+          ) : proposal.status === 'confirmed' &&
+            outcome.isProtectionOrVerifyPending ? (
+            <TriangleAlert className="h-3 w-3" aria-hidden="true" />
+          ) : proposal.status === 'confirmed' ? (
+            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+          ) : null}
+          {statusLabel}
+        </Badge>
       </div>
 
-      {boundTargetLabel && (
-        <div className="mt-1 break-all text-[10.5px] font-medium text-nofx-text-muted">
-          {t('workspace.proposal.boundTargetLabel', language, {
-            target: boundTargetLabel,
-          })}
-        </div>
-      )}
-
-      {proposal.summary && (
-        <p className="mt-1.5 break-words text-xs leading-relaxed text-nofx-text-muted">
-          {proposal.summary}
-        </p>
-      )}
-
-      {proposal.data_reliability && (
-        <div className="mt-1.5 break-words rounded-md border border-[var(--line)] bg-[#f8fafd] px-2 py-1 text-[10.5px] text-nofx-text-muted">
-          <span className="font-semibold text-nofx-text-main">
-            {t('workspace.proposal.reliabilityLabel', language)}:{' '}
-          </span>
-          {proposal.data_reliability}
-        </div>
-      )}
-
-      {proposal.diff.length > 0 && (
-        <div className="mt-2.5 min-w-0 rounded-lg border border-[var(--line)] bg-[#f8fafd] p-2">
-          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-nofx-text-muted">
-            {t('workspace.proposalDiffTitle', language)}
+      {renderedDiffItems.length > 0 && (
+        <div className="mt-2.5 min-w-0">
+          <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
+            {t('copilotUi.card.diffTitle', language)}
           </div>
           <div className="space-y-1.5">
-            {proposal.diff.map((item, idx) => (
+            {renderedDiffItems.map((item, idx) => (
               <div
                 key={`${item.field}-${idx}`}
-                className="min-w-0 rounded-md bg-white px-2 py-1.5 text-[11px]"
+                className="min-w-0 rounded-md bg-muted px-2 py-1.5"
               >
-                <div className="break-words font-medium text-nofx-text-main">
-                  {item.label || item.field}
+                <div className="break-words text-[11px] font-medium text-foreground">
+                  {formatCardDiffFieldLabel(item.field, language)}
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                  <span className="max-w-full break-all rounded bg-[#f4f6fa] px-1.5 py-0.5 text-nofx-text-muted line-through">
-                    {item.before ||
-                      t('workspace.proposalEmptyBefore', language)}
+                <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-foreground">
+                  <span className="min-w-0 break-all text-muted-foreground">
+                    {formatCardDiffValue(
+                      item.field,
+                      item.before,
+                      item.unit,
+                      language
+                    )}
                   </span>
-                  <ArrowRight className="h-3 w-3 shrink-0 text-nofx-text-muted" />
-                  <span className="max-w-full break-all rounded bg-[#edf2ff] px-1.5 py-0.5 font-semibold text-[#204bc4]">
-                    {item.after}
+                  <ArrowRight
+                    className="h-3 w-3 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 break-all font-medium text-foreground">
+                    {formatCardDiffValue(
+                      item.field,
+                      item.after,
+                      item.unit,
+                      language
+                    )}
                   </span>
                 </div>
               </div>
@@ -627,47 +736,35 @@ export function ActionProposalCard({
         </div>
       )}
 
-      {proposal.affected_traders.length > 0 && (
-        <div className="mt-2.5 min-w-0">
-          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-nofx-text-muted">
-            {t('workspace.proposalAffectedTraders', language)}
+      {showAffected && (
+        <div
+          data-testid="proposal-affected-traders"
+          className="mt-2.5 min-w-0"
+        >
+          <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
+            {t('copilotUi.card.affectedTraders', language)}
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {proposal.affected_traders.map((tr) => {
-              const active = isTraderActive(tr)
-              return (
-                <span
-                  key={tr.trader_id}
-                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-[var(--line)] bg-white px-2 py-0.5 text-[11px] font-medium text-nofx-text-main"
-                >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      tr.runtime_status === 'recovering'
-                        ? 'bg-sky-600'
-                        : tr.runtime_status === 'restricted'
-                          ? 'bg-amber-600'
-                          : tr.runtime_status === 'failed'
-                            ? 'bg-nofx-danger'
-                            : active
-                              ? 'bg-nofx-success'
-                              : 'bg-nofx-text-muted/50'
-                    }`}
-                  />
-                  <span className="min-w-0 break-all">
-                    {formatTraderLabel(tr)}
-                  </span>
-                  <span className="shrink-0 text-[10px] text-nofx-text-muted">
-                    ({traderStateLabel(tr)})
-                  </span>
+          <ul role="list" className="space-y-1">
+            {uniqueAffected.map((tr, idx) => (
+              <li
+                role="listitem"
+                key={`${tr.trader_id || tr.trader_name}-${idx}`}
+                className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs"
+              >
+                <span className="min-w-0 break-all text-foreground">
+                  {formatForkTargetName(tr)}
                 </span>
-              )
-            })}
-          </div>
+                <span className="text-xs text-muted-foreground">
+                  ({traderStateLabel(tr)})
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
       {isStopPreview && (
-        <div className="mt-2.5" data-testid="proposal-stop-preview">
+        <div className="mt-2.5 min-w-0" data-testid="proposal-stop-preview">
           <StopPreviewList
             context={stopContext}
             contextLoadFailed={stopContextFailed}
@@ -678,182 +775,290 @@ export function ActionProposalCard({
       )}
 
       {visibleWarnings.length > 0 && (
-        <div className="mt-2.5 space-y-1 rounded-lg border border-amber-200 bg-amber-50/80 p-2 text-[11px] text-amber-900">
-          {visibleWarnings.map((warning, idx) => (
-            <div
-              key={idx}
-              className="flex min-w-0 items-start gap-1.5 leading-snug"
-            >
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span className="min-w-0 break-words">{warning}</span>
-            </div>
-          ))}
+        <div
+          data-testid="proposal-warnings"
+          className="mt-2.5 min-w-0 rounded-lg border border-border bg-muted p-2 text-xs text-foreground"
+        >
+          <ul role="list" className="space-y-1.5">
+            {visibleWarnings.map((warning) => (
+              <li
+                role="listitem"
+                key={warningKey(warning)}
+                className="flex min-w-0 items-start gap-1.5 leading-snug"
+              >
+                <TriangleAlert
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 break-words">
+                  {formatCardWarning(warning, language)}
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
-      {needsForkTargetSelect && (
+      {showForkPicker && (
         <div className="mt-2.5 min-w-0 space-y-1">
-          <div className="break-words text-[11px] font-medium text-nofx-text-main">
-            {t('workspace.proposalForkTargetLabel', language)}
+          <div className="break-words text-xs font-medium text-foreground">
+            {t('copilotUi.card.forkTargetLabel', language)}
           </div>
-          <NofxSelect
+          <Combobox
             value={selectedForkTraderId}
-            onChange={setSelectedForkTraderId}
+            onValueChange={setSelectedForkTraderId}
             options={forkTraderOptions}
             size="sm"
             disabled={submittingKey !== null}
-            placeholder={t('workspace.proposalForkTargetPlaceholder', language)}
-            aria-label={t('workspace.proposalForkTargetLabel', language)}
+            placeholder={t('copilotUi.card.forkPlaceholder', language)}
+            searchPlaceholder={t('copilotUi.card.forkSearch', language)}
+            emptyText={t('copilotUi.card.forkEmpty', language)}
+            aria-label={t('copilotUi.card.forkTargetLabel', language)}
             data-testid={`proposal-fork-target-${proposal.proposal_id}`}
-            className="w-full"
+            className="w-full border-input bg-card text-foreground"
           />
+          {hasDuplicateLabels && (
+            <p className="break-words text-[11px] text-muted-foreground">
+              {t('copilotUi.card.sameNameHint', language)}
+            </p>
+          )}
         </div>
       )}
 
-      {proposal.errorMessage && (
-        <div
-          role="alert"
-          className="mt-2.5 flex min-w-0 items-start gap-1.5 rounded-lg border border-nofx-danger/30 bg-nofx-danger/8 p-2 text-[11px] text-nofx-danger"
-        >
-          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 break-words">{proposal.errorMessage}</span>
-        </div>
-      )}
-
-      {isActionable ? (
-        <div className="mt-3 space-y-2">
+      {isPendingCard && proposal.reconcileRequired ? (
+        <div className="mt-2.5 space-y-1.5">
           <div
-            className={
-              proposal.options.some((opt) => Boolean(opt.description))
-                ? 'flex flex-col gap-1.5'
-                : 'flex flex-wrap gap-1.5'
-            }
+            role="alert"
+            className="flex min-w-0 items-start gap-1.5 rounded-lg border border-border bg-muted p-2 text-xs text-foreground"
           >
-            {proposal.options.map((option) => (
-              <button
-                key={option.key}
-                type="button"
-                disabled={submittingKey !== null}
-                title={option.description}
-                onClick={() => void handleOptionClick(option)}
-                className={`max-w-full rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${optionButtonClass(option)}`}
-              >
-                <span className="block break-words">
-                  {submittingKey === option.key
-                    ? t('workspace.proposalSubmitting', language)
-                    : option.label}
-                </span>
-                {option.description && (
-                  <span
-                    className={`mt-0.5 block break-words text-[10.5px] font-normal leading-snug ${
-                      option.style === 'danger' || option.style === 'primary'
-                        ? 'text-white/85'
-                        : 'text-nofx-text-muted'
-                    }`}
-                  >
-                    {option.description}
-                  </span>
-                )}
-              </button>
-            ))}
+            <ShieldAlert
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">
+              {formatCardErrorReason(proposal, language)}
+            </span>
           </div>
-
-          {expiryLabel && (
-            <div className="flex min-w-0 items-center gap-1 text-[10px] text-nofx-text-muted">
-              <Clock className="h-3 w-3 shrink-0" />
-              <span className="break-words">
-                {t('workspace.proposalExpiresAt', language, {
-                  time: expiryLabel,
-                })}
-              </span>
-            </div>
+          {proposal.recheckNotice === 'not_found' && (
+            <p role="status" className="break-words text-xs text-foreground">
+              {t('copilotUi.card.recheckStillUnverified', language)}
+            </p>
+          )}
+          {proposal.recheckNotice === 'failed' && (
+            <p role="status" className="break-words text-xs text-foreground">
+              {t('copilotUi.card.recheckFailed', language)}
+            </p>
+          )}
+          {onRecheckProposal && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-variant="outline"
+              disabled={proposal.rechecking === true}
+              aria-busy={proposal.rechecking === true}
+              onClick={() => onRecheckProposal(proposal)}
+              className="h-auto min-h-8 max-w-full whitespace-normal break-words border-input text-left text-foreground focus-visible:ring-2"
+            >
+              {proposal.rechecking
+                ? t('copilotUi.card.rechecking', language)
+                : t('copilotUi.card.recheck', language)}
+            </Button>
           )}
         </div>
-      ) : (
-        <div className="mt-2.5 space-y-1.5 border-t border-[var(--line)] pt-2">
-          <div className="flex min-w-0 items-start gap-1.5 text-[11px] font-medium text-nofx-text-main">
-            {proposal.status === 'confirmed' &&
-            proposal.stopOutcomeKind !== 'error' ? (
-              proposal.stopOutcomeKind === 'warning' ? (
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              ) : (
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-nofx-success" />
-              )
-            ) : proposal.status === 'executing' ? (
-              <RefreshCw className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[#295be8]" />
-            ) : proposal.status === 'expired' ||
-              proposal.status === 'superseded' ? (
-              <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-            ) : (
-              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-nofx-text-muted" />
-            )}
-            <div className="min-w-0 flex-1 space-y-1">
-              <span className="block break-words">{resolvedMessage}</span>
-              {proposal.alreadyProcessed && (
-                <span className="inline-block rounded-full border border-[var(--line)] bg-[#eef2f8] px-1.5 py-0.5 text-[10px] font-medium text-nofx-text-muted">
-                  {t('workspace.proposal.alreadyProcessedBadge', language)}
+      ) : isPendingCard ? (
+        canSubmit ? (
+          <div className="mt-3 space-y-2.5">
+            <div className="flex min-w-0 flex-col gap-2">
+              {actionableOptions.map((option, index) => {
+                const description = formatCardOptionDescription(
+                  option,
+                  uniqueAffected.length,
+                  language
+                )
+                const variant:
+                  | 'default'
+                  | 'destructive'
+                  | 'outline'
+                  | 'secondary' =
+                  option.key === 'cancel'
+                    ? 'outline'
+                    : option.key === 'confirm_large' ||
+                        option.style === 'danger'
+                      ? 'destructive'
+                      : index === primaryOptionIndex
+                        ? 'default'
+                        : 'secondary'
+                const forkTarget =
+                  option.target_trader_id ||
+                  selectedForkTraderId ||
+                  undefined
+                const disabled =
+                  submittingKey !== null ||
+                  (option.key === 'fork_for_trader' &&
+                    (!forkTarget || hasDuplicateLabels))
+                return (
+                  <div key={option.key} className="min-w-0 space-y-0.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={variant}
+                      data-variant={variant}
+                      disabled={disabled}
+                      aria-busy={submittingKey === option.key || undefined}
+                      onClick={() => void handleOptionClick(option)}
+                      className="h-auto min-h-8 max-w-full whitespace-normal break-words text-left focus-visible:ring-2"
+                    >
+                      {submittingKey === option.key
+                        ? t('copilotUi.card.submitting', language)
+                        : formatCardOptionLabel(
+                            option,
+                            uniqueAffected.length,
+                            selectedForkTraderName,
+                            language
+                          )}
+                    </Button>
+                    {description && (
+                      <p className="break-words text-[11px] leading-snug text-muted-foreground">
+                        {description}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+            {showActiveCountdown && (
+              <div
+                data-testid="proposal-countdown"
+                className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <Clock
+                  className="h-3 w-3 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="break-words">
+                  {t('copilotUi.card.expiresIn', language, {
+                    m: countdownMinutes,
+                    s: countdownSeconds,
+                  })}
                 </span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="mt-2.5 break-words text-xs text-foreground">
+            {isExpiredNow
+              ? t('copilotUi.card.expiredShort', language)
+              : t('copilotUi.card.insufficientInfo', language)}
+          </p>
+        )
+      ) : (
+        <div
+          data-testid="proposal-outcome-banner"
+          data-tone={outcome.tone}
+          role={outcome.role}
+          className="mt-2.5 min-w-0 rounded-lg border border-border bg-muted p-2 text-xs text-foreground"
+        >
+          <div className="flex min-w-0 items-start gap-1.5">
+            <OutcomeIcon
+              tone={outcome.tone}
+              executing={
+                proposal.status === 'executing' ||
+                currentStage === 'dispatching'
+              }
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="break-words font-semibold">{outcome.title}</div>
+              {outcome.body && (
+                <p className="break-words leading-snug">{outcome.body}</p>
               )}
             </div>
           </div>
-
-          {resultRows.length > 0 && (
-            <div className="rounded-lg border border-[var(--line)] bg-[#f8fafd] p-2 text-[10.5px]">
-              <div className="mb-1 font-semibold text-nofx-text-main">
-                {t('workspace.proposal.resultTitle', language)}
-              </div>
-              <dl className="space-y-0.5">
-                {resultRows.map((row) => (
-                  <div
-                    key={row.label}
-                    className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2"
-                  >
-                    <dt className="text-nofx-text-muted">{row.label}</dt>
-                    <dd
-                      className={`min-w-0 break-all text-nofx-text-main ${row.mono ? 'font-mono' : ''}`}
-                    >
-                      {row.value}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          )}
-
-          {proposal.stopPolling && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-amber-800">
-              <span className="break-words">
-                {t('workspace.proposal.resultPolling', language)}
-              </span>
-              {onCheckStopOperation && (
-                <button
-                  type="button"
-                  onClick={() => onCheckStopOperation(proposal)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-400/50 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-amber-900 hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  {t('workspace.proposal.resultCheckNow', language)}
-                </button>
-              )}
-            </div>
-          )}
-
-          {visibleResolutionWarnings.length > 0 && (
-            <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50/90 p-2 text-[11px] text-amber-900">
-              {visibleResolutionWarnings.map((warning, idx) => (
+          {outcome.facts.length > 0 && (
+            <dl className="mt-2 space-y-1 border-t border-border pt-1.5">
+              {outcome.facts.map((fact, idx) => (
                 <div
-                  key={idx}
-                  className="flex min-w-0 items-start gap-1.5 leading-snug"
+                  key={`${fact.label}-${idx}`}
+                  className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5"
                 >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  <span className="min-w-0 break-words">{warning}</span>
+                  <dt className="text-muted-foreground">{fact.label}</dt>
+                  <dd className="min-w-0 break-all font-medium text-foreground">
+                    {fact.value}
+                  </dd>
                 </div>
               ))}
+            </dl>
+          )}
+          {proposal.alreadyProcessed && (
+            <div className="mt-1.5">
+              <span className="inline-block rounded-md border border-border bg-card px-1.5 py-0.5 text-[11px] text-foreground">
+                {t('copilotUi.card.alreadyProcessed', language)}
+              </span>
             </div>
           )}
+          {proposal.status !== 'failed' &&
+            proposal.stopPolling &&
+            onCheckStopOperation && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onCheckStopOperation(proposal)}
+                  className="h-auto min-h-8 whitespace-normal break-words border-input text-foreground"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  {t('copilotUi.card.checkNow', language)}
+                </Button>
+              </div>
+            )}
         </div>
       )}
-    </div>
+
+      {showDetails && (
+        <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
+          <div className="mt-2 flex justify-end">
+            <CollapsibleTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                {detailsOpen ? (
+                  <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                )}
+                {t('copilotUi.card.details', language)}
+              </button>
+            </CollapsibleTrigger>
+          </div>
+          <CollapsibleContent>
+            <dl className="mt-1 space-y-1 rounded-md bg-muted p-2 text-[11px] text-foreground">
+              {safeCode && (
+                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
+                  <dt className="text-muted-foreground">
+                    {t('copilotUi.card.errorCodeLabel', language)}
+                  </dt>
+                  <dd className="min-w-0 break-all font-mono text-foreground">
+                    {safeCode}
+                  </dd>
+                </div>
+              )}
+              {safeOperationId && (
+                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
+                  <dt className="text-muted-foreground">
+                    {t('copilotUi.card.operationIdLabel', language)}
+                  </dt>
+                  <dd className="min-w-0 break-all font-mono text-foreground">
+                    {safeOperationId}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </Card>
   )
 }
 
@@ -865,43 +1070,63 @@ export function AccountClarificationCard({
   language: Language
 }) {
   return (
-    <div
+    <Card
       data-testid="account-clarification-card"
-      className="mt-2.5 min-w-0 max-w-full overflow-hidden rounded-xl border border-amber-300/70 bg-[#fffdf7] p-3 text-xs"
+      className="mt-2 min-w-0 max-w-full overflow-hidden rounded-lg border-border bg-card p-3 text-xs text-card-foreground shadow-sm"
     >
-      <div className="flex min-w-0 items-center gap-1.5 font-semibold text-amber-900">
-        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+      <div className="flex min-w-0 items-center gap-1.5 font-semibold text-foreground">
+        <ShieldAlert
+          className="h-3.5 w-3.5 shrink-0 text-foreground"
+          aria-hidden="true"
+        />
         <span className="min-w-0 break-words">
-          {t('workspace.proposal.accountClarificationTitle', language)}
+          {t('copilotUi.card.accountClarifyTitle', language)}
         </span>
       </div>
-      {clarification.message && (
-        <p className="mt-1 break-words text-[11px] leading-relaxed text-amber-900/90">
-          {clarification.message}
-        </p>
-      )}
-      <ul className="mt-2 space-y-1.5">
-        {clarification.accounts.map((acc) => (
-          <li
-            key={acc.exchange_id}
-            className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 rounded-lg border border-[var(--line)] bg-white px-2.5 py-1.5 text-[11px]"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="break-words font-semibold text-nofx-text-main">
-                {acc.account_name || acc.name || acc.exchange_id}
+      <p className="mt-1 break-words text-xs text-foreground">
+        {t('copilotUi.card.accountClarifyHint', language)}
+      </p>
+      <ul role="list" className="mt-2">
+        {clarification.accounts.map((acc, idx) => {
+          const primary =
+            (acc.account_name || '').trim() ||
+            (acc.name || '').trim() ||
+            (acc.exchange || '').trim() ||
+            t('copilotUi.card.unnamedAccount', language)
+          const secondary = [acc.name, acc.exchange]
+            .map((s) => (s || '').trim())
+            .filter(
+              (s, i, arr) => s && s !== primary && arr.indexOf(s) === i
+            )
+            .join(' · ')
+          return (
+            <li
+              role="listitem"
+              key={`${acc.exchange_id || idx}`}
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border py-1.5 last:border-b-0"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="break-words font-semibold text-foreground">
+                  {primary}
+                </div>
+                {secondary && (
+                  <div className="break-words text-[11px] text-muted-foreground">
+                    {secondary}
+                  </div>
+                )}
               </div>
-              <div className="break-all font-mono text-[10px] text-nofx-text-muted">
-                {acc.exchange} · {acc.exchange_id}
-              </div>
-            </div>
-            <span className="shrink-0 whitespace-nowrap rounded-full border border-[var(--line)] bg-[#f4f7fc] px-2 py-0.5 text-[10px] font-medium text-nofx-text-muted">
-              {acc.testnet
-                ? t('workspace.proposal.accountClarificationTestnet', language)
-                : t('workspace.proposal.accountClarificationLive', language)}
-            </span>
-          </li>
-        ))}
+              <Badge
+                variant="secondary"
+                className="border-border text-[11px] text-foreground"
+              >
+                {acc.testnet
+                  ? t('copilotUi.card.values.testnet', language)
+                  : t('copilotUi.card.values.live', language)}
+              </Badge>
+            </li>
+          )
+        })}
       </ul>
-    </div>
+    </Card>
   )
 }

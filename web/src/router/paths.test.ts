@@ -1,78 +1,70 @@
 import { describe, expect, it } from 'vitest'
-import {
-  buildWorkspacePath,
-  findTraderBySlug,
-  getCurrentPageForPath,
-  getTraderSlug,
-  LEGACY_HASH_ROUTES,
-  ROUTES,
-} from './paths'
+import * as paths from './paths'
+import { buildWorkspacePath, getCurrentPageForPath, ROUTES } from './paths'
+
+type ExactFinder = <T extends { trader_id: string }>(
+  rawId: string,
+  list: T[]
+) => T | undefined
+
+const findExact = (
+  paths as unknown as { findOwnedTraderByExactId?: ExactFinder }
+).findOwnedTraderByExactId
 
 describe('router paths helpers', () => {
-  it('maps pathname to current navigation page', () => {
+  it('maps only canonical paths to navigation pages', () => {
     expect(getCurrentPageForPath(ROUTES.home)).toBeUndefined()
     expect(getCurrentPageForPath(ROUTES.workspace)).toBe('workspace')
     expect(getCurrentPageForPath(ROUTES.traders)).toBe('traders')
     expect(getCurrentPageForPath(ROUTES.strategy)).toBe('strategy')
     expect(getCurrentPageForPath(ROUTES.faq)).toBe('faq')
-    expect(getCurrentPageForPath('/agent')).toBeUndefined()
-    expect(getCurrentPageForPath('/data')).toBeUndefined()
+    expect(getCurrentPageForPath(ROUTES.login)).toBe('login')
+    expect(getCurrentPageForPath(ROUTES.register)).toBe('register')
+    for (const legacy of ['/dashboard', '/competition', '/agent', '/data']) {
+      expect(getCurrentPageForPath(legacy)).toBeUndefined()
+    }
   })
 
-  it('builds workspace path with optional view or trader query', () => {
+  it('builds workspace paths from traderId with overview priority', () => {
     expect(buildWorkspacePath()).toBe('/workspace')
     expect(buildWorkspacePath({ view: 'overview' })).toBe(
       '/workspace?view=overview'
     )
-    expect(buildWorkspacePath({ traderSlug: 'alpha-1234' })).toBe(
+    expect(buildWorkspacePath({ traderId: 'alpha-1234' })).toBe(
       '/workspace?trader=alpha-1234'
     )
     expect(
-      buildWorkspacePath({ view: 'trader', traderSlug: 'alpha beta' })
+      buildWorkspacePath({ view: 'trader', traderId: 'alpha beta' })
     ).toBe('/workspace?trader=alpha%20beta')
+    expect(
+      buildWorkspacePath({ view: 'overview', traderId: 'alpha-1234' })
+    ).toBe('/workspace?view=overview')
+    expect(buildWorkspacePath({ traderId: '' })).toBe('/workspace')
   })
 
-  it('generates and resolves full stable IDs for duplicate names with shared 4-char prefixes across reorders', () => {
+  it('resolves only unique exact untrimmed trader IDs', () => {
+    expect(findExact).toBeTypeOf('function')
+    if (!findExact) return
+
     const first = { trader_id: 'abcd-1111-first', trader_name: 'Alpha' }
     const second = { trader_id: 'abcd-2222-second', trader_name: 'Alpha' }
     const solo = { trader_id: 'wxyz-9999-solo', trader_name: 'Solo' }
-
-    const firstSlug = getTraderSlug(first)
-    const secondSlug = getTraderSlug(second)
-    expect(firstSlug).toBe('abcd-1111-first')
-    expect(secondSlug).toBe('abcd-2222-second')
-    expect(firstSlug).not.toBe(secondSlug)
-
     const orderA = [first, second, solo]
     const orderB = [solo, second, first]
 
-    expect(findTraderBySlug(firstSlug, orderA)).toBe(first)
-    expect(findTraderBySlug(secondSlug, orderA)).toBe(second)
-    expect(findTraderBySlug(firstSlug, orderB)).toBe(first)
-    expect(findTraderBySlug(secondSlug, orderB)).toBe(second)
+    expect(findExact('abcd-1111-first', orderA)).toBe(first)
+    expect(findExact('abcd-2222-second', orderB)).toBe(second)
+    expect(findExact('wxyz-9999-solo', orderA)).toBe(solo)
 
-    // Ambiguous legacy prefix or bare name never falls back to the first match
-    expect(findTraderBySlug('Alpha-abcd', orderA)).toBeUndefined()
-    expect(findTraderBySlug('Alpha-abcd', orderB)).toBeUndefined()
-    expect(findTraderBySlug('Alpha', orderA)).toBeUndefined()
-
-    // Uniquely locatable legacy links remain supported
-    expect(findTraderBySlug('Solo-wxyz', orderA)).toBe(solo)
-    expect(findTraderBySlug('Solo', orderA)).toBe(solo)
-
-    // Deleted, empty, or malformed slugs return undefined
-    expect(findTraderBySlug('missing-id', orderA)).toBeUndefined()
-    expect(findTraderBySlug('', orderA)).toBeUndefined()
-    expect(findTraderBySlug('Alpha-', orderA)).toBeUndefined()
-  })
-
-  it('keeps legacy hash redirects aligned with unified workspace routes', () => {
-    expect(LEGACY_HASH_ROUTES.agent).toBeUndefined()
-    expect(LEGACY_HASH_ROUTES.trader).toBe('/workspace')
-    expect(LEGACY_HASH_ROUTES.details).toBe('/workspace')
-    expect(LEGACY_HASH_ROUTES.competition).toBe('/workspace?view=overview')
-    expect(LEGACY_HASH_ROUTES.traders).toBe(ROUTES.traders)
-    expect(LEGACY_HASH_ROUTES.strategy).toBe(ROUTES.strategy)
-    expect(LEGACY_HASH_ROUTES.data).toBeUndefined()
+    expect(findExact('Solo', orderA)).toBeUndefined()
+    expect(findExact('Solo-wxyz', orderA)).toBeUndefined()
+    expect(findExact('Alpha-abcd', orderA)).toBeUndefined()
+    expect(findExact('wxyz', orderA)).toBeUndefined()
+    expect(findExact('abcd-1111-first ', orderA)).toBeUndefined()
+    expect(findExact(' abcd-1111-first', orderA)).toBeUndefined()
+    expect(findExact('', orderA)).toBeUndefined()
+    expect(findExact('   ', orderA)).toBeUndefined()
+    expect(findExact('other-user-secret-999', orderA)).toBeUndefined()
+    expect(findExact('abcd-1111-first', [first, { ...first }])).toBeUndefined()
   })
 })

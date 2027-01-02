@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	nofxiagent "nofx/agent"
 	"nofx/logger"
 	"nofx/mcp"
 	"nofx/store"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,6 +44,14 @@ func WithClock(fn func() time.Time) ManagerOption {
 	return func(m *Manager) { m.nowFn = fn }
 }
 
+func WithBotSelfID(id int64) ManagerOption {
+	return func(m *Manager) { m.botSelfID = id }
+}
+
+func (a *Agent) SetBotSelfID(id int64) {
+	a.botSelfID = id
+}
+
 // Manager holds one Agent per Telegram chat ID on the isolated "telegram" channel.
 // Messages for the same chat are serialized (OpenClaw Lane Queue pattern).
 type Manager struct {
@@ -62,6 +72,7 @@ type Manager struct {
 	equityFn         EquityFetcher
 	langFn           func() string
 	nowFn            func() time.Time
+	botSelfID        int64
 }
 
 // NewManager creates a Manager for Telegram chat sessions.
@@ -92,8 +103,8 @@ func (m *Manager) StopTracker() *StopMessageTracker {
 	return m.stopTracker
 }
 
-// RecordProposalMessage records the Telegram message holding a confirmation card
-// so later text confirmations can edit that original message in place.
+// RecordProposalMessage caches display coordinates for convenience only.
+// Authorization always reads persisted telegram_message_id, never this map.
 func (m *Manager) RecordProposalMessage(proposalID string, chatID int64, messageID int) {
 	if proposalID == "" || messageID == 0 {
 		return
@@ -103,7 +114,7 @@ func (m *Manager) RecordProposalMessage(proposalID string, chatID int64, message
 	m.proposalMessages[proposalID] = messageCoords{chatID: chatID, messageID: messageID}
 }
 
-// ProposalMessage returns the recorded Telegram message coordinates for proposalID.
+// ProposalMessage returns cached display coordinates; never an auth source.
 func (m *Manager) ProposalMessage(proposalID string) (chatID int64, messageID int, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -132,7 +143,7 @@ func (m *Manager) RunWithHooks(ctx context.Context, chatID int64, userMessage st
 
 // HandleCallback executes an inline confirmation or cancel button deterministically
 // (zero LLM call) bound strictly to the Telegram channel and live binding.
-func (m *Manager) HandleCallback(ctx context.Context, chatID int64, userID, proposalID, option, lang string) (string, *ConfirmOutcome, error) {
+func (m *Manager) HandleCallback(ctx context.Context, chatID int64, userID, proposalID, option, lang string, auth TelegramCardAuth) (string, *ConfirmOutcome, error) {
 	a, lane := m.getOrCreate(chatID)
 	select {
 	case lane <- struct{}{}:
@@ -142,14 +153,44 @@ func (m *Manager) HandleCallback(ctx context.Context, chatID int64, userID, prop
 	defer func() { <-lane }()
 
 	if option == "cancel" {
-		res, err := a.CancelProposal(ctx, userID, chatID, proposalID, lang)
+		res, err := a.CancelProposal(ctx, userID, chatID, proposalID, lang, auth)
 		if err != nil {
 			msg, _ := formatProposalErr(err, lang)
 			return msg, nil, err
 		}
-		return res.Message, &ConfirmOutcome{Result: res, DisplayText: res.Message}, nil
+		msg := nofxiagent.FormatProposalResultText(*res, lang)
+		return msg, &ConfirmOutcome{Result: res, DisplayText: msg}, nil
 	}
-	out, err := a.ConfirmProposal(ctx, userID, chatID, proposalID, option, "", lang)
+	if option == nofxiagent.ProposalOptionForkForTrader || strings.HasPrefix(option, "fork_target") {
+		return a.handleForkCallback(ctx, chatID, userID, proposalID, option, lang, auth)
+	}
+	out, err := a.ConfirmProposal(ctx, userID, chatID, proposalID, option, "", lang, auth)
+	if err != nil {
+		msg, _ := formatProposalErr(err, lang)
+		return msg, nil, err
+	}
+	return out.DisplayText, out, nil
+}
+
+func (m *Manager) HandleCardReply(ctx context.Context, chatID int64, userID, proposalID, directive, lang string, auth TelegramCardAuth) (string, *ConfirmOutcome, error) {
+	a, lane := m.getOrCreate(chatID)
+	select {
+	case lane <- struct{}{}:
+	case <-time.After(15 * time.Second):
+		return "Previous message is still being processed. / 上一条消息仍在处理中。", nil, context.DeadlineExceeded
+	}
+	defer func() { <-lane }()
+	auth.OrdinaryReply = true
+	if directive == "cancel" {
+		res, err := a.CancelProposal(ctx, userID, chatID, proposalID, lang, auth)
+		if err != nil {
+			msg, _ := formatProposalErr(err, lang)
+			return msg, nil, err
+		}
+		msg := nofxiagent.FormatProposalResultText(*res, lang)
+		return msg, &ConfirmOutcome{Result: res, DisplayText: msg}, nil
+	}
+	out, err := a.ConfirmProposal(ctx, userID, chatID, proposalID, nofxiagent.ProposalOptionConfirm, "", lang, auth)
 	if err != nil {
 		msg, _ := formatProposalErr(err, lang)
 		return msg, nil, err
@@ -192,6 +233,7 @@ func (m *Manager) getOrCreate(chatID int64) (*Agent, chan struct{}) {
 		a = New(m.apiPort, m.botToken, m.userID, m.getLLM, m.systemPrompt)
 		a.st = m.st
 		a.chatID = chatID
+		a.botSelfID = m.botSelfID
 		a.permCheck = m.permCheck
 		a.tradeExec = m.tradeExec
 		a.equityFn = m.equityFn

@@ -323,7 +323,7 @@ func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *test
 
 	// 3. Partial close validates PartialCloseStatus and calls ClosePartial.
 	stub.partialStatus = types.PartialCloseStatus{Supported: true, Contracts: "10", SizeStep: "1"}
-	pcTrade := &TradeAction{Action: "close_long_partial", Symbol: "BTCUSDT", ClosePercent: 50}
+	pcTrade := &TradeAction{Action: "close_long_partial", Symbol: "BTCUSDT", ClosePercent: 50, PositionSide: "long"}
 	require.NoError(t, validateTradeAction(pcTrade, false, gateSelectedTraderStub{}, stub))
 	_, _, err = uhta24SendManualTestAction(context.Background(), pcTrade, gateSelectedTraderStub{}, stub, 0.01)
 	require.NoError(t, err)
@@ -334,7 +334,7 @@ func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *test
 	// 4. Update TP heals sl_only position; ErrPositionUnprotected triggers immediate emergency close!
 	stub.positions = []map[string]interface{}{{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.01}}
 	stub.protSnapshot = types.PositionProtection{Status: types.ProtectionStatusSLOnly, StopLoss: 58500, Known: false}
-	tpTrade := &TradeAction{Action: "update_take_profit", Symbol: "BTCUSDT", TakeProfit: 64000}
+	tpTrade := &TradeAction{Action: "update_take_profit", Symbol: "BTCUSDT", TakeProfit: 64000, PositionSide: "long"}
 	require.NoError(t, validateTradeAction(tpTrade, false, gateSelectedTraderStub{}, stub))
 	_, _, err = uhta24SendManualTestAction(context.Background(), tpTrade, gateSelectedTraderStub{}, stub, 0.01)
 	require.NoError(t, err)
@@ -343,7 +343,7 @@ func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *test
 
 	stub.updateErr = types.ErrPositionUnprotected
 	stub.protSnapshot = types.PositionProtection{Status: types.ProtectionStatusBothActive, StopLoss: 58500, TakeProfit: 64000, Known: true}
-	slFailTrade := &TradeAction{Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 59000}
+	slFailTrade := &TradeAction{Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 59000, PositionSide: "long"}
 	require.NoError(t, validateTradeAction(slFailTrade, false, gateSelectedTraderStub{}, stub))
 	_, _, err = uhta24SendManualTestAction(context.Background(), slFailTrade, gateSelectedTraderStub{}, stub, 0.01)
 	require.Error(t, err)
@@ -609,7 +609,7 @@ func TestAgentAnalyzeTradeSetupNotionalTrailingAndMonotonicGuards(t *testing.T) 
 
 	// Monotonic SL loosening MUST be rejected BEFORE user confirmation!
 	stub.positions = []map[string]interface{}{{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.01}}
-	loosenSL := &TradeAction{Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 48500}
+	loosenSL := &TradeAction{Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 48500, PositionSide: "long"}
 	err := validateTradeAction(loosenSL, false, manualTradeSelectedTrader{}, stub)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "would loosen current stop")
@@ -618,6 +618,7 @@ func TestAgentAnalyzeTradeSetupNotionalTrailingAndMonotonicGuards(t *testing.T) 
 	trailTrade := &TradeAction{
 		ID: "trade_trail_1", Action: "set_trailing_stop", Symbol: "BTCUSDT",
 		TrailingOffsetPct: 0.8, TrailingActivationPrice: 51000, TrailingPriceType: "mark",
+		PositionSide: "long",
 	}
 	require.NoError(t, validateTradeAction(trailTrade, false, manualTradeSelectedTrader{}, stub))
 	_, _, err = uhta24SendManualTestAction(context.Background(), trailTrade, manualTradeSelectedTrader{}, stub, 0.01)
@@ -625,10 +626,11 @@ func TestAgentAnalyzeTradeSetupNotionalTrailingAndMonotonicGuards(t *testing.T) 
 	assert.Equal(t, 1, stub.trailCalls)
 	assert.Equal(t, 0.8, stub.lastTrailReq.CallbackPercent)
 	card := manualTradeCard(&store.Exchange{ID: "ex-1"}, manualTradeSpec{Action: trailTrade.Action, Symbol: trailTrade.Symbol, TrailingOffsetPct: trailTrade.TrailingOffsetPct}, manualRiskProfile{Source: "default"}, "zh")
-	assert.Contains(t, card.Summary, "追踪")
+	assert.True(t, t08HasDiffField(card.Diff, "trailing_offset_pct"), "trailing offset diff must be structured on card: %+v", card.Diff)
+	assert.Contains(t, RenderProposalDiffFieldLabel("trailing_offset_pct", "zh"), "追踪")
 
 	// Cancel trailing stop works cleanly.
-	cancelTrail := &TradeAction{Action: "cancel_trailing_stop", Symbol: "BTCUSDT"}
+	cancelTrail := &TradeAction{Action: "cancel_trailing_stop", Symbol: "BTCUSDT", PositionSide: "long"}
 	require.NoError(t, validateTradeAction(cancelTrail, false, manualTradeSelectedTrader{}, stub))
 	_, _, err = uhta24SendManualTestAction(context.Background(), cancelTrail, manualTradeSelectedTrader{}, stub, 0.01)
 	require.NoError(t, err)

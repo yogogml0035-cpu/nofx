@@ -1,4 +1,7 @@
 import { Search, X } from 'lucide-react'
+import { Input } from '@/components/ui/input'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 interface FAQSearchBarProps {
   searchTerm: string
@@ -11,22 +14,30 @@ export function FAQSearchBar({
   onSearchChange,
   placeholder = 'Search FAQ...',
 }: FAQSearchBarProps) {
+  const { language } = useLanguage()
+
   return (
-    <div className="relative group">
-      <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-nofx-text-muted group-focus-within:text-nofx-gold transition-colors" />
-      <input
+    <div className="group relative">
+      <Search
+        aria-hidden="true"
+        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground group-focus-within:text-primary"
+      />
+      <Input
         type="text"
         value={searchTerm}
         onChange={(e) => onSearchChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full pl-12 pr-12 py-3 rounded-lg text-base transition-all focus:outline-hidden bg-nofx-bg-lighter border border-[rgba(25,36,52,0.14)] text-nofx-text placeholder-nofx-text-muted/50 focus:border-nofx-gold/50 focus:ring-1 focus:ring-nofx-gold/20 hover:border-nofx-gold/30 font-sans"
+        aria-label={placeholder}
+        className="h-11 border-input bg-card pl-10 pr-10 font-sans text-sm text-foreground placeholder:text-muted-foreground/70"
       />
       {searchTerm && (
         <button
+          type="button"
+          aria-label={t('faqClearInput', language)}
           onClick={() => onSearchChange('')}
-          className="absolute right-4 top-1/2 transform -translate-y-1/2 text-nofx-text-muted hover:text-nofx-text transition-colors"
+          className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
         >
-          <X className="w-5 h-5" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
       )}
     </div>

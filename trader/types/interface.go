@@ -311,19 +311,27 @@ const DefaultProtectionStaleAfterMs int64 = 90_000
 
 // EffectiveProtectionSnapshot 进程内最近一次回读到的单仓位有效保护快照（零交易所 REST）。
 type EffectiveProtectionSnapshot struct {
-	Symbol            string           `json:"symbol"`
-	Side              string           `json:"side"`
-	StopLoss          float64          `json:"stop_loss"`
-	TakeProfit        float64          `json:"take_profit"`
-	StopLossOrderID   string           `json:"stop_loss_order_id,omitempty"`
-	TakeProfitOrderID string           `json:"take_profit_order_id,omitempty"`
-	StopLossStatus    string           `json:"stop_loss_status,omitempty"`
-	TakeProfitStatus  string           `json:"take_profit_status,omitempty"`
-	Status            ProtectionStatus `json:"status"`
-	CoverageValid     bool             `json:"coverage_valid"`
-	Reason            string           `json:"reason,omitempty"`
-	CapturedAtMs      int64            `json:"captured_at_ms"`
-	StaleAfterMs      int64            `json:"stale_after_ms"`
+	Symbol                     string            `json:"symbol"`
+	Side                       string            `json:"side"`
+	StopLoss                   float64           `json:"stop_loss"`
+	TakeProfit                 float64           `json:"take_profit"`
+	StopLossOrderID            string            `json:"stop_loss_order_id,omitempty"`
+	TakeProfitOrderID          string            `json:"take_profit_order_id,omitempty"`
+	StopLossStatus             string            `json:"stop_loss_status,omitempty"`
+	TakeProfitStatus           string            `json:"take_profit_status,omitempty"`
+	Status                     ProtectionStatus  `json:"status"`
+	CoverageValid              bool              `json:"coverage_valid"`
+	Reason                     string            `json:"reason,omitempty"`
+	CapturedAtMs               int64             `json:"captured_at_ms"`
+	StaleAfterMs               int64             `json:"stale_after_ms"`
+	PositionQuantity           float64           `json:"position_quantity"`
+	StopLossCoveredQuantity    float64           `json:"stop_loss_covered_quantity"`
+	TakeProfitCoveredQuantity  float64           `json:"take_profit_covered_quantity"`
+	ObservedStopLossPrice      float64           `json:"observed_stop_loss_price"`
+	ObservedTakeProfitPrice    float64           `json:"observed_take_profit_price"`
+	ObservedStopLossQuantity   float64           `json:"observed_stop_loss_quantity"`
+	ObservedTakeProfitQuantity float64           `json:"observed_take_profit_quantity"`
+	Issues                     []ProtectionIssue `json:"issues"`
 }
 
 // EvaluateProtectionStatus 由有效止损/止盈是否存在推导统一保护状态。
@@ -359,12 +367,41 @@ type PositionProtection struct {
 	// Status 统一有效保护快照状态枚举。
 	Status ProtectionStatus
 	// CoverageValid 当前有效保护单是否覆盖完整持仓数量与方向。
-	CoverageValid             bool
-	PositionQuantity          float64
-	StopLossCoveredQuantity   float64
-	TakeProfitCoveredQuantity float64
-	Known                     bool   // 双边保护均有效（Status == both_active）
-	Reason                    string // 非 both_active 时的原因（英文，给日志与提示词）
+	CoverageValid              bool
+	PositionQuantity           float64           `json:"position_quantity"`
+	StopLossCoveredQuantity    float64           `json:"stop_loss_covered_quantity"`
+	TakeProfitCoveredQuantity  float64           `json:"take_profit_covered_quantity"`
+	ObservedStopLossPrice      float64           `json:"observed_stop_loss_price"`
+	ObservedTakeProfitPrice    float64           `json:"observed_take_profit_price"`
+	ObservedStopLossQuantity   float64           `json:"observed_stop_loss_quantity"`
+	ObservedTakeProfitQuantity float64           `json:"observed_take_profit_quantity"`
+	Issues                     []ProtectionIssue `json:"issues"`
+	Known                      bool              // 双边保护均有效（Status == both_active）
+	Reason                     string            // 非 both_active 时的原因（英文，给日志与提示词）
+}
+
+// ProtectionCoverageTolerance 是保护数量足额覆盖的相对容差（与 evaluateEffectiveProtection 同一口径）。
+const ProtectionCoverageTolerance = 1 - 1e-6
+
+// KindCoversFullPosition 报告指定保护类型的有效触发价存在且已覆盖全仓数量。
+func (p PositionProtection) KindCoversFullPosition(kind ProtectionKind) bool {
+	if p.PositionQuantity <= 0 {
+		return false
+	}
+	switch kind {
+	case ProtectionStopLoss:
+		return p.StopLoss > 0 && p.StopLossCoveredQuantity >= p.PositionQuantity*ProtectionCoverageTolerance
+	case ProtectionTakeProfit:
+		return p.TakeProfit > 0 && p.TakeProfitCoveredQuantity >= p.PositionQuantity*ProtectionCoverageTolerance
+	default:
+		return false
+	}
+}
+
+// ProtectionIssue 是供界面本地化的结构化业务问题码与参数（如 code=coverage_short、params.kind=take_profit）。
+type ProtectionIssue struct {
+	Code   string            `json:"code"`
+	Params map[string]string `json:"params"`
 }
 
 // ProtectionUpdateRequest 修改止损或止盈的请求。新价格由模型给出，适配器负责对齐价格步长、
@@ -409,6 +446,8 @@ type ProtectionUpdateResult struct {
 	Status string
 	// NoChange 目标价与已确认有效价相同，未改单。
 	NoChange bool
+	// ProtectionImpact 说明保护调整方式（如 cancel_all_partial_and_replace_full）。
+	ProtectionImpact string
 }
 
 // ProtectiveOrderManager 止损止盈管理能力：每轮读取持仓当前的止损止盈，按需撤旧建新。
@@ -439,17 +478,19 @@ type ProtectionEventSubscriber interface {
 
 // ProtectionMonitorHealth 独立保护监控的实时健康状态（暴露至 /api/status）。
 type ProtectionMonitorHealth struct {
-	State                 string `json:"state"`    // running | degraded | stopped | unsupported
-	WSState               string `json:"ws_state"` // connected | reconnecting | disconnected | disabled
-	ReconcileIntervalMs   int64  `json:"reconcile_interval_ms"`
-	LastReconcileAtMs     int64  `json:"last_reconcile_at_ms"`
-	LastReconcileError    string `json:"last_reconcile_error,omitempty"`
-	LastEventAtMs         int64  `json:"last_event_at_ms,omitempty"`
-	ConsecutiveReadErrors int    `json:"consecutive_read_errors"`
-	OpenBlocked           bool   `json:"open_blocked"`
-	OpenBlockReason       string `json:"open_block_reason,omitempty"`
-	AlertLevel            string `json:"alert_level,omitempty"` // "" | warning | critical
-	AlertMessage          string `json:"alert_message,omitempty"`
+	State                 string            `json:"state"`    // running | degraded | stopped | unsupported
+	WSState               string            `json:"ws_state"` // connected | reconnecting | disconnected | disabled
+	ReconcileIntervalMs   int64             `json:"reconcile_interval_ms"`
+	LastReconcileAtMs     int64             `json:"last_reconcile_at_ms"`
+	LastReconcileError    string            `json:"last_reconcile_error,omitempty"`
+	LastEventAtMs         int64             `json:"last_event_at_ms,omitempty"`
+	ConsecutiveReadErrors int               `json:"consecutive_read_errors"`
+	PositionSnapshotAtMs  int64             `json:"position_snapshot_at_ms,omitempty"`
+	OpenBlocked           bool              `json:"open_blocked"`
+	OpenBlockReason       string            `json:"open_block_reason,omitempty"`
+	AlertLevel            string            `json:"alert_level,omitempty"` // "" | warning | critical
+	AlertMessage          string            `json:"alert_message,omitempty"`
+	AlertReasons          []ProtectionIssue `json:"alert_reasons,omitempty"`
 }
 
 // ErrPositionNotFound 要平的持仓在交易所上已经不存在（例如刚被止损单平掉）。调用方据此把

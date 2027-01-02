@@ -77,9 +77,9 @@ func TestFix26_B1_ResetBlocksOldStartStopAndTradeBeforeSideEffect(t *testing.T) 
 
 	mgr.Reset(1001)
 
-	_, _, startErr := mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
-	_, _, stopErr := mgr.HandleCallback(context.Background(), 1001, "user-a", stopCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
-	_, _, tradeErr := mgr.HandleCallback(context.Background(), 1001, "user-a", tradeCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, startErr := mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, startCard.ProposalID))
+	_, _, stopErr := mgr.HandleCallback(context.Background(), 1001, "user-a", stopCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, stopCard.ProposalID))
+	_, _, tradeErr := mgr.HandleCallback(context.Background(), 1001, "user-a", tradeCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, tradeCard.ProposalID))
 
 	assert.ErrorIs(t, startErr, store.ErrProposalStale)
 	assert.ErrorIs(t, stopErr, store.ErrProposalStale)
@@ -123,9 +123,9 @@ func TestFix26_B1_ExpiredStartStopAndTradeBlockedBeforeSideEffect(t *testing.T) 
 	// Advance fake clock past 5-minute TTL while wall-clock status in DB stays "pending".
 	env.now = env.now.Add(6 * time.Minute)
 
-	_, _, startErr := mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
-	_, _, stopErr := mgr.HandleCallback(context.Background(), 1001, "user-a", stopCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
-	_, _, tradeErr := mgr.HandleCallback(context.Background(), 1001, "user-a", tradeCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, startErr := mgr.HandleCallback(context.Background(), 1001, "user-a", startCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, startCard.ProposalID))
+	_, _, stopErr := mgr.HandleCallback(context.Background(), 1001, "user-a", stopCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, stopCard.ProposalID))
+	_, _, tradeErr := mgr.HandleCallback(context.Background(), 1001, "user-a", tradeCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, tradeCard.ProposalID))
 
 	assert.ErrorIs(t, startErr, store.ErrProposalExpired)
 	assert.ErrorIs(t, stopErr, store.ErrProposalExpired)
@@ -210,6 +210,7 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 	t.Cleanup(func() { SetTaskSubmitterFactory(nil) })
 	mgr := NewManager(racePort, "tok", "alice@example.com", "user-a", mockGetLLM(llm),
 		WithStore(env.st),
+		WithBotSelfID(testBotSelfID),
 		WithClock(func() time.Time { return env.now }),
 		WithLangFunc(func() string { return "zh" }),
 		WithEquityFetcher(eqFn),
@@ -222,6 +223,7 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 	newReplica := func() *Agent {
 		a := New(racePort, "tok", "user-a", mockGetLLM(llm), "")
 		a.st, a.chatID, a.equityFn, a.tradeExec = env.st, 1001, eqFn, execFn
+		a.SetBotSelfID(testBotSelfID)
 		a.nowFn = func() time.Time { return env.now }
 		return a
 	}
@@ -234,7 +236,7 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err1 = a1.ConfirmProposal(context.Background(), "user-a", 1001, proposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			_, err1 = a1.ConfirmProposal(context.Background(), "user-a", 1001, proposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(env.st, 1001, proposalID))
 		}()
 		select {
 		case <-entered:
@@ -246,7 +248,7 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 		a2Done := make(chan struct{})
 		go func() {
 			defer close(a2Done)
-			_, err2 = a2.ConfirmProposal(context.Background(), "user-a", 1001, proposalID, nofxiagent.ProposalOptionConfirm, "", "zh")
+			_, err2 = a2.ConfirmProposal(context.Background(), "user-a", 1001, proposalID, nofxiagent.ProposalOptionConfirm, "", "zh", tgTestAuth(env.st, 1001, proposalID))
 		}()
 		select {
 		case <-a2Done:
@@ -255,7 +257,7 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 		cancelDone := make(chan struct{})
 		go func() {
 			defer close(cancelDone)
-			_, cancelErr = a2.CancelProposal(context.Background(), "user-a", 1001, proposalID, "zh")
+			_, cancelErr = a2.CancelProposal(context.Background(), "user-a", 1001, proposalID, "zh", tgTestAuth(env.st, 1001, proposalID))
 		}()
 		select {
 		case <-cancelDone:
@@ -302,15 +304,19 @@ func TestFix26_B1_ExternalFailureMarksFailedNoDuplicateRetry(t *testing.T) {
 	require.Len(t, out.DraftedProposals, 1)
 	pid := out.DraftedProposals[0].ProposalID
 
-	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", pid, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", pid, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, pid))
 	require.ErrorIs(t, err, boom)
 	row, getErr := env.st.ActionProposal().GetForUser(context.Background(), "user-a", pid)
 	require.NoError(t, getErr)
 	assert.Equal(t, store.ProposalStatusFailed, row.Status)
 
 	// Re-confirming after an unknown/failed external outcome must NOT re-execute.
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", pid, nofxiagent.ProposalOptionConfirm, "zh")
-	require.ErrorIs(t, err, store.ErrProposalAlreadyResolved)
+	// AC-03 makes failed an idempotent terminal outcome rather than 409 already-resolved.
+	_, repeatOut, err := mgr.HandleCallback(context.Background(), 1001, "user-a", pid, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, pid))
+	require.NoError(t, err)
+	require.NotNil(t, repeatOut)
+	assert.Equal(t, nofxiagent.ProposalStatusFailed, repeatOut.Result.Status)
+	assert.True(t, repeatOut.Result.AlreadyProcessed)
 	assert.Equal(t, int64(1), calls.Load())
 }
 
@@ -385,7 +391,7 @@ func TestFix26_H2_EquityDropReChecksConfirmLargeTier(t *testing.T) {
 	eqMu.Lock()
 	eq = 900.0
 	eqMu.Unlock()
-	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", normal249.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", normal249.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, normal249.ProposalID))
 	require.ErrorIs(t, err, store.ErrProposalStale)
 	assert.Contains(t, err.Error(), "confirm_large")
 	assert.Zero(t, execCalls.Load())
@@ -397,7 +403,7 @@ func TestFix26_H2_EquityDropReChecksConfirmLargeTier(t *testing.T) {
 	// Fresh 249 card at equity 900 requires confirm_large and succeeds once when confirmed with confirm_large.
 	large249 := draft(249)
 	assert.Equal(t, nofxiagent.ProposalOptionConfirmLarge, large249.Options[0].Key)
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", large249.ProposalID, nofxiagent.ProposalOptionConfirmLarge, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", large249.ProposalID, nofxiagent.ProposalOptionConfirmLarge, "zh", tgTestAuth(env.st, 1001, large249.ProposalID))
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), execCalls.Load())
 }

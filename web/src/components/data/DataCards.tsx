@@ -28,18 +28,18 @@ export function MarketOverviewCard({
   return (
     <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-[15px] font-semibold text-nofx-text">
+        <h3 className="text-[15px] font-semibold text-foreground">
           {t('dataPage.marketOverview', language)}
         </h3>
         {error && <FetchError lastSuccessAt={lastSuccessAt} />}
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-muted-foreground">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-foreground">
           {error}
         </div>
       ) : data ? (
@@ -50,8 +50,8 @@ export function MarketOverviewCard({
             sub={`${data.market_cap_change_24h >= 0 ? '+' : ''}${data.market_cap_change_24h.toFixed(1)}%`}
             subColor={
               data.market_cap_change_24h >= 0
-                ? 'text-nofx-success'
-                : 'text-nofx-danger'
+                ? 'text-foreground'
+                : 'text-foreground'
             }
           />
           <StatCell
@@ -100,12 +100,12 @@ function StatCell({
 }) {
   return (
     <div>
-      <div className="text-xs text-nofx-text-muted">{label}</div>
-      <div className="mt-1 text-[22px] font-semibold tracking-tight text-nofx-text">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="mt-1 text-[22px] font-semibold tracking-tight text-foreground">
         {value}
         {sub && (
           <span
-            className={`ml-2 text-[11px] font-mono font-normal ${subColor || 'text-nofx-text-muted'}`}
+            className={`ml-2 text-[11px] font-mono font-normal ${subColor || 'text-muted-foreground'}`}
           >
             {sub}
           </span>
@@ -132,13 +132,13 @@ export function FearGreedCard({
   return (
     <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-[15px] font-semibold text-nofx-text">
+        <h3 className="text-[15px] font-semibold text-foreground">
           {t('dataPage.fearGreed', language)}
         </h3>
         <div className="flex items-center gap-2">
           {error && <FetchError lastSuccessAt={lastSuccessAt} />}
           {data && !error && (
-            <span className="text-[10px] font-mono text-nofx-text-muted">
+            <span className="text-[10px] font-mono text-muted-foreground">
               {t('dataPage.updatedAt', language)}{' '}
               {formatIsoTime(data.updated_at)}
             </span>
@@ -147,22 +147,22 @@ export function FearGreedCard({
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-muted-foreground">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-foreground">
           {error}
         </div>
       ) : data ? (
         <div>
           <div className="flex h-[72px] items-center gap-4">
-            <span className="text-5xl font-semibold tracking-tight text-nofx-gold">
+            <span className="text-5xl font-semibold tracking-tight text-primary">
               {Math.round(data.value)}
             </span>
             <div className="space-y-1">
-              <div className="text-base text-nofx-text">{data.label}</div>
-              <div className="text-xs font-mono text-nofx-text-muted">
+              <div className="text-base text-foreground">{data.label}</div>
+              <div className="text-xs font-mono text-muted-foreground">
                 {data.change_24h === null
                   ? t('dataPage.change24hAccumulating', language)
                   : `24h: ${data.change_24h >= 0 ? '+' : ''}${data.change_24h.toFixed(0)}`}
@@ -170,13 +170,13 @@ export function FearGreedCard({
             </div>
           </div>
           {/* 指针条：0-100，指示点相对轨道双轴居中 */}
-          <div className="relative h-2.5 w-full rounded-full bg-gradient-to-r from-nofx-danger via-nofx-text-muted/40 to-nofx-success">
+          <div className="relative h-2.5 w-full rounded-full bg-gradient-to-r from-destructive via-muted-foreground/40 to-success">
             <div
               className="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[var(--line)] bg-white shadow-[var(--shadow-md)]"
               style={{ left: `${Math.min(100, Math.max(0, data.value))}%` }}
             />
           </div>
-          <div className="mt-2 flex justify-between text-[10px] font-mono text-nofx-text-muted">
+          <div className="mt-2 flex justify-between text-[10px] font-mono text-muted-foreground">
             <span>0</span>
             <span>25</span>
             <span>50</span>
@@ -208,18 +208,18 @@ export function NewsCard({
   return (
     <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-[15px] font-semibold text-nofx-text">
+        <h3 className="text-[15px] font-semibold text-foreground">
           {t('dataPage.newsAnnouncements', language)}
         </h3>
         {error && <FetchError lastSuccessAt={lastSuccessAt} />}
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-muted-foreground">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-foreground">
           {error}
         </div>
       ) : (
@@ -250,10 +250,10 @@ export function NewsList({
   if (items.length === 0) {
     return (
       <div>
-        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
+        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           {heading}
         </div>
-        <div className="py-2 text-sm font-mono text-nofx-text-muted">
+        <div className="py-2 text-sm font-mono text-muted-foreground">
           {t('dataPage.noItems', language)}
         </div>
       </div>
@@ -262,7 +262,7 @@ export function NewsList({
 
   return (
     <div className="min-w-0">
-      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
+      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         {heading}
       </div>
       <ul className="max-h-[420px] divide-y divide-[var(--line)] overflow-y-auto pr-2">
@@ -272,11 +272,11 @@ export function NewsList({
               href={item.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="line-clamp-2 text-[13px] leading-5 text-nofx-text transition-colors hover:text-nofx-gold"
+              className="line-clamp-2 text-[13px] leading-5 text-foreground transition-colors hover:text-primary"
             >
               {item.title}
             </a>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-nofx-text-muted">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
               <span>{item.source}</span>
               <span aria-hidden>·</span>
               <span className="font-mono">
@@ -286,10 +286,10 @@ export function NewsList({
                 <span
                   className={`rounded px-1 py-0.5 text-[10px] font-medium ${
                     item.sentiment === 'pos'
-                      ? 'bg-nofx-success/10 text-nofx-success'
+                      ? 'bg-success/10 text-foreground'
                       : item.sentiment === 'neg'
-                        ? 'bg-nofx-danger/10 text-nofx-danger'
-                        : 'bg-nofx-bg-deeper text-nofx-text-muted'
+                        ? 'bg-destructive/10 text-foreground'
+                        : 'bg-secondary text-muted-foreground'
                   }`}
                 >
                   {item.sentiment}
@@ -325,9 +325,9 @@ export function SentimentCard({
   return (
     <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="flex items-center text-[15px] font-semibold text-nofx-text">
+        <h3 className="flex items-center text-[15px] font-semibold text-foreground">
           {t('dataPage.socialSentiment', language)}
-          <span className="ml-2 text-[10px] font-mono text-nofx-text-muted">
+          <span className="ml-2 text-[10px] font-mono text-muted-foreground">
             {data?.coin || 'BTC'}
           </span>
         </h3>
@@ -335,45 +335,45 @@ export function SentimentCard({
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-muted-foreground">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-foreground">
           {error}
         </div>
       ) : data ? (
         <div>
           <div className="flex h-[72px] items-center gap-3 text-xs">
-            <span className="text-2xl font-semibold tracking-tight text-nofx-text">
+            <span className="text-2xl font-semibold tracking-tight text-foreground">
               {data.overall_sentiment.toFixed(2)}
             </span>
-            <span className="text-nofx-text-muted">{data.sentiment_label}</span>
-            <span className="ml-auto font-mono text-nofx-text-muted">
+            <span className="text-muted-foreground">{data.sentiment_label}</span>
+            <span className="ml-auto font-mono text-muted-foreground">
               {t('dataPage.mentions', language)} {data.mention_count}
             </span>
           </div>
           {/* 正负比例条 */}
           <div className="flex h-2.5 w-full overflow-hidden rounded-full">
             <div
-              className="bg-nofx-success"
+              className="bg-success"
               style={{ width: `${data.positive_ratio * 100}%` }}
             />
             <div
-              className="bg-nofx-text-muted/40"
+              className="bg-muted-foreground/40"
               style={{ width: `${data.neutral_ratio * 100}%` }}
             />
             <div
-              className="bg-nofx-danger"
+              className="bg-destructive"
               style={{ width: `${data.negative_ratio * 100}%` }}
             />
           </div>
-          <div className="mt-2 flex justify-between text-[10px] font-mono text-nofx-text-muted">
-            <span className="text-nofx-success">
+          <div className="mt-2 flex justify-between text-[10px] font-mono text-muted-foreground">
+            <span className="text-foreground">
               +{(data.positive_ratio * 100).toFixed(0)}%
             </span>
             <span>{(data.neutral_ratio * 100).toFixed(0)}%</span>
-            <span className="text-nofx-danger">
+            <span className="text-foreground">
               -{(data.negative_ratio * 100).toFixed(0)}%
             </span>
           </div>
@@ -401,7 +401,7 @@ export function LiquidationCard({
     <div className="data-card flex flex-col">
       <div className="mb-3 flex shrink-0 items-center justify-between">
         <div className="flex items-center gap-1.5">
-          <h3 className="text-[15px] font-semibold text-nofx-text">
+          <h3 className="text-[15px] font-semibold text-foreground">
             {t('dataPage.liquidationHotspots', language)}
           </h3>
           <HelpTip label={t('dataPage.liquidationHotspots', language)}>
@@ -411,17 +411,17 @@ export function LiquidationCard({
         </div>
         <div className="flex items-center gap-3">
           {data?.updated_at && (
-            <span className="text-[10px] font-mono text-nofx-text-muted">
+            <span className="text-[10px] font-mono text-muted-foreground">
               {t('dataPage.updatedAt', language)}{' '}
               {formatIsoTime(data.updated_at)}
             </span>
           )}
-          <span className="flex items-center gap-1 text-[11px] text-nofx-text-muted">
-            <span className="h-1.5 w-3 rounded-full bg-nofx-danger" />
+          <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span className="h-1.5 w-3 rounded-full bg-destructive" />
             {t('dataPage.longLiquidation', language)}
           </span>
-          <span className="flex items-center gap-1 text-[11px] text-nofx-text-muted">
-            <span className="h-1.5 w-3 rounded-full bg-nofx-success" />
+          <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span className="h-1.5 w-3 rounded-full bg-success" />
             {t('dataPage.shortLiquidation', language)}
           </span>
           {error && <FetchError lastSuccessAt={lastSuccessAt} />}
@@ -429,17 +429,17 @@ export function LiquidationCard({
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-muted-foreground">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-foreground">
           {error}
         </div>
       ) : data ? (
         <div className="relative min-h-0 flex-1">
           {data.hotspots.length === 0 ? (
-            <div className="py-4 text-center text-xs font-mono text-nofx-text-muted">
+            <div className="py-4 text-center text-xs font-mono text-muted-foreground">
               {t('dataPage.noLiquidationsInWindow', language)}
             </div>
           ) : (
@@ -452,22 +452,22 @@ export function LiquidationCard({
                     key={h.contract}
                     className="grid h-12 grid-cols-[minmax(84px,96px)_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--line)] text-xs last:border-b-0"
                   >
-                    <span className="truncate font-mono font-medium text-nofx-text">
+                    <span className="truncate font-mono font-medium text-foreground">
                       {h.contract}
                     </span>
-                    <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-nofx-bg-deeper">
+                    <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-secondary">
                       <div
-                        className="bg-nofx-danger"
+                        className="bg-destructive"
                         style={{ width: `${longPct}%` }}
                       />
                       <div
-                        className="bg-nofx-success"
+                        className="bg-success"
                         style={{ width: `${100 - longPct}%` }}
                       />
                     </div>
-                    <span className="shrink-0 text-right font-mono text-nofx-text-muted">
+                    <span className="shrink-0 text-right font-mono text-muted-foreground">
                       {formatCompactNumber(h.value)}
-                      <span className="ml-1 text-nofx-text-muted/70">
+                      <span className="ml-1 text-muted-foreground/70">
                         · {h.count}
                         {t('dataPage.ordersSuffix', language)}
                       </span>

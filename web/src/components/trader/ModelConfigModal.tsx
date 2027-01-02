@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Trash2,
   Brain,
@@ -6,11 +6,34 @@ import {
   ExternalLink,
   Maximize2,
   Minimize2,
+  ChevronLeft,
+  ChevronDown,
+  X,
 } from 'lucide-react'
 import type { AIModel, APIProtocol, ReasoningEffort } from '../../types'
 import { REASONING_EFFORTS } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
+import {
+  describeForceWriteFailure,
+  describeModelConfigError,
+  extractSafeModelErrorDetails,
+} from '../../lib/modelConfigErrors'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { getModelIcon } from '../common/ModelIcons'
 import { ModelStepIndicator } from './ModelStepIndicator'
 import { ModelCard } from './ModelCard'
@@ -38,11 +61,9 @@ function isClaude(model: AIModel): boolean {
   return model.provider?.trim().toLowerCase() === 'claude'
 }
 
-const FIELD_BORDER = 'border-[rgba(25,36,52,0.14)]'
-const inputClass = `w-full rounded-xl border ${FIELD_BORDER} bg-nofx-bg px-4 py-3 text-nofx-text`
 const labelClass =
-  'flex items-center gap-2 text-sm font-semibold text-nofx-text'
-const hintClass = 'text-xs text-nofx-text-muted'
+  'flex items-center gap-2 text-sm font-medium text-foreground'
+const hintClass = 'text-xs text-muted-foreground'
 
 interface ModelConfigModalProps {
   allModels: AIModel[]
@@ -57,10 +78,11 @@ interface ModelConfigModalProps {
     contextWindow?: number,
     maxOutputTokens?: number,
     apiProtocol?: APIProtocol
-  ) => void
+  ) => void | Promise<void>
   onDelete: (modelId: string) => void
   onClose: () => void
   language: Language
+  serverError?: { error: unknown; kind?: 'save' | 'force' } | null
 }
 
 export function ModelConfigModal({
@@ -71,6 +93,7 @@ export function ModelConfigModal({
   onDelete,
   onClose,
   language,
+  serverError,
 }: ModelConfigModalProps) {
   const [currentStep, setCurrentStep] = useState(editingModelId ? 1 : 0)
   const [selectedModelId, setSelectedModelId] = useState(editingModelId || '')
@@ -81,6 +104,8 @@ export function ModelConfigModal({
   const [contextWindow, setContextWindow] = useState('')
   const [maxOutputTokens, setMaxOutputTokens] = useState('')
   const [capabilityError, setCapabilityError] = useState('')
+  const [isSaving, setIsSaving] = useState(false)
+  const submittingRef = useRef(false)
   const [apiProtocol, setApiProtocol] = useState<APIProtocol | undefined>()
   // A new row only sends a protocol the user actually chose; otherwise the
   // backend applies the provider default.
@@ -148,6 +173,7 @@ export function ModelConfigModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (submittingRef.current) return
     if (!selectedModelId || (!apiKey.trim() && !hasStoredKey)) return
 
     const parsePositive = (value: string): number | undefined | null => {
@@ -181,16 +207,29 @@ export function ModelConfigModal({
       !!selectedModel &&
       !isClaude(selectedModel) &&
       (!!editingModelId || apiProtocolTouched)
-    onSave(
-      selectedModelId,
-      apiKey.trim(),
-      baseUrl.trim() || undefined,
-      modelName.trim() || undefined,
-      reasoningEffort,
-      parsedContext,
-      parsedMaxOutput,
-      sendsProtocol ? apiProtocol : undefined
-    )
+    const resetSaving = () => {
+      submittingRef.current = false
+      setIsSaving(false)
+    }
+    submittingRef.current = true
+    setIsSaving(true)
+    try {
+      void Promise.resolve(
+        onSave(
+          selectedModelId,
+          apiKey.trim(),
+          baseUrl.trim() || undefined,
+          modelName.trim() || undefined,
+          reasoningEffort,
+          parsedContext,
+          parsedMaxOutput,
+          sendsProtocol ? apiProtocol : undefined
+        )
+      ).then(resetSaving, resetSaving)
+    } catch (error) {
+      resetSaving()
+      throw error
+    }
   }
 
   const availableModels = allModels || []
@@ -201,76 +240,69 @@ export function ModelConfigModal({
   ]
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto backdrop-blur-xs">
-      <div
-        className="rounded-2xl w-full max-w-208 relative my-8 shadow-2xl bg-nofx-bg-lighter"
-        style={{ maxHeight: 'calc(100vh - 4rem)' }}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between p-6 pb-2">
-          <div className="flex items-center gap-3">
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent
+          ref={(node) => { const b = node ? Array.from(node.children).find((el) => el.tagName === "BUTTON" && el.classList.contains("absolute")) : undefined; if (b) (b as HTMLElement).style.display = "none" }}
+          className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-2xl gap-0 overflow-y-auto p-0">
+        <DialogHeader className="flex-row items-center justify-between space-y-0 border-b border-border px-4 py-3 text-left sm:px-6">
+          <div className="flex min-w-0 items-center gap-2">
             {currentStep > 0 && !editingModelId && (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={handleBack}
                 aria-label={t('modelConfig.back', language)}
-                className="p-2 rounded-lg text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
+                title={t('modelConfig.back', language)}
               >
-                <svg
-                  className="w-5 h-5"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M15 19l-7-7 7-7"
-                  />
-                </svg>
-              </button>
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
             )}
-            <h3 className="text-xl font-bold text-nofx-text">
+            <DialogTitle className="truncate text-base sm:text-lg">
               {editingModelId
                 ? t('editAIModel', language)
                 : t('addAIModel', language)}
-            </h3>
+            </DialogTitle>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1">
             {editingModelId && (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={() => onDelete(editingModelId)}
                 aria-label={t('modelConfigModal.delete', language)}
-                className="p-2 rounded-lg text-nofx-danger hover:bg-nofx-danger/20 transition-colors"
+                title={t('modelConfigModal.delete', language)}
               >
-                <Trash2 className="w-4 h-4" />
-              </button>
+                <Trash2 className="h-4 w-4" />
+              </Button>
             )}
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={onClose}
               aria-label={t('modelConfigModal.close', language)}
-              className="p-2 rounded-lg text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
+              title={t('modelConfigModal.close', language)}
             >
-              ✕
-            </button>
+              <X className="h-4 w-4" />
+            </Button>
           </div>
-        </div>
-
-        {/* Step Indicator */}
+        </DialogHeader>
+        <DialogDescription className="sr-only">
+          {t('modelConfig.configureApi', language)}
+        </DialogDescription>
         {!editingModelId && (
-          <div className="px-6">
+          <div className="px-4 pt-4 sm:px-6">
             <ModelStepIndicator currentStep={currentStep} labels={stepLabels} />
           </div>
         )}
-
-        {/* Content */}
-        <div
-          className="px-6 pb-6 overflow-y-auto"
-          style={{ maxHeight: 'calc(100vh - 16rem)' }}
-        >
+        <div className="px-4 pb-4 sm:px-6 sm:pb-6">
           {/* Step 0: Select Model */}
           {currentStep === 0 && !editingModelId && (
             <ModelSelectionStep
@@ -294,6 +326,7 @@ export function ModelConfigModal({
               maxOutputTokens={maxOutputTokens}
               capabilityError={capabilityError}
               hasStoredKey={hasStoredKey}
+              isSaving={isSaving}
               editingModelId={editingModelId}
               apiProtocol={apiProtocol}
               onApiKeyChange={setApiKey}
@@ -315,11 +348,12 @@ export function ModelConfigModal({
               onBack={handleBack}
               onSubmit={handleSubmit}
               language={language}
+              serverError={serverError}
             />
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -340,11 +374,11 @@ function ModelSelectionStep({
 }) {
   return (
     <div className="space-y-4">
-      <div className="text-sm font-semibold text-nofx-text">
+      <div className="text-sm font-medium text-foreground">
         {t('modelConfig.chooseProvider', language)}
       </div>
 
-      <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {availableModels.map((model) => (
           <ModelCard
             key={model.id}
@@ -355,7 +389,7 @@ function ModelSelectionStep({
           />
         ))}
       </div>
-      <div className="text-xs text-center pt-2 text-nofx-text-muted">
+      <div className="pt-2 text-center text-xs text-muted-foreground">
         {t('modelConfig.modelsConfigured', language)}
       </div>
     </div>
@@ -372,6 +406,7 @@ function StandardProviderConfigForm({
   maxOutputTokens,
   capabilityError,
   hasStoredKey,
+  isSaving,
   editingModelId,
   apiProtocol,
   onApiKeyChange,
@@ -384,6 +419,7 @@ function StandardProviderConfigForm({
   onBack,
   onSubmit,
   language,
+  serverError,
 }: {
   selectedModel: AIModel
   apiKey: string
@@ -394,6 +430,7 @@ function StandardProviderConfigForm({
   maxOutputTokens: string
   capabilityError: string
   hasStoredKey: boolean
+  isSaving: boolean
   editingModelId: string | null
   apiProtocol: APIProtocol | undefined
   onApiKeyChange: (value: string) => void
@@ -406,28 +443,27 @@ function StandardProviderConfigForm({
   onBack: () => void
   onSubmit: (e: React.FormEvent) => void
   language: Language
+  serverError?: { error: unknown; kind?: 'save' | 'force' } | null
 }) {
   return (
     <form onSubmit={onSubmit} className="space-y-5">
       {/* Selected Model Header */}
-      <div
-        className={`p-4 rounded-xl flex items-center gap-4 border ${FIELD_BORDER} bg-nofx-bg`}
-      >
-        <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-nofx-bg-deeper border border-nofx-gold/20">
+      <div className="flex items-center gap-4 rounded-lg border border-border bg-muted p-4">
+        <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-muted border border-border">
           {getModelIcon(selectedModel.provider || selectedModel.id, {
             width: 32,
             height: 32,
           }) || (
-            <span className="text-lg font-bold text-nofx-gold">
+            <span className="text-lg font-bold text-primary">
               {selectedModel.name[0]}
             </span>
           )}
         </div>
         <div className="flex-1">
-          <div className="font-semibold text-lg text-nofx-text">
+          <div className="font-semibold text-lg text-foreground">
             {getShortName(selectedModel.name)}
           </div>
-          <div className="text-xs text-nofx-text-muted">
+          <div className="text-xs text-muted-foreground">
             {selectedModel.provider} •{' '}
             {AI_PROVIDER_CONFIG[selectedModel.provider]?.defaultModel ||
               selectedModel.id}
@@ -438,22 +474,20 @@ function StandardProviderConfigForm({
             href={AI_PROVIDER_CONFIG[selectedModel.provider].apiUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-2 px-4 py-2 rounded-lg border border-nofx-gold/30 bg-nofx-gold/10 text-nofx-gold transition-all hover:scale-105"
+            className="flex h-auto shrink-0 items-center gap-1 rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
           >
-            <ExternalLink className="w-4 h-4" />
-            <span className="text-sm font-medium">
-              {t('modelConfig.getApiKey', language)}
-            </span>
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('modelConfig.getApiKey', language)}</span>
           </a>
         )}
       </div>
 
       {/* Kimi Warning */}
       {selectedModel.provider === 'kimi' && (
-        <div className="p-4 rounded-xl border border-nofx-danger/30 bg-nofx-danger/10">
+        <div className="p-4 rounded-xl border border-destructive/40 bg-destructive/5">
           <div className="flex items-start gap-2">
             <span style={{ fontSize: '16px' }}>⚠️</span>
-            <div className="text-sm text-nofx-danger">
+            <div className="text-sm text-foreground">
               {t('kimiApiNote', language)}
             </div>
           </div>
@@ -461,19 +495,19 @@ function StandardProviderConfigForm({
       )}
 
       {/* API Key */}
-      {editingModelId && selectedModel && 'has_api_key' in selectedModel && (
-        <div className="p-3 rounded-xl text-xs border border-nofx-success/20 bg-nofx-success/8 text-nofx-success">
+      {editingModelId && (
+        <div className="rounded-md border border-border bg-muted p-3 text-xs text-foreground">
           {t('modelConfigModal.keyStatus', language)}
-          {selectedModel.has_api_key
+          {hasStoredKey
             ? t('modelConfigModal.keyConfigured', language)
             : t('modelConfigModal.keyMissing', language)}
         </div>
       )}
 
       <div className="space-y-2">
-        <label className={labelClass}>
+        <Label htmlFor="model-api-key" className={labelClass}>
           <svg
-            className="w-4 h-4 text-nofx-gold"
+            className="w-4 h-4 text-primary"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -485,9 +519,10 @@ function StandardProviderConfigForm({
               d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"
             />
           </svg>
-          API Key{!hasStoredKey && ' *'}
-        </label>
-        <input
+          <span>API Key{!hasStoredKey && ' *'}</span>
+        </Label>
+        <Input
+          id="model-api-key"
           type="password"
           value={apiKey}
           onChange={(e) => onApiKeyChange(e.target.value)}
@@ -496,16 +531,15 @@ function StandardProviderConfigForm({
               ? t('modelConfigModal.savedKeyPlaceholder', language)
               : t('enterAPIKey', language)
           }
-          className={inputClass}
           required={!hasStoredKey}
         />
       </div>
 
       {/* Custom Base URL */}
       <div className="space-y-2">
-        <label className={labelClass}>
+        <Label htmlFor="model-base-url" className={labelClass}>
           <svg
-            className="w-4 h-4 text-nofx-gold"
+            className="w-4 h-4 text-primary"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -518,22 +552,22 @@ function StandardProviderConfigForm({
             />
           </svg>
           {t('customBaseURL', language)}
-        </label>
-        <input
+        </Label>
+        <Input
+          id="model-base-url"
           type="url"
           value={baseUrl}
           onChange={(e) => onBaseUrlChange(e.target.value)}
           placeholder={t('customBaseURLPlaceholder', language)}
-          className={inputClass}
         />
         <div className={hintClass}>{t('leaveBlankForDefault', language)}</div>
       </div>
 
       {/* Custom Model Name */}
       <div className="space-y-2">
-        <label className={labelClass}>
+        <Label htmlFor="model-custom-name" className={labelClass}>
           <svg
-            className="w-4 h-4 text-nofx-gold"
+            className="w-4 h-4 text-primary"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -546,13 +580,13 @@ function StandardProviderConfigForm({
             />
           </svg>
           {t('customModelName', language)}
-        </label>
-        <input
+        </Label>
+        <Input
+          id="model-custom-name"
           type="text"
           value={modelName}
           onChange={(e) => onModelNameChange(e.target.value)}
           placeholder={t('customModelNamePlaceholder', language)}
-          className={inputClass}
         />
         <div className={hintClass}>
           {t('leaveBlankForDefaultModel', language)}
@@ -562,10 +596,10 @@ function StandardProviderConfigForm({
       {/* API Protocol (Claude is fixed to Messages, so it has no choice here) */}
       {!isClaude(selectedModel) && (
         <div className="space-y-2">
-          <label className={labelClass}>
-            <Cable className="w-4 h-4 text-nofx-gold" />
+          <div className={labelClass}>
+            <Cable className="w-4 h-4 text-primary" />
             {t('settings.modelApiProtocol', language)}
-          </label>
+          </div>
           <div
             className="grid grid-cols-2 gap-2"
             role="group"
@@ -574,19 +608,16 @@ function StandardProviderConfigForm({
             {PROTOCOL_OPTIONS.map((option) => {
               const selected = apiProtocol === option.value
               return (
-                <button
+                <Button
                   key={option.value}
                   type="button"
+                  variant={selected ? 'default' : 'outline'}
                   aria-pressed={selected}
                   onClick={() => onApiProtocolChange(option.value)}
-                  className={`px-2 py-2 rounded-lg text-xs font-semibold border transition-all ${
-                    selected
-                      ? 'bg-nofx-gold/15 border-nofx-gold text-nofx-gold'
-                      : `bg-nofx-bg ${FIELD_BORDER} text-nofx-text-muted`
-                  }`}
+                  className="h-auto whitespace-normal px-2 py-2 text-xs"
                 >
                   {t(option.labelKey, language)}
-                </button>
+                </Button>
               )
             })}
           </div>
@@ -597,11 +628,11 @@ function StandardProviderConfigForm({
           wheel so scrolling the modal to the save button cannot alter the value. */}
       <div className="space-y-2">
         <label className={labelClass}>
-          <Maximize2 className="w-4 h-4 text-nofx-gold" />
+          <Maximize2 className="w-4 h-4 text-primary" />
           {t('modelConfig.contextWindow', language)}
         </label>
         <div className="relative">
-          <input
+          <Input
             type="number"
             step={1}
             inputMode="numeric"
@@ -611,9 +642,9 @@ function StandardProviderConfigForm({
             placeholder="1000000"
             aria-label={t('modelConfig.contextWindow', language)}
             data-testid="model-context-window-input"
-            className={`${inputClass} pr-20`}
+            className="pr-14"
           />
-          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-nofx-text-muted">
+          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
             tokens
           </span>
         </div>
@@ -625,11 +656,11 @@ function StandardProviderConfigForm({
       {/* Max Output Tokens */}
       <div className="space-y-2">
         <label className={labelClass}>
-          <Minimize2 className="w-4 h-4 text-nofx-gold" />
+          <Minimize2 className="w-4 h-4 text-primary" />
           {t('modelConfig.maxOutputTokens', language)}
         </label>
         <div className="relative">
-          <input
+          <Input
             type="number"
             step={1}
             inputMode="numeric"
@@ -639,9 +670,9 @@ function StandardProviderConfigForm({
             placeholder="65536"
             aria-label={t('modelConfig.maxOutputTokens', language)}
             data-testid="model-max-output-input"
-            className={`${inputClass} pr-20`}
+            className="pr-14"
           />
-          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-nofx-text-muted">
+          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
             tokens
           </span>
         </div>
@@ -652,7 +683,7 @@ function StandardProviderConfigForm({
 
       {capabilityError && (
         <div
-          className="p-3 rounded-xl text-xs border border-nofx-danger/30 bg-nofx-danger/10 text-nofx-danger"
+          className="p-3 rounded-xl text-xs border border-destructive/40 bg-destructive/5 text-foreground"
           role="alert"
           data-testid="model-capability-error"
         >
@@ -662,31 +693,28 @@ function StandardProviderConfigForm({
 
       {/* Reasoning Effort */}
       <div className="space-y-2">
-        <label className={labelClass}>
-          <Brain className="w-4 h-4 text-nofx-gold" />
+        <div className={labelClass}>
+          <Brain className="w-4 h-4 text-primary" />
           {t('reasoningEffort', language)}
-        </label>
+        </div>
         <div
-          className="grid grid-cols-5 gap-2"
+          className="grid grid-cols-3 sm:grid-cols-5 gap-2"
           role="group"
           aria-label={t('reasoningEffort', language)}
         >
           {REASONING_EFFORTS.map((effort) => {
             const selected = reasoningEffort === effort
             return (
-              <button
+              <Button
                 key={effort}
                 type="button"
+                variant={selected ? 'default' : 'outline'}
                 aria-pressed={selected}
                 onClick={() => onReasoningEffortChange(effort)}
-                className={`px-2 py-2 rounded-lg text-xs font-semibold border transition-all ${
-                  selected
-                    ? 'bg-nofx-gold/15 border-nofx-gold text-nofx-gold'
-                    : `bg-nofx-bg ${FIELD_BORDER} text-nofx-text-muted`
-                }`}
+                className="h-auto whitespace-normal px-1 py-2 text-xs"
               >
                 {t(EFFORT_LABEL_KEYS[effort], language)}
-              </button>
+              </Button>
             )
           })}
         </div>
@@ -694,8 +722,8 @@ function StandardProviderConfigForm({
       </div>
 
       {/* Info Box */}
-      <div className="p-4 rounded-xl border border-nofx-gold/20 bg-nofx-gold/8">
-        <div className="text-sm font-semibold mb-2 flex items-center gap-2 text-nofx-gold">
+      <div className="p-4 rounded-xl border border-border bg-muted">
+        <div className="text-sm font-semibold mb-2 flex items-center gap-2 text-primary">
           <Brain className="w-4 h-4" />
           {t('information', language)}
         </div>
@@ -706,38 +734,101 @@ function StandardProviderConfigForm({
         </div>
       </div>
 
+      {serverError && (
+        <ServerErrorAlert serverError={serverError} language={language} />
+      )}
+
       {/* Buttons */}
-      <div className="flex gap-3 pt-4">
-        <button
+      <div className="flex gap-3 pt-2">
+        <Button
           type="button"
+          variant="outline"
           onClick={onBack}
-          className="flex-1 px-4 py-3 rounded-xl text-sm font-semibold bg-nofx-bg-deeper text-nofx-text-muted transition-all hover:bg-nofx-bg"
+          className="flex-1"
         >
           {editingModelId
             ? t('cancel', language)
             : t('modelConfig.back', language)}
-        </button>
-        <button
+        </Button>
+        <Button
           type="submit"
-          disabled={!selectedModel || (!apiKey.trim() && !hasStoredKey)}
-          className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold bg-nofx-gold text-white transition-all hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={
+            isSaving || !selectedModel || (!apiKey.trim() && !hasStoredKey)
+          }
+          aria-busy={isSaving || undefined}
+          className="h-auto flex-1 whitespace-normal"
         >
-          {t('saveConfig', language)}
-          <svg
-            className="w-4 h-4"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M14 5l7 7m0 0l-7 7m7-7H3"
-            />
-          </svg>
-        </button>
+          {isSaving ? t('saving', language) : t('saveConfig', language)}
+        </Button>
       </div>
     </form>
+  )
+}
+
+function ServerErrorAlert({
+  serverError,
+  language,
+}: {
+  serverError: { error: unknown; kind?: 'save' | 'force' }
+  language: Language
+}) {
+  const reason =
+    serverError.kind === 'force'
+      ? describeForceWriteFailure(serverError.error, language).title
+      : describeModelConfigError(serverError.error, language)
+  const details = extractSafeModelErrorDetails(serverError.error)
+  return (
+    <div
+      role="alert"
+      data-testid="model-save-error"
+      className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-foreground"
+    >
+      <p className="leading-5">{reason}</p>
+      {(details.code || details.operationId) && (
+        <Collapsible className="mt-2">
+          <div className="flex justify-end">
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="model-error-details-trigger"
+                className="h-7 px-2 text-xs text-muted-foreground"
+              >
+                {t('modelConfigModal.errorDetails', language)}
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              </Button>
+            </CollapsibleTrigger>
+          </div>
+          <CollapsibleContent
+            data-testid="model-error-details-content"
+            className="mt-2 rounded border border-border bg-card p-2"
+          >
+            <dl className="space-y-1 text-xs">
+              {details.code && (
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <dt className="text-muted-foreground">
+                    {t('modelConfigModal.errorCodeLabel', language)}
+                  </dt>
+                  <dd className="break-all font-mono text-foreground">
+                    {details.code}
+                  </dd>
+                </div>
+              )}
+              {details.operationId && (
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <dt className="text-muted-foreground">
+                    {t('modelConfigModal.operationIdLabel', language)}
+                  </dt>
+                  <dd className="break-all font-mono text-foreground">
+                    {details.operationId}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </div>
   )
 }

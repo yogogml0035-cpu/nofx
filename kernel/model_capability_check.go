@@ -167,29 +167,33 @@ func ModelCapabilityImpactMessage(lang, modelName string, impacts []ModelCapabil
 	}
 }
 
-// ForcedStopSuccessMessage is the localized success warning after a force
-// model update stopped affected traders and scheduled the async reload.
-func ForcedStopSuccessMessage(lang string, stopped int) string {
-	switch lang {
-	case "en":
-		return fmt.Sprintf("%d affected running trader(s) were stopped (desired_state=stopped, runtime_status=restricted, reason model_capability_reduced). The model was updated; runtime hot reload continues in the background.", stopped)
-	case "id":
-		return fmt.Sprintf("%d trader yang berjalan dihentikan (desired_state=stopped, runtime_status=restricted, alasan model_capability_reduced). Model diperbarui; hot reload runtime berlanjut di latar belakang.", stopped)
-	default:
-		return fmt.Sprintf("已强制停止 %d 个受影响的运行中交易员（desired_state=stopped、runtime_status=restricted，原因 model_capability_reduced）；模型已更新，运行时热加载正在后台执行", stopped)
+const (
+	CodeModelCapabilityAffectsRunningTraders = "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS"
+	CodeModelCapabilityConflict              = "MODEL_CAPABILITY_CONFLICT"
+	CodeModelStopFailed                      = "MODEL_STOP_FAILED"
+	CodeModelWriteFailedAfterStoppingTraders = "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS"
+	CodeModelForcedStopApplied               = "MODEL_FORCED_STOP_APPLIED"
+	CodeModelForcedStopWriteFailed           = "MODEL_FORCED_STOP_WRITE_FAILED"
+)
+
+// ModelCapabilityNotice is a structured business outcome rendered by each
+// caller in its current language from code and params, never from raw text.
+type ModelCapabilityNotice struct {
+	Code   string         `json:"code"`
+	Params map[string]int `json:"params"`
+}
+
+func ForcedStopSuccessMessage(stopped int) ModelCapabilityNotice {
+	return ModelCapabilityNotice{
+		Code:   CodeModelForcedStopApplied,
+		Params: map[string]int{"stopped_traders": stopped},
 	}
 }
 
-// ForcedStopFailureWarning is the localized warning when a forced model write
-// failed after affected traders were already stopped.
-func ForcedStopFailureWarning(lang string, stopped int) string {
-	switch lang {
-	case "en":
-		return fmt.Sprintf("The model write failed; %d affected running trader(s) were already stopped (desired_state=stopped, runtime_status=restricted) and must be started manually.", stopped)
-	case "id":
-		return fmt.Sprintf("Penulisan model gagal; %d trader yang berjalan sudah dihentikan (desired_state=stopped, runtime_status=restricted) dan harus dijalankan ulang secara manual.", stopped)
-	default:
-		return fmt.Sprintf("模型写入失败；%d 个受影响的运行中交易员已被停止（desired_state=stopped、runtime_status=restricted），需要手动启动。", stopped)
+func ForcedStopFailureWarning(stopped int) ModelCapabilityNotice {
+	return ModelCapabilityNotice{
+		Code:   CodeModelForcedStopWriteFailed,
+		Params: map[string]int{"stopped_traders": stopped},
 	}
 }
 

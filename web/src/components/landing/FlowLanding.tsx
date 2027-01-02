@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
+import { useSystemConfig } from '../../hooks/useSystemConfig'
 import { OFFICIAL_LINKS } from '../../constants/branding'
 import type { Language } from '../../i18n/translations'
 import { ROUTES } from '../../router/paths'
@@ -35,6 +36,7 @@ export default function FlowLanding({
 }) {
   const copy = landingCopy[language]
   const { user } = useAuth()
+  const { config: systemConfig } = useSystemConfig()
   // Guests cannot open workspace routes; the landing page shows its login guide instead.
   const guard =
     (to: string, featureName: string) =>
@@ -69,9 +71,11 @@ export default function FlowLanding({
             <Link to={ROUTES.login}>
               {copy.signIn} <ArrowUpRight size={16} />
             </Link>
-            <Link to={ROUTES.register}>
-              {copy.register} <ArrowUpRight size={16} />
-            </Link>
+            {!user && systemConfig?.initialized === false && (
+              <Link to={ROUTES.register}>
+                {copy.register} <ArrowUpRight size={16} />
+              </Link>
+            )}
           </div>
           <div className="flow-hero-trust">
             <span>

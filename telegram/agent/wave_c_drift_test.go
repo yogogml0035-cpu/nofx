@@ -34,7 +34,7 @@ func TestWaveC_DeleteChecksLiveStopPendingMarks(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, out.DraftedProposals[0].ProposalID))
 	require.Error(t, err, "trader delete must fail when a live stop-pending mark exists")
 
 	row, getErr := env.st.Trader().GetByID("t-del-mark")
@@ -68,7 +68,7 @@ func TestWaveC_StrategyUpdateChecksAffectedSetStaleness(t *testing.T) {
 		DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
 	}))
 
-	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, out.DraftedProposals[0].ProposalID))
 	require.ErrorIs(t, err, store.ErrProposalStale)
 }
 
@@ -121,7 +121,7 @@ func TestWaveC_RebindResetsInitialBalanceAndWritesSegment(t *testing.T) {
 	out := mgr.RunWithHooks(context.Background(), 1001, "rebind", RunHooks{})
 	require.Len(t, out.DraftedProposals, 1)
 
-	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, out.DraftedProposals[0].ProposalID))
 	require.NoError(t, err)
 
 	updated, err := env.st.Trader().GetByID("t-rebind")
@@ -175,7 +175,7 @@ func TestWaveC_ForkNameUniquenessScanClampAndSort(t *testing.T) {
 	mgr := env.newManager(llm)
 	out := mgr.RunWithHooks(context.Background(), 1001, "create", RunHooks{})
 	require.Len(t, out.DraftedProposals, 1)
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, out.DraftedProposals[0].ProposalID))
 	require.NoError(t, err)
 	var fast store.Trader
 	require.NoError(t, env.st.GormDB().Where("name = ?", "Fast").First(&fast).Error)
@@ -189,7 +189,10 @@ func TestWaveC_ForkNameUniquenessScanClampAndSort(t *testing.T) {
 	llm.calls = 0
 	out2 := mgr.RunWithHooks(context.Background(), 1001, "fork", RunHooks{})
 	require.Len(t, out2.DraftedProposals, 1)
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionForkForTrader, "zh")
+	_, _, pickErr := mgr.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionForkForTrader, "zh", tgTestAuth(env.st, 1001, out2.DraftedProposals[0].ProposalID))
+	require.NoError(t, pickErr)
+	assert.Equal(t, store.ProposalStatusPending, t07ProposalStatus(t, env.st, "user-a", out2.DraftedProposals[0].ProposalID), "fork picker must keep card pending before explicit target click")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out2.DraftedProposals[0].ProposalID, "fork_target:0", "zh", tgTestAuth(env.st, 1001, out2.DraftedProposals[0].ProposalID))
 	require.NoError(t, err)
 	rebound, err := env.st.Trader().GetByID("t-z")
 	require.NoError(t, err)
@@ -222,12 +225,13 @@ func TestWaveC_HandoverRequiredMessageOnTelegramStart(t *testing.T) {
 	t.Cleanup(func() { SetTaskSubmitterFactory(nil) })
 	mgr := NewManager(port, "tok", "alice@example.com", "user-a", mockGetLLM(llm),
 		WithStore(env.st),
+		WithBotSelfID(testBotSelfID),
 		WithLangFunc(func() string { return "zh" }),
 	)
 	out := mgr.RunWithHooks(context.Background(), 1001, "start", RunHooks{})
 	require.Len(t, out.DraftedProposals, 1)
 
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", out.DraftedProposals[0].ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, out.DraftedProposals[0].ProposalID))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Web")
 	assert.Contains(t, err.Error(), "交接")

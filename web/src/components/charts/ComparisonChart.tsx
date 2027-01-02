@@ -23,6 +23,8 @@ import { getTraderColor } from '../../utils/traderColors'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t, type Language } from '../../i18n/translations'
 import type { WorkspaceTraderContributionSeries } from '../../types'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 
 const TIME_PERIODS = [
   { key: '1d', hours: 24 },
@@ -468,32 +470,30 @@ export function ComparisonChart({
         {TIME_PERIODS.map((period) => {
           const active = selectedHours === period.hours
           return (
-            <button
+            <Button
               key={period.key}
               type="button"
+              size="sm"
+              variant={active ? 'default' : 'outline'}
+              aria-pressed={active}
               onClick={() => handleSelectHours(period.hours)}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium transition-all"
-              style={{
-                background: active
-                  ? 'rgba(41,91,232, 0.15)'
-                  : 'rgba(25,36,52, 0.04)',
-                color: active ? '#295be8' : '#707e92',
-                border: `1px solid ${
-                  active ? 'rgba(41,91,232, 0.4)' : 'rgba(25,36,52, 0.14)'
-                }`,
-              }}
+              className={`h-8 px-3 text-xs ${
+                active
+                  ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                  : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+              }`}
             >
               {t(`comparisonChart.${period.key}`, language)}
-            </button>
+            </Button>
           )
         })}
       </div>
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-nofx-text-muted">
-        <span className="rounded bg-[#edf2ff] px-2 py-0.5 font-medium text-[#295be8]">
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="rounded bg-accent px-2 py-0.5 font-medium text-accent-foreground">
           {t('workspace.chart.unitUsdt', language)}
         </span>
         {batch && !batch.complete ? (
-          <span className="font-medium text-amber-700">
+          <span className="font-medium text-foreground">
             {t('workspace.summary.incomplete', language)}
           </span>
         ) : null}
@@ -514,19 +514,10 @@ export function ComparisonChart({
       <div className="space-y-4">
         {rangeControls}
         <div className="flex flex-col items-center justify-center py-20">
-          <div
-            className="relative h-16 w-16 animate-spin rounded-full border-4 border-t-transparent"
-            style={{ borderColor: '#295be8', borderTopColor: 'transparent' }}
-          >
-            <TrendingUp
-              className="absolute left-1/2 top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2"
-              style={{ color: '#295be8' }}
-            />
+          <div className="relative flex h-16 w-16 animate-pulse items-center justify-center rounded-full border border-border bg-muted">
+            <TrendingUp className="h-6 w-6 text-primary" aria-hidden="true" />
           </div>
-          <div
-            className="mt-4 text-sm font-medium"
-            style={{ color: '#707e92' }}
-          >
+          <div className="mt-4 text-sm font-medium text-muted-foreground">
             {t('loadingChartData', language) || 'Loading chart data...'}
           </div>
         </div>
@@ -539,16 +530,18 @@ export function ComparisonChart({
       <div className="space-y-4">
         {rangeControls}
         <div className="flex flex-col items-center justify-center py-20 text-center">
-          <div className="text-sm font-medium text-nofx-danger">
+          <div className="text-sm font-medium text-foreground">
             {t('workspace.summary.loadFailed', language)}
           </div>
-          <button
+          <Button
             type="button"
-            className="mt-3 rounded-lg border border-[var(--line)] px-3 py-1.5 text-xs font-semibold"
+            variant="outline"
+            size="sm"
+            className="mt-3 border-border text-xs"
             onClick={() => void mutate()}
           >
             {t('workspace.summary.retry', language)}
-          </button>
+          </Button>
         </div>
       </div>
     )
@@ -574,11 +567,12 @@ export function ComparisonChart({
           key={trader.trader_id}
           data-testid={`chart-legend-nodata-${trader.trader_id}`}
           title={reason}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-dashed border-[var(--line)] bg-[#f8fafd] px-3 py-1.5 text-xs text-nofx-text-muted"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-dashed border-border bg-muted px-3 py-1.5 text-xs text-muted-foreground"
         >
           <span
-            className="h-2 w-2 shrink-0 rounded-full opacity-40"
+            className="h-2 w-2 shrink-0 rounded-full opacity-60"
             style={{ background: color }}
+            aria-hidden="true"
           />
           <span className="max-w-[110px] truncate font-medium">
             {trader.trader_name}
@@ -596,18 +590,19 @@ export function ComparisonChart({
         type="button"
         aria-pressed={!isHidden}
         onClick={() => toggleTrader(trader.trader_id)}
-        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-all ${
+        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors ${
           isHidden
-            ? 'border-[var(--line)] bg-[#f4f6fa] text-nofx-text-muted opacity-60 hover:opacity-90'
-            : 'border-[var(--line)] bg-white text-nofx-text-main shadow-2xs hover:border-[#c8d7fc]'
+            ? 'border-border bg-muted text-muted-foreground'
+            : 'border-border bg-card text-card-foreground shadow-2xs hover:bg-accent/50'
         }`}
       >
         <span
           className="h-2 w-2 shrink-0 rounded-full"
           style={{
             background: color,
-            opacity: isHidden ? 0.35 : 1,
+            opacity: isHidden ? 0.45 : 1,
           }}
+          aria-hidden="true"
         />
         <span
           className={`max-w-[120px] truncate font-semibold ${
@@ -625,7 +620,7 @@ export function ComparisonChart({
           {formatUsdt(series?.net, t('workspace.summary.unknown', language))}
         </span>
         {showReturn ? (
-          <span className="font-mono text-[10px] text-nofx-text-muted">
+          <span className="font-mono text-[10px] text-muted-foreground">
             {t('workspace.summary.returnRate', language, {
               value: (series!.return! * 100).toFixed(2),
             })}
@@ -633,7 +628,7 @@ export function ComparisonChart({
         ) : null}
         {series?.gaps?.length ? (
           <span
-            className="text-[10px] font-semibold text-amber-700"
+            className="text-[10px] font-semibold text-foreground"
             title={series.gaps.map((gap) => gap.message || gap.code).join(', ')}
           >
             {t(
@@ -677,40 +672,46 @@ export function ComparisonChart({
         <div className="flex flex-wrap items-center justify-between gap-2">
           {isCompactMode ? (
             <div className="flex flex-wrap items-center gap-2">
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 data-testid="chart-legend-picker-trigger"
                 aria-expanded={pickerOpen}
                 onClick={() => setPickerOpen((prev) => !prev)}
-                className="inline-flex items-center gap-2 rounded-lg border border-[var(--line)] bg-white px-3 py-1.5 text-xs font-semibold text-nofx-text-main hover:border-[#c8d7fc] hover:bg-[#f4f7ff]"
+                className="h-auto border-border bg-card px-3 py-1.5 text-xs font-semibold text-card-foreground hover:bg-accent/50"
               >
                 <span>{t('workspace.chart.pickerLabel', language)}</span>
-                <span className="rounded bg-[#edf2ff] px-1.5 py-0.5 font-mono text-[11px] text-[#295be8]">
+                <span className="rounded bg-accent px-1.5 py-0.5 font-mono text-[11px] text-accent-foreground">
                   {visiblePlottableCount}/{traders.length}
                 </span>
-                <ChevronDown className="h-3.5 w-3.5 text-nofx-text-muted" />
-              </button>
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              </Button>
               {hiddenTraderIds.size > 0 && !allDataCurvesHidden ? (
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={restoreAll}
-                  className="rounded-lg border border-[var(--line)] bg-white px-2.5 py-1.5 text-xs font-medium text-[#295be8] hover:bg-[#f4f7ff]"
+                  className="h-auto border-border bg-card px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-accent"
                 >
                   {t('workspace.chart.restoreAll', language)}
-                </button>
+                </Button>
               ) : null}
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               {traders.map((trader) => renderLegendChip(trader))}
               {hiddenTraderIds.size > 0 && !allDataCurvesHidden ? (
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={restoreAll}
-                  className="rounded-full border border-[#295be8]/30 bg-[#edf2ff] px-3 py-1.5 text-xs font-semibold text-[#295be8] hover:bg-[#e1eaff]"
+                  className="h-auto rounded-full border-primary/30 bg-accent px-3 py-1.5 text-xs font-semibold text-accent-foreground hover:bg-accent/80"
                 >
                   {t('workspace.chart.restoreAll', language)}
-                </button>
+                </Button>
               ) : null}
             </div>
           )}
@@ -719,37 +720,41 @@ export function ComparisonChart({
         {isCompactMode && pickerOpen ? (
           <div
             data-testid="chart-legend-picker-popover"
-            className="absolute left-0 top-full z-30 mt-2 w-[min(340px,calc(100vw-2rem))] rounded-xl border border-[var(--line)] bg-white p-3 shadow-xl"
+            className="absolute left-0 top-full z-30 mt-2 w-[min(340px,calc(100vw-2rem))] rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg"
           >
             <div className="relative mb-2">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-nofx-text-muted" />
-              <input
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input
                 type="text"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder={t('workspace.chart.searchPlaceholder', language)}
-                className="w-full rounded-lg border border-[var(--line)] bg-[#f8fafd] py-1.5 pl-8 pr-2.5 text-xs text-nofx-text-main outline-none focus:border-[#295be8]"
+                className="h-8 rounded-md border-border bg-card py-1.5 pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground"
               />
             </div>
             <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-              <button
+              <Button
                 type="button"
+                variant="link"
+                size="sm"
                 onClick={restoreAll}
-                className="font-semibold text-[#295be8] hover:underline"
+                className="h-auto p-0 font-semibold text-primary hover:underline"
               >
                 {t('workspace.chart.restoreAll', language)}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={hideAll}
-                className="font-medium text-nofx-text-muted hover:text-nofx-text-main"
+                className="h-auto px-1.5 py-0.5 font-medium text-muted-foreground hover:text-foreground"
               >
                 {t('workspace.chart.hideAll', language)}
-              </button>
+              </Button>
             </div>
             <div className="max-h-64 space-y-1 overflow-y-auto">
               {filteredTraders.length === 0 ? (
-                <div className="py-4 text-center text-xs text-nofx-text-muted">
+                <div className="py-4 text-center text-xs text-muted-foreground">
                   {t('workspace.chart.noSearchMatch', language)}
                 </div>
               ) : (
@@ -768,12 +773,13 @@ export function ComparisonChart({
                       <div
                         key={trader.trader_id}
                         data-testid={`chart-legend-nodata-${trader.trader_id}`}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-[#f8fafd] px-2.5 py-2 text-xs text-nofx-text-muted"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-muted px-2.5 py-2 text-xs text-muted-foreground"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full opacity-40"
+                            className="h-2.5 w-2.5 shrink-0 rounded-full opacity-60"
                             style={{ background: color }}
+                            aria-hidden="true"
                           />
                           <div className="min-w-0">
                             <div className="truncate font-medium">
@@ -791,7 +797,7 @@ export function ComparisonChart({
                   return (
                     <label
                       key={trader.trader_id}
-                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors hover:bg-[#f4f7ff]"
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors hover:bg-accent/60"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <input
@@ -803,17 +809,19 @@ export function ComparisonChart({
                         <span
                           className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                             checked
-                              ? 'border-[#295be8] bg-[#295be8] text-white'
-                              : 'border-[var(--line)] bg-white'
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-border bg-card'
                           }`}
+                          aria-hidden="true"
                         >
-                          {checked ? <Check className="h-3 w-3" /> : null}
+                          {checked ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
                         </span>
                         <span
                           className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ background: color }}
+                          aria-hidden="true"
                         />
-                        <span className="truncate font-semibold text-nofx-text-main">
+                        <span className="truncate font-semibold text-foreground">
                           {trader.trader_name}
                         </span>
                       </div>
@@ -830,7 +838,7 @@ export function ComparisonChart({
                           )}
                         </div>
                         {showReturn ? (
-                          <div className="text-[10px] text-nofx-text-muted">
+                          <div className="text-[10px] text-muted-foreground">
                             {t('workspace.summary.returnRate', language, {
                               value: (series!.return! * 100).toFixed(2),
                             })}
@@ -847,45 +855,37 @@ export function ComparisonChart({
       </div>
 
       {allPointCount === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl bg-[#f6f8fc] py-16">
-          <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-[rgba(41,91,232,0.1)]">
-            <BarChart3
-              className="h-8 w-8"
-              style={{ color: '#295be8', opacity: 0.6 }}
-            />
+        <div className="flex flex-col items-center justify-center rounded-lg bg-muted py-16 text-foreground">
+          <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-accent">
+            <BarChart3 className="h-8 w-8 text-primary" aria-hidden="true" />
           </div>
-          <div
-            className="mb-1 text-base font-bold"
-            style={{ color: '#192434' }}
-          >
+          <div className="mb-1 text-base font-bold text-foreground">
             {t('noHistoricalData', language)}
           </div>
-          <div
-            className="max-w-xs text-center text-xs"
-            style={{ color: '#707e92' }}
-          >
+          <div className="max-w-xs text-center text-xs text-muted-foreground">
             {t('dataWillAppear', language)}
           </div>
         </div>
       ) : allDataCurvesHidden ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line)] bg-[#f6f8fc] py-20 text-center">
-          <EyeOff className="mb-3 h-8 w-8 text-nofx-text-muted" />
-          <div className="text-sm font-semibold text-nofx-text-main">
+        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted py-20 text-center text-foreground">
+          <EyeOff className="mb-3 h-8 w-8 text-muted-foreground" aria-hidden="true" />
+          <div className="text-sm font-semibold text-foreground">
             {t('workspace.chart.allHiddenTitle', language)}
           </div>
-          <p className="mt-1 text-xs text-nofx-text-muted">
+          <p className="mt-1 text-xs text-muted-foreground">
             {t('workspace.chart.allHiddenHint', language)}
           </p>
-          <button
+          <Button
             type="button"
             onClick={restoreAll}
-            className="mt-4 rounded-lg bg-[#295be8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#204bc4]"
+            size="sm"
+            className="mt-4 bg-primary text-xs text-primary-foreground hover:bg-primary/90"
           >
             {t('workspace.chart.restoreAll', language)}
-          </button>
+          </Button>
         </div>
       ) : (
-        <div className="relative overflow-hidden rounded-xl bg-[#f6f8fc]">
+        <div className="relative overflow-hidden rounded-lg border border-border bg-card">
           <ResponsiveContainer width="100%" height={400}>
             <ComposedChart
               data={chartData}
@@ -943,8 +943,8 @@ export function ComparisonChart({
                   )
                   if (present.length === 0) return null
                   return (
-                    <div className="rounded-lg border border-[var(--line)] bg-white/95 p-3 shadow-lg">
-                      <div className="mb-2 text-xs font-semibold text-nofx-text-main">
+                    <div className="rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg">
+                      <div className="mb-2 text-xs font-semibold text-foreground">
                         {formatRangeTimestamp(row.timestamp)}
                       </div>
                       <div className="space-y-1">
@@ -962,7 +962,7 @@ export function ComparisonChart({
                                 />
                                 <span>{line.traderName}</span>
                                 {line.accountLabel ? (
-                                  <span className="text-[10px] text-nofx-text-muted">
+                                  <span className="text-[10px] text-muted-foreground">
                                     · {line.accountLabel}
                                   </span>
                                 ) : null}
@@ -1011,7 +1011,7 @@ export function ComparisonChart({
               ))}
             </ComposedChart>
           </ResponsiveContainer>
-          <div className="border-t border-[var(--line)]/60 px-3 py-1.5 text-[11px] text-nofx-text-muted">
+          <div className="border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
             {t('workspace.chart.segmentSplitNote', language)}
           </div>
         </div>

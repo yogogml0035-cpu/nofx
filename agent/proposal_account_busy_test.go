@@ -32,7 +32,7 @@ func createBusyTestTrader(t *testing.T, st *store.Store, id, uid, name, exchange
 }
 
 func cardTextAndToolResult(c ActionProposal, raw string) string {
-	return c.Summary + "\n" + strings.Join(c.Warnings, "\n") + "\n" + raw
+	return t08WarningsText(c.Warnings, "zh") + "\n" + raw
 }
 
 func TestProposeTraderStartAccountConflict(t *testing.T) {
@@ -98,7 +98,7 @@ func TestProposeTraderStartAccountConflict(t *testing.T) {
 				raw3, cards3 := callWriteTool(t, env.agent, "user-a", 101, "zh", "manage_trader",
 					`{"action":"start","trader_id":"trader-iso-3"}`)
 				require.Len(t, cards3, 1, "independent account must still create card, raw: %s", raw3)
-				assert.NotContains(t, cards3[0].Summary+"\n"+strings.Join(cards3[0].Warnings, "\n"), "同一账户")
+				assert.NotContains(t, t08WarningsText(cards3[0].Warnings, "zh"), "同一账户")
 			})
 		}
 	})
@@ -147,11 +147,11 @@ func TestProposeTraderStartCrossUserOccupantIsOpaque(t *testing.T) {
 	raw, cards := callWriteTool(t, env.agent, "user-a", 101, "zh", "manage_trader",
 		`{"action":"start","trader_id":"trader-a-wants-account"}`)
 	require.Len(t, cards, 1)
-	combined := cardTextAndToolResult(cards[0], raw)
+	combined := t08WarningsText(cards[0].Warnings, "zh")
 	assert.Contains(t, combined, "占用", "card must carry occupied-account warning")
 	assert.NotContains(t, combined, "B私密交易员名称", "cross-user occupant name must never leak")
 	assert.NotContains(t, combined, "trader-b-hidden-holder", "cross-user occupant trader ID must never leak")
-	assert.False(t, harness.ScanCredentials(cards[0].Summary+"\n"+strings.Join(cards[0].Warnings, "\n")).Detected)
+	assert.False(t, harness.ScanCredentials(combined).Detected)
 	assert.False(t, harness.ScanToolResultJSON(raw).Detected)
 }
 
@@ -202,14 +202,20 @@ func TestConfirmTraderStartAccountBusyReturnsFailedCard(t *testing.T) {
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "ACCOUNT_BUSY", body["code"])
-	msg, _ := body["error"].(string)
+	assert.NotContains(t, body, "error")
+	bodyParams, ok := body["params"].(map[string]any)
+	require.True(t, ok)
+	msg := RenderProposalCodeText("ACCOUNT_BUSY", bodyParams, "zh")
 	assert.Contains(t, msg, "长线占用方")
 	assert.NotContains(t, msg, "trader-card-occupant", "HTTP error must name occupant, not raw trader ID")
 	cardBody, ok := body["proposal"].(map[string]any)
 	require.True(t, ok, "error response must include the updated proposal card, body: %s", rec.Body.String())
 	assert.Equal(t, "failed", cardBody["status"])
 	assert.Equal(t, p.ProposalID, cardBody["proposal_id"])
-	assert.Contains(t, cardBody["error_message"], "长线占用方")
+	assert.NotContains(t, cardBody, "error_message")
+	cparams, ok := cardBody["params"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "长线占用方", cparams["occupant_name"])
 
 	// Retrying a failed proposal is idempotent: returns original failure result without side effects.
 	res2, retryErr := env.agent.ConfirmProposal(ctx, "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
@@ -217,7 +223,7 @@ func TestConfirmTraderStartAccountBusyReturnsFailedCard(t *testing.T) {
 	require.NotNil(t, res2)
 	assert.Equal(t, ProposalStatusFailed, res2.Status)
 	assert.True(t, res2.AlreadyProcessed)
-	assert.Contains(t, res2.Message, "长线占用方")
+	assert.Contains(t, FormatProposalResultText(*res2, "zh"), "长线占用方")
 
 	targetRow, err := st.Trader().GetByID("trader-card-target")
 	require.NoError(t, err)
@@ -278,36 +284,35 @@ func TestBuildAssistantAcceptRequestIncludesRecentProposalOutcomes(t *testing.T)
 
 	now := time.Now().UTC().UnixMilli()
 	confirmedResult := `{"operation_id":"op_long","stage":"running","processed_at":` + jsonInt(now) + `,"payload":{"object_id":"trader-a-running"}}`
-	failedReason := "这个交易所账户当前由「Alpha Running」自主运行，同一账户同时只能有一名交易员运行。"
 	failedResultRaw, err := json.Marshal(map[string]any{
 		"operation_id": "", "stage": "failed", "processed_at": now,
-		"payload": map[string]any{"error": failedReason, "error_user_safe": true, "error_code": "ACCOUNT_BUSY"},
+		"payload": map[string]any{"code": "ACCOUNT_BUSY", "occupant_owner_user_id": "user-a", "occupant_name_at_failure": "Alpha Running"},
 	})
 	require.NoError(t, err)
 
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_ctx_long", UserID: "user-a", Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "trader-a-running", ActionKind: ProposalActionTraderStart,
-		Title: "确认启动交易员「Alpha Running」", Status: store.ProposalStatusConfirmed,
+		TargetName: "Alpha Running", Status: store.ProposalStatusConfirmed,
 		Result: confirmedResult, ExpiresAt: now + 300000, CreatedAt: now - 4000, UpdatedAt: now - 4000,
 	}))
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_ctx_short", UserID: "user-a", Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "trader-card-x", ActionKind: ProposalActionTraderStart,
-		Title: "确认启动交易员「短线」", Status: store.ProposalStatusFailed,
+		TargetName: "短线", Status: store.ProposalStatusFailed,
 		Result: string(failedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 3000, UpdatedAt: now - 3000,
 	}))
 	// Cross-user and cross-channel rows in the same generation must never leak.
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_ctx_other_user", UserID: "user-b", Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "other", ActionKind: ProposalActionTraderStart,
-		Title: "其他用户私密卡片", Status: store.ProposalStatusFailed,
+		TargetName: "其他用户私密卡片", Status: store.ProposalStatusFailed,
 		Result: string(failedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 2000, UpdatedAt: now - 2000,
 	}))
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_ctx_other_chan", UserID: "user-a", Channel: "telegram", SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "other", ActionKind: ProposalActionTraderStart,
-		Title: "电报渠道神秘卡片", Status: store.ProposalStatusFailed,
+		TargetName: "电报渠道神秘卡片", Status: store.ProposalStatusFailed,
 		Result: string(failedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 1000, UpdatedAt: now - 1000,
 	}))
 	// Oversized title and 64-hex secret-shaped error text must be bounded and redacted.
@@ -319,7 +324,7 @@ func TestBuildAssistantAcceptRequestIncludesRecentProposalOutcomes(t *testing.T)
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_ctx_long_dirty", UserID: "user-a", Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "other", ActionKind: ProposalActionTraderStart,
-		Title: longTitle, Status: store.ProposalStatusFailed,
+		TargetName: longTitle, Status: store.ProposalStatusFailed,
 		Result: string(hexResultRaw), ExpiresAt: now + 300000, CreatedAt: now, UpdatedAt: now,
 	}))
 
@@ -343,7 +348,9 @@ func TestBuildAssistantAcceptRequestIncludesRecentProposalOutcomes(t *testing.T)
 	}
 	got := systemText.String()
 	assert.Contains(t, got, "确认启动交易员「短线」")
-	assert.Contains(t, got, failedReason)
+	assert.Contains(t, got, "Alpha Running")
+	assert.Contains(t, got, "同一账户")
+	assert.NotContains(t, got, "请先停止")
 	assert.Contains(t, got, "确认启动交易员「Alpha Running」")
 	assert.Contains(t, got, "failed")
 	assert.Contains(t, got, "confirmed")
@@ -362,7 +369,7 @@ func TestBuildAssistantAcceptRequestIncludesRecentProposalOutcomes(t *testing.T)
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_ctx_new_gen", UserID: "user-a", Channel: channel, SessionGeneration: newGen,
 		ObjectType: "trader", ObjectID: "new-trader", ActionKind: ProposalActionTraderStart,
-		Title: "新会话代干净卡片", Status: store.ProposalStatusConfirmed,
+		TargetName: "新会话代干净卡片", Status: store.ProposalStatusConfirmed,
 		Result: confirmedResult, ExpiresAt: now + 300000, CreatedAt: now + 1000, UpdatedAt: now + 1000,
 	}))
 

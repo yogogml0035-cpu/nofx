@@ -80,7 +80,8 @@ func TestAgentModelGateRejectsInvalidModelsOnTaskCreate(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, w.Code, "body: %s", w.Body.String())
 			assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
 			assert.Equal(t, tc.wantCode, decoded["code"], "body: %s", w.Body.String())
-			assert.NotEmpty(t, decoded["error"])
+			assert.NotNil(t, decoded["params"], "v2 error body must carry structured params: %s", w.Body.String())
+			assert.NotContains(t, decoded, "error", "v2 agent error body must not carry raw error strings")
 		})
 	}
 }

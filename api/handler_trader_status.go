@@ -155,8 +155,9 @@ func (s *Server) handlePositionManagement(c *gin.Context) {
 			// AC-02: the period's handover mark is under the same bound as the
 			// start confirmation. A missing or stale mark leaves the position
 			// unattributed; the lift itself still takes effect.
-			if !strategyAllowsNewRisk(strategyConfig, lifecycle.Contract) || !hasSufficientStop(read) ||
-				!handoverMarkUsable(read.MarkPrice, read.MarkTime, time.Now().UTC().UnixMilli()) {
+			// An unowned row must go through /start handover before opening a takeover period.
+			if lifecycle.ManagerTraderID == "" || !strategyAllowsNewRisk(strategyConfig, lifecycle.Contract) ||
+				!hasSufficientStop(read) || !handoverMarkUsable(read.MarkPrice, read.MarkTime, time.Now().UTC().UnixMilli()) {
 				return nil
 			}
 			if open, err := txStore.OpenPeriodForTrader(traderID, lifecycle.Contract, lifecycle.Side); err != nil {
@@ -185,9 +186,17 @@ func (s *Server) handlePositionManagement(c *gin.Context) {
 		"trader_id":         traderID,
 		"restriction":       updated.Restriction,
 		"restriction_until": updated.RestrictionUntil,
+		"remaining_ms":      restrictionRemainingMs(updated.Restriction, updated.RestrictionUntil, nowMs),
 		"revision":          updated.Revision,
 		"active":            updated.RestrictionActive(nowMs),
 	})
+}
+
+func restrictionRemainingMs(restriction string, until, nowMs int64) int64 {
+	if restriction != store.LifecycleRestrictionNoTouch || until <= nowMs {
+		return 0
+	}
+	return until - nowMs
 }
 
 // handleSyncBalance Sync exchange balance to initial_balance (Option B: Manual Sync + Option C: Smart Detection)
@@ -317,6 +326,39 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 		SafeInternalError(c, "Failed to connect to exchange", err)
 		return
 	}
+	if existing, getErr := s.store.ExecutionIntent().GetByAccountAction(req.AccountKey, req.RequestID); getErr == nil && existing != nil &&
+		(existing.Stage == store.IntentStageSent || existing.Stage == store.IntentStageConfirmed) {
+		if lc, lcErr := s.store.PositionManagement().GetLifecycle(existing.LifecycleID); lcErr == nil && lc != nil &&
+			lc.EndAt == 0 && lc.Quantity < req.Quantity*0.999 {
+			remainingQty := lc.Quantity
+			quantityKnown := false
+			if q, _, _, ok, rErr := closeLivePositionSnapshot(adapter, existing.Symbol, existing.Side); rErr == nil {
+				quantityKnown = true
+				if ok {
+					remainingQty = q
+				} else {
+					remainingQty = 0
+				}
+			}
+			filled := req.Quantity - remainingQty
+			if filled < 0 {
+				filled = 0
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"message":      "The close order partially filled; reporting remaining position without resending",
+				"operation_id": existing.ID, "stage": "close_incomplete", "lifecycle_id": existing.LifecycleID,
+				"symbol": existing.Symbol, "side": existing.Side, "requested_quantity": req.Quantity,
+				"remaining_quantity": remainingQty, "filled_quantity": filled,
+				"remaining": gin.H{"quantity_known": quantityKnown, "remaining_quantity": remainingQty, "filled_quantity": filled},
+			})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"message": "Position close was already submitted", "operation_id": existing.ID, "stage": existing.Stage,
+			"lifecycle_id": existing.LifecycleID, "symbol": existing.Symbol, "side": existing.Side,
+		})
+		return
+	}
 	lifecycle, err := s.resolveCloseLifecycle(req, adapter)
 	if err != nil {
 		if errors.Is(err, errCloseStateChanged) {
@@ -326,9 +368,17 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 		SafeInternalError(c, "Read position lifecycle", err)
 		return
 	}
+	if err := s.verifyClosePositionLiveState(req, lifecycle, adapter); err != nil {
+		s.writeStateChanged(c, "positions_changed", "", "The position changed; fetch the positions again")
+		return
+	}
 
 	var closeResult map[string]interface{}
+	var partialClose bool
 	send := func(_ context.Context, _ *store.ExecutionIntent) (trader.DispatchSendResult, error) {
+		if err := s.verifyClosePositionLiveState(req, lifecycle, adapter); err != nil {
+			return trader.DispatchSendResult{}, errCloseStateChanged
+		}
 		var sendErr error
 		if lifecycle.Side == "SHORT" {
 			closeResult, sendErr = adapter.CloseShort(lifecycle.Contract, 0)
@@ -336,7 +386,15 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 			closeResult, sendErr = adapter.CloseLong(lifecycle.Contract, 0)
 		}
 		if sendErr != nil {
+			if errors.Is(sendErr, types.ErrCloseIncomplete) {
+				partialClose = true
+				oid, _ := closeResult["orderId"].(string)
+				return trader.DispatchSendResult{ExchangeOrderID: oid, Accepted: true}, nil
+			}
 			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(sendErr)}, sendErr
+		}
+		if status, _ := closeResult["status"].(string); strings.Contains(strings.ToLower(status), "partial") {
+			partialClose = true
 		}
 		orderID, _ := closeResult["orderId"].(string)
 		return trader.DispatchSendResult{ExchangeOrderID: orderID, Accepted: true}, nil
@@ -362,6 +420,8 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 		switch {
 		case errors.Is(err, store.ErrIntentStaleAuthority), errors.Is(err, store.ErrIntentInvalidated):
 			c.JSON(http.StatusConflict, gin.H{"error": "The position changed; fetch the positions again", "code": "STATE_CHANGED", "error_key": "STATE_CHANGED"})
+		case errors.Is(err, errCloseStateChanged):
+			s.writeStateChanged(c, "positions_changed", "", "The position changed; fetch the positions again")
 		case errors.Is(err, trader.ErrPendingIntentConflict):
 			c.JSON(http.StatusConflict, gin.H{"error": "An earlier action on this position is still pending verification", "code": "PENDING_CONFLICT", "error_key": "PENDING_CONFLICT"})
 		case errors.Is(err, store.ErrIntentPendingVerification):
@@ -400,12 +460,62 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 		return
 	}
 
-	s.recordClosePositionOrder(traderID, exchangeCfg.ID, exchangeCfg.ExchangeType,
-		lifecycle.Contract, lifecycle.Side, req.Quantity, lifecycle.EntryPrice, closeResult)
 	operationID := ""
-	stage := store.IntentStageSent
 	if outcome.Intent != nil {
 		operationID = outcome.Intent.ID
+	}
+	if partialClose {
+		remaining, mark, quantityKnown := 0.0, lifecycle.MarkPrice, false
+		q, _, mk, found, readErr := closeLivePositionSnapshot(adapter, lifecycle.Contract, lifecycle.Side)
+		if readErr == nil {
+			quantityKnown = true
+			if found {
+				remaining = q
+			}
+			if mk > 0 {
+				mark = mk
+			}
+		}
+		nowMs := time.Now().UTC().UnixMilli()
+		revOut := lifecycle.Revision
+		if quantityKnown && remaining > 0 {
+			origin := lifecycle.Origin
+			if origin == "" {
+				origin = store.LifecycleOriginExternal
+			}
+			if updatedLc, obsErr := s.store.PositionManagement().ObservePosition(
+				req.AccountKey, lifecycle.Contract, lifecycle.Side, remaining, lifecycle.EntryPrice, mark,
+				nowMs, origin, lifecycle.StartAt, nowMs,
+			); obsErr == nil && updatedLc != nil {
+				revOut = updatedLc.Revision
+			}
+		} else if quantityKnown {
+			_ = s.store.PositionManagement().CloseLifecycle(lifecycle.ID, nowMs, "close_filled")
+		}
+		remOut := gin.H{"quantity_known": quantityKnown, "remaining_quantity": remaining}
+		resp := gin.H{
+			"message":      "Close order accepted but position not fully closed; remaining quantity reported without resending",
+			"operation_id": operationID, "stage": "close_incomplete", "lifecycle_id": lifecycle.ID,
+			"revision": revOut, "symbol": lifecycle.Contract, "side": lifecycle.Side,
+			"requested_quantity": req.Quantity, "remaining_quantity": remaining,
+			"remaining": remOut, "result": closeResult,
+		}
+		if quantityKnown {
+			filled := req.Quantity - remaining
+			if filled < 0 {
+				filled = 0
+			}
+			resp["filled_quantity"] = filled
+			remOut["filled_quantity"] = filled
+		}
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+
+	s.recordClosePositionOrder(traderID, exchangeCfg.ID, exchangeCfg.ExchangeType,
+		lifecycle.Contract, lifecycle.Side, req.Quantity, lifecycle.EntryPrice, closeResult)
+	stage := store.IntentStageSent
+	if outcome.Intent != nil {
 		stage = outcome.Intent.Stage
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -428,25 +538,16 @@ func quantitiesMatchForClose(requested, current float64) bool {
 var errCloseStateChanged = errors.New("close position state changed")
 
 // resolveCloseLifecycle returns the durable lifecycle the reviewed close
-// commits against. A position the trader never observed (a stopped trader that
-// never ran a cycle) has no row yet; it is observed from the live account so
-// the close still names a durable lifecycle, and the reviewed quantity is
-// checked against the live read. A stored row is checked against the reviewed
-// revision and quantity instead.
+// commits against. A stored or already-open row must match the requested ID.
+// An unobserved position is observed only when its deterministic start yields
+// the exact requested lifecycle ID, never a substituted open row.
 func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.Trader) (*store.PositionLifecycle, error) {
 	lifecycle, err := s.store.PositionManagement().GetLifecycle(req.LifecycleID)
 	if err != nil {
 		return nil, err
 	}
 	if lifecycle != nil {
-		if lifecycle.EndAt != 0 || lifecycle.Revision != req.LifecycleRevision || lifecycle.AccountKey != req.AccountKey {
-			return nil, errCloseStateChanged
-		}
-		if (req.Symbol != "" && !strings.EqualFold(req.Symbol, lifecycle.Contract)) ||
-			(req.Side != "" && !strings.EqualFold(req.Side, lifecycle.Side)) {
-			return nil, errCloseStateChanged
-		}
-		if req.Quantity <= 0 || !quantitiesMatchForClose(req.Quantity, lifecycle.Quantity) {
+		if !closeLifecycleMatchesRequest(lifecycle, req) {
 			return nil, errCloseStateChanged
 		}
 		return lifecycle, nil
@@ -456,10 +557,26 @@ func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.
 		return nil, errCloseStateChanged
 	}
 	contract, side := canonical.Symbol(req.Symbol), canonical.Side(req.Side)
+	openLc, err := s.store.PositionManagement().OpenLifecycleByKey(req.AccountKey, contract, side)
+	if err != nil {
+		return nil, errCloseStateChanged
+	}
+	if openLc != nil {
+		if closeLifecycleMatchesRequest(openLc, req) {
+			return openLc, nil
+		}
+		return nil, errCloseStateChanged
+	}
+
 	positions, err := adapter.GetPositions()
 	if err != nil {
 		return nil, fmt.Errorf("read the position before close: %w", err)
 	}
+	records, err := s.store.Position().GetAllOpenPositions()
+	if err != nil {
+		return nil, errCloseStateChanged
+	}
+	rec := findOpenTraderPositionRecord(records, contract, side)
 	now := time.Now().UTC().UnixMilli()
 	for _, pos := range positions {
 		posSymbol, _ := pos["symbol"].(string)
@@ -467,19 +584,111 @@ func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.
 		if canonical.Symbol(posSymbol) != contract || canonical.Side(posSide) != side {
 			continue
 		}
-		quantity, _ := pos["positionAmt"].(float64)
+		quantity := closePosNumber(pos["positionAmt"])
 		if quantity < 0 {
 			quantity = -quantity
 		}
 		if quantity <= 0 || !quantitiesMatchForClose(req.Quantity, quantity) {
 			return nil, errCloseStateChanged
 		}
-		entry, _ := pos["entryPrice"].(float64)
+		entry := closePosNumber(pos["entryPrice"])
 		mark, markTime := handoverMarkOf(pos, now)
-		return s.store.PositionManagement().ObservePosition(req.AccountKey, contract, side,
-			quantity, entry, mark, markTime, store.LifecycleOriginExternal, 0, now)
+		startAt := unobservedPositionStartAt(recordEntryOf(rec), posOpenTimeMsOf(pos), entry)
+		expectedID := store.LifecycleID(req.AccountKey, contract, side, startAt)
+		if expectedID != req.LifecycleID {
+			return nil, errCloseStateChanged
+		}
+		created, obsErr := s.store.PositionManagement().ObservePosition(req.AccountKey, contract, side,
+			quantity, entry, mark, markTime, store.LifecycleOriginExternal, startAt, now)
+		if obsErr == nil {
+			if created != nil && closeLifecycleMatchesRequest(created, req) {
+				return created, nil
+			}
+			return nil, errCloseStateChanged
+		}
+		existing, getErr := s.store.PositionManagement().GetLifecycle(req.LifecycleID)
+		if getErr == nil && closeLifecycleMatchesRequest(existing, req) {
+			return existing, nil
+		}
+		return nil, errCloseStateChanged
 	}
 	return nil, errCloseStateChanged
+}
+
+func closeLifecycleMatchesRequest(lc *store.PositionLifecycle, req closePositionRequest) bool {
+	if lc == nil || lc.ID != req.LifecycleID || lc.EndAt != 0 || lc.Revision != req.LifecycleRevision || lc.AccountKey != req.AccountKey {
+		return false
+	}
+	if (req.Symbol != "" && !strings.EqualFold(req.Symbol, lc.Contract)) ||
+		(req.Side != "" && !strings.EqualFold(req.Side, lc.Side)) {
+		return false
+	}
+	return req.Quantity > 0 && quantitiesMatchForClose(req.Quantity, lc.Quantity)
+}
+
+func (s *Server) verifyClosePositionLiveState(req closePositionRequest, lifecycle *store.PositionLifecycle, adapter trader.Trader) error {
+	fresh, err := s.store.PositionManagement().GetLifecycle(lifecycle.ID)
+	if err != nil {
+		return err
+	}
+	if !closeLifecycleMatchesRequest(fresh, req) {
+		return errCloseStateChanged
+	}
+	openLc, openErr := s.store.PositionManagement().OpenLifecycleByKey(fresh.AccountKey, fresh.Contract, fresh.Side)
+	if openErr != nil || openLc == nil || openLc.ID != fresh.ID {
+		return errCloseStateChanged
+	}
+	qty, entry, _, found, posErr := closeLivePositionSnapshot(adapter, fresh.Contract, fresh.Side)
+	if posErr != nil {
+		return errCloseStateChanged
+	}
+	if !found || !quantitiesMatchForClose(qty, req.Quantity) || !handoverEntryMatches(entry, fresh.EntryPrice) {
+		return errCloseStateChanged
+	}
+	return nil
+}
+
+func closeLivePositionSnapshot(adapter trader.Trader, contract, side string) (qty, entry, mark float64, found bool, err error) {
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		return 0, 0, 0, false, err
+	}
+	for _, pos := range positions {
+		sym, _ := pos["symbol"].(string)
+		pside, _ := pos["side"].(string)
+		if canonical.Symbol(sym) != canonical.Symbol(contract) || canonical.Side(pside) != canonical.Side(side) {
+			continue
+		}
+		q := closePosNumber(pos["positionAmt"])
+		if q < 0 {
+			q = -q
+		}
+		if q <= 0 {
+			continue
+		}
+		e := closePosNumber(pos["entryPrice"])
+		m := closePosNumber(pos["markPrice"])
+		return q, e, m, true, nil
+	}
+	return 0, 0, 0, false, nil
+}
+
+func closePosNumber(v interface{}) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	default:
+		return 0
+	}
 }
 
 // recordClosePositionOrder Record close position order to database (Lighter version - direct FILLED status)

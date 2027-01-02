@@ -5,15 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	_ "github.com/lib/pq"  // PostgreSQL driver
 	_ "modernc.org/sqlite" // SQLite driver
 
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // DBType represents database type
@@ -390,13 +394,121 @@ func CheckRollbackSafety(db *gorm.DB) (RollbackSafetyReport, error) {
 	return report, nil
 }
 
+var migrationInProcessMu sync.Mutex
+
+func sqliteLockFilePath(db *gorm.DB) string {
+	dsn := sqliteRawDSN(db)
+	if q := strings.IndexByte(dsn, '?'); q >= 0 {
+		dsn = dsn[:q]
+	}
+	dsn = strings.TrimPrefix(dsn, "file:")
+	if dsn == "" || dsn == ":memory:" {
+		return ""
+	}
+	return dsn + ".migration.lock"
+}
+
+func sqliteRawDSN(db *gorm.DB) string {
+	switch d := db.Dialector.(type) {
+	case sqlite.Dialector:
+		return d.DSN
+	case *sqlite.Dialector:
+		return d.DSN
+	}
+	return ""
+}
+
+// sqliteMigrationTxDB opens a dedicated single-connection SQLite handle with
+// BEGIN IMMEDIATE (_txlock=immediate) ONLY for this migration transaction. Normal
+// InitGorm pools keep deferred BEGIN so unrelated callback/concurrency tests are
+// unaffected. In-memory databases share the existing handle under process mutex.
+func sqliteMigrationTxDB(db *gorm.DB) (*gorm.DB, func(), error) {
+	dsn := sqliteRawDSN(db)
+	if dsn == "" || dsn == ":memory:" || strings.Contains(dsn, "mode=memory") {
+		return db, func() {}, nil
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	cfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}
+	if db.Config != nil && db.Config.NowFunc != nil {
+		cfg.NowFunc = db.Config.NowFunc
+	}
+	migDB, err := gorm.Open(sqlite.Open(dsn+sep+"_txlock=immediate&_busy_timeout=30000&_foreign_keys=on"), cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open migration sqlite handle: %w", err)
+	}
+	sqlDB, err := migDB.DB()
+	if err != nil {
+		return nil, nil, err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	migDB.Exec(`PRAGMA foreign_keys = ON`)
+	migDB.Exec(`PRAGMA busy_timeout = 30000`)
+	return migDB, func() { _ = sqlDB.Close() }, nil
+}
+
+func migrationAdvisoryLockKey(id string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("nofx-migration-lock:" + id))
+	return int64(h.Sum64())
+}
+
 func applyMigration(db *gorm.DB, migration Migration) error {
 	if migration.Backup != nil {
 		if err := migration.Backup(db); err != nil {
 			return fmt.Errorf("migration %s backup failed: %w", migration.ID, err)
 		}
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	// Serialize in-process callers first, then cross-process lock (SQLite flock /
+	// PG advisory xact lock), then re-check marker INSIDE the transaction before
+	// running any migration body work.
+	migrationInProcessMu.Lock()
+	defer migrationInProcessMu.Unlock()
+
+	var lockFile *os.File
+	if db.Dialector.Name() == "sqlite" {
+		if lockPath := sqliteLockFilePath(db); lockPath != "" {
+			f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+			if err != nil {
+				return fmt.Errorf("migration %s open lock file: %w", migration.ID, err)
+			}
+			if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+				_ = f.Close()
+				return fmt.Errorf("migration %s flock: %w", migration.ID, err)
+			}
+			lockFile = f
+		}
+	}
+	if lockFile != nil {
+		defer func() {
+			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+			_ = lockFile.Close()
+		}()
+	}
+
+	txDB, closeTxDB, err := sqliteMigrationTxDB(db)
+	if err != nil {
+		return err
+	}
+	defer closeTxDB()
+
+	return txDB.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			// pg_advisory_xact_lock returns void: execute via Exec, never Scan into string.
+			if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, migrationAdvisoryLockKey(migration.ID)).Error; err != nil {
+				return fmt.Errorf("migration %s advisory lock: %w", migration.ID, err)
+			}
+		}
+		applied, err := migrationApplied(tx, migration.ID)
+		if err != nil {
+			return fmt.Errorf("migration %s in-tx applied check: %w", migration.ID, err)
+		}
+		if applied {
+			return nil
+		}
 		rows, err := migration.Run(tx)
 		if err != nil {
 			return fmt.Errorf("migration %s failed: %w", migration.ID, err)

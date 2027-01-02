@@ -24,8 +24,8 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 	userID := SessionUserIDFromKey("user-a")
 
 	// Pending proposals are created while a model still exists; the model is
-	// then removed so the account has nothing usable at all. "确认" resolves the
-	// latest pending proposal, so the cancel target is created first.
+	// then removed so the account has nothing usable at all. Text directives
+	// must never execute or cancel cards without a model (or with one).
 	cancelTargets, _, _ := runScriptedToolTurn(t, a, context.Background(), "user-a", userID, "zh",
 		"manage_trader", `{"action":"update","trader_id":"trader-a-stopped","scan_interval_minutes":15,"is_cross_margin":false}`)
 	require.Len(t, cancelTargets, 1)
@@ -49,29 +49,24 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 		assert.ErrorIs(t, err, ErrModelNotConfigured)
 	})
 
-	t.Run("proposal text confirm resolves without a model", func(t *testing.T) {
-		var resolvedPayload string
-		// Two cards are pending, so a bare "确认" is ambiguous (AC-06) and
-		// re-displays a card; the explicit id form resolves without a model.
-		_, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "确认 " + confirmTargets[0].ProposalID, Lang: "zh"}, func(event, data string) {
-			if event == StreamEventActionProposalResolved {
-				resolvedPayload = data
-			}
-		})
-		require.NoError(t, err)
-		assert.Contains(t, resolvedPayload, confirmTargets[0].ProposalID)
-		_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
-		assert.Error(t, err, "confirmed delete must have executed")
-	})
-
-	t.Run("proposal text cancel resolves without a model", func(t *testing.T) {
-		_, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "取消", Lang: "zh"}, nil)
-		require.NoError(t, err)
-		cancelled, ok := a.ensureProposals().Get(context.Background(), "user-a", cancelTargets[0].ProposalID)
-		require.True(t, ok)
-		assert.Equal(t, ProposalStatusCancelled, cancelled.Status)
-		pending, ok := a.ensureProposals().LatestPendingForUser(context.Background(), "user-a", store.AgentTaskChannelWeb, 0)
-		assert.False(t, ok, "no proposal may stay pending after cancel, got %+v", pending)
+	t.Run("text confirm or cancel never authorizes with zero models", func(t *testing.T) {
+		for _, msg := range []string{"确认 " + confirmTargets[0].ProposalID, "确认", "confirm", "取消", "cancel", "确认 fork"} {
+			resolvedEvents := 0
+			_, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: msg, Lang: "zh"}, func(event, _ string) {
+				if event == "action_proposal_resolved" {
+					resolvedEvents++
+				}
+			})
+			assert.ErrorIs(t, err, ErrModelNotConfigured, "%s must fall through to normal model gate", msg)
+			assert.Equal(t, 0, resolvedEvents)
+		}
+		for _, p := range []ActionProposal{cancelTargets[0], confirmTargets[0]} {
+			card, ok := a.ensureProposals().Get(context.Background(), "user-a", p.ProposalID)
+			require.True(t, ok)
+			assert.Equal(t, ProposalStatusPending, card.Status, "text directive must not change card status")
+		}
+		_, err := env.store.Strategy().Get("user-a", "strat-a-unused")
+		require.NoError(t, err, "text confirm must not delete strategy")
 	})
 
 	t.Run("retired in-memory trade text confirmation has no special path", func(t *testing.T) {
@@ -89,10 +84,11 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 	t.Run("[lang:zh] /clear clears memory and pending proposals", func(t *testing.T) {
 		a.history.Add(userID, "user", "清除前的消息")
 		_, err := a.ensureProposals().Create(context.Background(), "user-a", proposalMeta{
-			ObjectType: "strategy", ObjectID: "strat-a1", ObjectVersion: 1,
-			ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-a1"}`, Lang: "zh",
+			SessionGeneration: generationPtr(0),
+			ObjectType:        "strategy", ObjectID: "strat-a1", ObjectVersion: 1,
+			ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-a1"}`,
 		}, ActionProposal{
-			ActionKind: ProposalActionStrategyUpdate, Title: "Pending", Summary: "Pending",
+			ActionKind: ProposalActionStrategyUpdate, TargetName: "Pending",
 			Options: defaultConfirmCancelOptions("zh", "primary"),
 		})
 		require.NoError(t, err)

@@ -1,0 +1,95 @@
+{
+  "from": "2026-12-22T00:00:00Z",
+  "to": "2026-12-29T00:00:00Z",
+  "hours": 168,
+  "revision": 7,
+  "account_coverage": {
+    "covered": 1,
+    "total": 1,
+    "account_count": 1,
+    "coverage": "1/1",
+    "cold_start_fallback": false,
+    "unverified": 0
+  },
+  "trader_contribution": {
+    "present": true,
+    "complete": true,
+    "amount_known": true,
+    "state": "known",
+    "net": "2.82",
+    "known_subtotal": "2.82",
+    "pending_review": false,
+    "gaps": []
+  },
+  "known_unattributed": {
+    "present": false,
+    "complete": true,
+    "amount_known": true,
+    "state": "known_zero",
+    "net": "0",
+    "known_subtotal": "0",
+    "gaps": []
+  },
+  "manual_only": {
+    "present": false,
+    "complete": true,
+    "amount_known": true,
+    "state": "known_zero",
+    "net": "0",
+    "known_subtotal": "0",
+    "gaps": []
+  },
+  "manual_independent": {
+    "present": false,
+    "complete": true,
+    "amount_known": true,
+    "state": "known_zero",
+    "net": "0",
+    "known_subtotal": "0",
+    "gaps": []
+  },
+  "completeness": {
+    "complete": true,
+    "known_subtotal": "2.82",
+    "pending_review": false,
+    "gaps": []
+  },
+  "conservation": [],
+  "traders": [
+    {
+      "trader_id": "t01-trader-0001",
+      "trader_name": "T01 Baseline Trader",
+      "is_running": false,
+      "runtime_status": "stopped",
+      "ai_model": "T01 Synthetic Model",
+      "exchange_id": "t01-exchange-0001",
+      "exchange_name": "T01 Synthetic Exchange",
+      "shared_account": false,
+      "strategy_id": "t01-strategy-0001",
+      "strategy_name": "Synthetic Momentum",
+      "present": true,
+      "amount_known": true,
+      "state": "known",
+      "net": "2.82",
+      "known_subtotal": "2.82",
+      "complete": true,
+      "pending_review": false,
+      "gaps": [],
+      "position_count": 0,
+      "safe_mode": false,
+      "protection_monitor_state": "stopped",
+      "open_blocked": false
+    }
+  ],
+  "total_equity": 1002.82,
+  "total_pnl": 2.82,
+  "equity_available": true,
+  "account_count": 1,
+  "running_count": 0,
+  "total_positions": 0,
+  "managed_position_count": 0,
+  "manual_position_count": 0,
+  "pending_position_count": 0,
+  "alert_count": 0,
+  "positions": []
+}

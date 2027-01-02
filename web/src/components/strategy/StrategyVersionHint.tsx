@@ -41,7 +41,7 @@ export function StrategyVersionHint({
   if (lines.length === 0) return null
   return (
     <div
-      className="strategy-version-hint space-y-1 text-xs leading-5 text-nofx-text-muted"
+      className="strategy-version-hint space-y-1 text-xs leading-5 text-muted-foreground"
       role="status"
     >
       {lines.map((line) => (

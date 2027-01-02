@@ -1,0 +1,51 @@
+{
+  "from": "2026-12-22T00:00:00Z",
+  "to": "2026-12-29T00:00:00Z",
+  "hours": 168,
+  "revision": 7,
+  "count": 1,
+  "complete": true,
+  "known_subtotal": "2.82",
+  "pending_review": false,
+  "gaps": [],
+  "traders": {
+    "t01-trader-0001": {
+      "trader_id": "t01-trader-0001",
+      "trader_name": "T01 Baseline Trader",
+      "exchange_id": "t01-exchange-0001",
+      "exchange_name": "T01 Synthetic Exchange",
+      "shared_account": false,
+      "complete": true,
+      "amount_known": true,
+      "state": "known",
+      "net": "2.82",
+      "known_subtotal": "2.82",
+      "start": "2026-12-22T00:00:00Z",
+      "end": "2026-12-29T00:00:00Z",
+      "gaps": [],
+      "segments": [
+        {
+          "start": "2026-12-22T00:00:00Z",
+          "end": "2026-12-29T00:00:00Z",
+          "account_key": "acct-t01",
+          "exchange_id": "t01-exchange-0001",
+          "exchange_name": "T01 Synthetic Exchange",
+          "shared_account": false,
+          "complete": true,
+          "amount_known": true,
+          "state": "known",
+          "net": "2.82",
+          "known_subtotal": "2.82",
+          "gaps": [],
+          "points": [
+            { "timestamp": "2026-12-22T00:00:00Z", "net": "0" },
+            { "timestamp": "2026-12-24T00:00:00Z", "net": "4.50" },
+            { "timestamp": "2026-12-26T00:00:00Z", "net": "-1.20" },
+            { "timestamp": "2026-12-28T00:00:00Z", "net": "1.95" },
+            { "timestamp": "2026-12-29T00:00:00Z", "net": "2.82" }
+          ]
+        }
+      ]
+    }
+  }
+}

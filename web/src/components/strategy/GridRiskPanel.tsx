@@ -113,7 +113,7 @@ export function GridRiskPanel({
 
   if (loading) {
     return (
-      <div className="px-3.5 py-2.5 text-center text-xs text-nofx-text-muted">
+      <div className="px-3.5 py-2.5 text-center text-xs text-muted-foreground">
         {ts(gridRisk.loading, language)}
       </div>
     )
@@ -121,7 +121,7 @@ export function GridRiskPanel({
 
   if (error) {
     return (
-      <div className="px-3.5 py-2.5 text-center text-xs text-nofx-danger">
+      <div className="px-3.5 py-2.5 text-center text-xs text-foreground">
         {ts(gridRisk.error, language)}: {error}
       </div>
     )
@@ -129,7 +129,7 @@ export function GridRiskPanel({
 
   if (!riskInfo) {
     return (
-      <div className="px-3.5 py-2.5 text-center text-xs text-nofx-text-muted">
+      <div className="px-3.5 py-2.5 text-center text-xs text-muted-foreground">
         {ts(gridRisk.noData, language)}
       </div>
     )
@@ -146,12 +146,12 @@ export function GridRiskPanel({
     <div>
       {/* Collapsible Header */}
       <div
-        className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 transition-colors hover:bg-nofx-bg"
+        className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 transition-colors hover:bg-background"
         onClick={() => setExpanded(!expanded)}
       >
         <div className="flex items-center gap-2">
-          <Shield className="h-3.5 w-3.5 text-nofx-gold" />
-          <span className="tm-px text-xs text-nofx-text-main">
+          <Shield className="h-3.5 w-3.5 text-primary" />
+          <span className="text-xs text-foreground">
             {ts(gridRisk.gridRisk, language)}
           </span>
         </div>
@@ -164,29 +164,29 @@ export function GridRiskPanel({
             >
               {regimeLabel}
             </span>
-            <span className="tm-mono text-xs text-nofx-text-main">
+            <span className="text-xs text-foreground">
               {riskInfo.effective_leverage.toFixed(1)}x
             </span>
-            <span className="tm-mono text-xs" style={{ color: positionColor }}>
+            <span className="text-xs" style={{ color: positionColor }}>
               {riskInfo.position_percent.toFixed(0)}%
             </span>
           </div>
           {expanded ? (
-            <ChevronUp className="h-4 w-4 text-nofx-text-muted" />
+            <ChevronUp className="h-4 w-4 text-muted-foreground" />
           ) : (
-            <ChevronDown className="h-4 w-4 text-nofx-text-muted" />
+            <ChevronDown className="h-4 w-4 text-muted-foreground" />
           )}
         </div>
       </div>
 
       {/* Expanded Content */}
       {expanded && (
-        <div className="grid grid-cols-2 border-t border-[var(--tm-hair)]">
+        <div className="grid grid-cols-2 border-t border-border">
           {/* Leverage */}
           <RiskCell
             icon={TrendingUp}
             title={ts(gridRisk.leverageInfo, language)}
-            className="border-b border-r border-[var(--tm-hair)]"
+            className="border-b border-r border-border"
           >
             <div className="grid grid-cols-3 gap-1 text-xs">
               <RiskValue label={ts(gridRisk.currentLeverage, language)}>
@@ -194,7 +194,7 @@ export function GridRiskPanel({
               </RiskValue>
               <RiskValue
                 label={ts(gridRisk.effectiveLeverage, language)}
-                className="text-nofx-gold"
+                className="text-primary"
               >
                 {riskInfo.effective_leverage.toFixed(2)}x
               </RiskValue>
@@ -202,8 +202,8 @@ export function GridRiskPanel({
                 label={ts(gridRisk.recommendedLeverage, language)}
                 className={
                   riskInfo.current_leverage > riskInfo.recommended_leverage
-                    ? 'text-nofx-danger'
-                    : 'text-nofx-success'
+                    ? 'text-foreground'
+                    : 'text-foreground'
                 }
               >
                 {riskInfo.recommended_leverage}x
@@ -215,7 +215,7 @@ export function GridRiskPanel({
           <RiskCell
             icon={Activity}
             title={ts(gridRisk.positionInfo, language)}
-            className="border-b border-[var(--tm-hair)]"
+            className="border-b border-border"
           >
             <div className="grid grid-cols-3 gap-1 text-xs">
               <RiskValue label={ts(gridRisk.currentPosition, language)}>
@@ -232,7 +232,7 @@ export function GridRiskPanel({
               </RiskValue>
             </div>
             {/* Mini progress bar */}
-            <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--tm-hair)]">
+            <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary">
               <div
                 className="h-full rounded-full"
                 style={{
@@ -247,7 +247,7 @@ export function GridRiskPanel({
           <RiskCell
             icon={Shield}
             title={ts(gridRisk.marketState, language)}
-            className="border-b border-r border-[var(--tm-hair)]"
+            className="border-b border-r border-border"
           >
             <div className="grid grid-cols-2 gap-2 text-xs">
               <RiskValue
@@ -296,14 +296,14 @@ export function GridRiskPanel({
           {/* Liquidation */}
           <RiskCell
             icon={AlertTriangle}
-            iconClassName="text-nofx-danger"
+            iconClassName="text-foreground"
             title={ts(gridRisk.liquidationInfo, language)}
-            className="border-b border-[var(--tm-hair)]"
+            className="border-b border-border"
           >
             <div className="grid grid-cols-2 gap-2 text-xs">
               <RiskValue
                 label={ts(gridRisk.liquidationPrice, language)}
-                className="text-nofx-danger"
+                className="text-foreground"
               >
                 {riskInfo.liquidation_price > 0
                   ? formatPrice(riskInfo.liquidation_price)
@@ -311,7 +311,7 @@ export function GridRiskPanel({
               </RiskValue>
               <RiskValue
                 label={ts(gridRisk.liquidationDistance, language)}
-                className="text-nofx-danger"
+                className="text-foreground"
               >
                 {riskInfo.liquidation_distance > 0
                   ? `${riskInfo.liquidation_distance.toFixed(1)}%`
@@ -362,8 +362,8 @@ function RiskCell({
   return (
     <div className={`p-2.5 ${className ?? ''}`}>
       <div className="mb-2 flex items-center gap-1">
-        <Icon className={`h-3 w-3 ${iconClassName ?? 'text-nofx-gold'}`} />
-        <span className="tm-sc">{title}</span>
+        <Icon className={`h-3 w-3 ${iconClassName ?? 'text-primary'}`} />
+        <span>{title}</span>
       </div>
       {children}
     </div>
@@ -383,9 +383,9 @@ function RiskValue({
 }) {
   return (
     <div>
-      <div className="tm-sc">{label}</div>
+      <div>{label}</div>
       <div
-        className={`tm-mono text-xs text-nofx-text-main ${className ?? ''}`}
+        className={`text-xs text-foreground ${className ?? ''}`}
         style={style}
       >
         {children}
@@ -403,8 +403,8 @@ function RiskRange({
 }) {
   return (
     <div className="flex justify-between gap-2">
-      <span className="tm-sc">{label}</span>
-      <span className="tm-mono text-xs text-nofx-text-main">{children}</span>
+      <span>{label}</span>
+      <span className="text-xs text-foreground">{children}</span>
     </div>
   )
 }

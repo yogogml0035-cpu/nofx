@@ -218,20 +218,30 @@ var telegramTools = []mcp.Tool{
 		Type: "function",
 		Function: mcp.FunctionDef{
 			Name:        "draft_manual_trade",
-			Description: "Draft a persistent Telegram confirmation card for a manual trade or protection update on an explicit exchange_id. Never places orders directly; returns account_clarification_required when multiple usable accounts exist and exchange_id is omitted. Large orders require explicit confirm_large.",
+			Description: "Draft a persistent Telegram confirmation card for a manual trade or protection update on an explicit exchange_id. Every non-open action requires explicit position_side (long or short) and binds the verified position lifecycle_id, lifecycle_revision and position_quantity. Never places orders directly; returns account_clarification_required when multiple usable accounts exist and exchange_id is omitted. Large orders require explicit confirm_large.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action":        map[string]any{"type": "string", "enum": []string{"open_long", "open_short", "close_long", "close_short", "close_long_partial", "close_short_partial", "update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop"}},
-					"symbol":        map[string]any{"type": "string"},
-					"exchange_id":   map[string]any{"type": "string"},
-					"trader_id":     map[string]any{"type": "string"},
-					"quantity":      map[string]any{"type": "number"},
-					"notional_usd":  map[string]any{"type": "number"},
-					"close_percent": map[string]any{"type": "number"},
-					"leverage":      map[string]any{"type": "integer"},
-					"stop_loss":     map[string]any{"type": "number"},
-					"take_profit":   map[string]any{"type": "number"},
+					"action":                    map[string]any{"type": "string", "enum": []string{"open_long", "open_short", "close_long", "close_short", "close_long_partial", "close_short_partial", "update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop"}},
+					"symbol":                    map[string]any{"type": "string"},
+					"exchange_id":               map[string]any{"type": "string"},
+					"trader_id":                 map[string]any{"type": "string"},
+					"quantity":                  map[string]any{"type": "number"},
+					"notional_usd":              map[string]any{"type": "number"},
+					"close_percent":             map[string]any{"type": "number"},
+					"leverage":                  map[string]any{"type": "integer"},
+					"stop_loss":                 map[string]any{"type": "number"},
+					"take_profit":               map[string]any{"type": "number"},
+					"position_side":             map[string]any{"type": "string", "enum": []string{"long", "short"}, "description": "Explicit position direction. Required for every non-open action."},
+					"lifecycle_id":              map[string]any{"type": "string"},
+					"lifecycle_revision":        map[string]any{"type": "integer"},
+					"revision":                  map[string]any{"type": "integer"},
+					"position_quantity":         map[string]any{"type": "number"},
+					"trailing_offset_pct":       map[string]any{"type": "number"},
+					"trailing_activation_price": map[string]any{"type": "number"},
+					"trailing_price_type":       map[string]any{"type": "string", "enum": []string{"mark", "last", "index"}},
+					"is_cross_margin":           map[string]any{"type": "boolean"},
+					"slip_ratio":                map[string]any{"type": "number"},
 				},
 				"required": []string{"action", "symbol"},
 			},
@@ -251,6 +261,7 @@ type Agent struct {
 	systemPrompt  string
 	userID        string
 	chatID        int64
+	botSelfID     int64
 	permCheck     PermissionProvider
 	tradeExec     ManualTradeExecutor
 	equityFn      EquityFetcher
@@ -258,19 +269,17 @@ type Agent struct {
 	nowFn         func() time.Time
 	subMu         sync.RWMutex
 	taskSubmitter TaskSubmitter
+	llmOnce       sync.Once
+	llmInst       mcp.AIClient
 }
 
 // New creates an Agent for one Telegram chat session.
 func New(apiPort int, botToken, userID string, getLLM func() mcp.AIClient, systemPrompt string) *Agent {
-	var llm mcp.AIClient
-	if getLLM != nil {
-		llm = getLLM()
-	}
 	a := &Agent{
 		apiTool:      newAPICallTool(apiPort, botToken),
 		execClient:   newConfirmedActionClient(apiPort, botToken),
 		getLLM:       getLLM,
-		memory:       session.NewMemory(llm),
+		memory:       session.NewMemory(nil),
 		systemPrompt: systemPrompt,
 		userID:       userID,
 		nowFn:        time.Now,
@@ -281,6 +290,15 @@ func New(apiPort int, botToken, userID string, getLLM func() mcp.AIClient, syste
 		a.taskSubmitter = client
 	}
 	return a
+}
+
+func (a *Agent) resolveLLM() mcp.AIClient {
+	a.llmOnce.Do(func() {
+		if a.getLLM != nil {
+			a.llmInst = a.getLLM()
+		}
+	})
+	return a.llmInst
 }
 
 // SetTaskSubmitter overrides the Harness submitter for this Agent.
@@ -366,6 +384,7 @@ func ExecuteHarnessTool(ctx context.Context, st *store.Store, req harness.ToolRe
 		Type:     "function",
 		Function: mcp.ToolCallFunction{Name: req.Name, Arguments: string(req.Params)},
 	}
+	ctx = nofxiagent.WithProposalTaskBinding(ctx, task.ID, task.SessionGeneration)
 	payload, card := a.executeToolCall(ctx, task.ID, lang, tc)
 	if card != nil {
 		if cb := lookupTaskCallbacks(task.ID); cb != nil {
@@ -378,14 +397,8 @@ func ExecuteHarnessTool(ctx context.Context, st *store.Store, req harness.ToolRe
 			}
 		}
 	}
-	if !json.Valid([]byte(payload)) {
-		encoded, err := json.Marshal(map[string]string{"result": payload})
-		if err != nil {
-			return harness.ToolResult{}, err
-		}
-		payload = string(encoded)
-	}
-	return harness.ToolResult{CallID: req.CallID, OK: true, Payload: json.RawMessage(payload)}, nil
+	normPayload, ok := nofxiagent.NormalizeBusinessToolResultForHarness(payload, 0)
+	return harness.ToolResult{CallID: req.CallID, OK: ok, Payload: json.RawMessage(normPayload)}, nil
 }
 
 // IssueHarnessCredential re-authorizes a stored Telegram task and issues its
@@ -434,6 +447,11 @@ func IssueHarnessCredential(ctx context.Context, st *store.Store, req harness.Cr
 // ExecuteToolForHarness lets in-process tests execute a Telegram tool call
 // through the same agent path without a business HTTP hop.
 func (a *Agent) ExecuteToolForHarness(ctx context.Context, taskID, lang string, req harness.ToolRequest) (harness.ToolResult, error) {
+	if a != nil && a.st != nil && strings.TrimSpace(taskID) != "" {
+		if task, err := a.st.AgentTask().GetTask(ctx, taskID); err == nil {
+			ctx = nofxiagent.WithProposalTaskBinding(ctx, task.ID, task.SessionGeneration)
+		}
+	}
 	tc := mcp.ToolCall{
 		ID:       req.CallID,
 		Type:     "function",
@@ -745,8 +763,8 @@ func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunH
 		reply := strings.TrimSpace(content)
 		if len(drafted) > 0 {
 			note := labelOr(
-				"（以上操作尚未生效，请在确认卡片上点击按钮或明确回复「确认 prop_xxx」/「取消 prop_xxx」。）",
-				"(No action has taken effect yet. Confirm or cancel via the card buttons or reply \"confirm prop_xxx\" / \"cancel prop_xxx\".)",
+				"（以上操作尚未生效，请点击原确认卡上的按钮，或直接回复原卡「确认」/「取消」。）",
+				"(No action has taken effect yet. Use the original card's buttons, or reply directly to that card with \"confirm\" / \"cancel\".)",
 				lang,
 			)
 			if !strings.Contains(reply, "尚未生效") && !strings.Contains(strings.ToLower(reply), "not taken effect") {
@@ -756,6 +774,7 @@ func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunH
 		if hooks.OnChunk != nil {
 			hooks.OnChunk(reply)
 		}
+		a.memory.SetLLM(a.resolveLLM())
 		a.memory.Add("user", userMessage)
 		a.memory.Add("assistant", reply)
 		finishTask(store.AgentTaskCompleted, "")
@@ -770,6 +789,7 @@ func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunH
 					lang,
 				)
 			}
+			a.memory.SetLLM(a.resolveLLM())
 			a.memory.Add("user", userMessage)
 			a.memory.Add("assistant", reply)
 			finishTask(store.AgentTaskCompleted, "max_iterations")
@@ -969,68 +989,37 @@ func (a *Agent) executeToolCall(ctx context.Context, taskID, lang string, tc mcp
 }
 
 func (a *Agent) handleTextProposalIntent(ctx context.Context, text, lang string, hooks RunHooks) (RunOutcome, bool) {
-	if a.st == nil {
+	if a.st == nil || !IsStandaloneProposalDirective(text) {
 		return RunOutcome{}, false
 	}
-	intent, ok := parseTextIntent(text)
-	if !ok {
-		return RunOutcome{}, false
-	}
-
-	proposalID := intent.proposalID
-	if proposalID == "" {
-		gen, err := a.st.AgentTask().CurrentGeneration(ctx, a.userID, ChannelTelegram)
-		if err != nil {
-			return RunOutcome{}, false
-		}
-		pendings, err := a.st.ActionProposal().ListPending(ctx, a.userID, ChannelTelegram, gen, 10)
-		if err != nil || len(pendings) == 0 {
-			return RunOutcome{}, false
-		}
-		if len(pendings) > 1 {
-			reply := labelOr(
-				"有多个待确认操作，请点击具体卡片按钮，或回复「确认 prop_xxx」/「取消 prop_xxx」。",
-				"Multiple proposals are pending. Tap a card button or reply \"confirm prop_xxx\" / \"cancel prop_xxx\".",
-				lang,
-			)
-			if hooks.OnChunk != nil {
-				hooks.OnChunk(reply)
-			}
-			return RunOutcome{Reply: reply}, true
-		}
-		proposalID = pendings[0].ID
-	}
-
-	if intent.cancel {
-		res, err := a.CancelProposal(ctx, a.userID, a.chatID, proposalID, lang)
-		if err != nil {
-			reply, cross := formatProposalErr(err, lang)
-			if hooks.OnChunk != nil {
-				hooks.OnChunk(reply)
-			}
-			return RunOutcome{Reply: reply, BlockedCrossChannel: cross}, true
-		}
-		if hooks.OnChunk != nil {
-			hooks.OnChunk(res.Message)
-		}
-		return RunOutcome{Reply: res.Message, ConfirmOutcome: &ConfirmOutcome{Result: res, DisplayText: res.Message}}, true
-	}
-
-	out, err := a.ConfirmProposal(ctx, a.userID, a.chatID, proposalID, intent.option, "", lang)
-	if err != nil {
-		reply, cross := formatProposalErr(err, lang)
-		if hooks.OnChunk != nil {
-			hooks.OnChunk(reply)
-		}
-		return RunOutcome{Reply: reply, BlockedCrossChannel: cross}, true
-	}
+	reply := BuildTelegramPendingListPrompt(ctx, a.st, a.userID, a.proposalNow(), lang)
 	if hooks.OnChunk != nil {
-		hooks.OnChunk(out.DisplayText)
+		hooks.OnChunk(reply)
 	}
-	return RunOutcome{Reply: out.DisplayText, ConfirmOutcome: out}, true
+	return RunOutcome{Reply: reply}, true
 }
 
 func formatProposalErr(err error, lang string) (string, bool) {
+	if err == nil {
+		return labelOr("操作已完成。", "Action completed.", lang), false
+	}
+	if code, params, card, _, _, ok := nofxiagent.ProposalFailureWireInfo(err); ok {
+		reason := ""
+		if card != nil {
+			reason = nofxiagent.RenderCardReasonText(*card, lang)
+		}
+		if reason == "" {
+			reason = nofxiagent.RenderProposalCodeText(code, params, lang)
+		}
+		if code == "ACCOUNT_BUSY" || code == "HANDOVER_REQUIRED" || code == "delivery_unconfirmed" || strings.HasPrefix(code, "ACCOUNT_") {
+			return reason, false
+		}
+		return labelOr("操作失败：", "Action failed: ", lang) + reason, false
+	}
+	var safe interface{ UserSafeMessage() string }
+	if errors.As(err, &safe) && strings.TrimSpace(safe.UserSafeMessage()) != "" {
+		return truncateRunesSimple(strings.TrimSpace(safe.UserSafeMessage()), 240), false
+	}
 	switch {
 	case errors.Is(err, ErrCrossChannelProposal):
 		return labelOr(
@@ -1044,6 +1033,12 @@ func formatProposalErr(err error, lang string) (string, bool) {
 			"Rejected: Telegram binding or permission changed after this proposal was created.",
 			lang,
 		), false
+	case errors.Is(err, ErrSpecialOptionRequiresButton):
+		return labelOr(
+			"该操作需要在原卡上点击对应按钮确认（大额、共用修改或复制独立不能由普通回复推定）。",
+			"This action requires tapping its specific button on the original card (large order, shared update, or fork cannot be inferred from an ordinary reply).",
+			lang,
+		), false
 	case errors.Is(err, store.ErrProposalExpired):
 		return labelOr("该提案已过期，请重新发起。", "This proposal has expired. Please draft a new one.", lang), false
 	case errors.Is(err, store.ErrProposalAlreadyResolved):
@@ -1054,8 +1049,14 @@ func formatProposalErr(err error, lang string) (string, bool) {
 		return labelOr("未找到该提案或无权访问。", "Proposal not found or inaccessible.", lang), false
 	case errors.Is(err, store.ErrProposalInvalidOption):
 		return labelOr("无效的确认选项（大额交易需显式确认，共用策略需选择全部修改或复制独立）。", "Invalid confirmation option.", lang), false
+	case errors.Is(err, store.ErrProposalInvalid):
+		return labelOr("提案参数无效，请重新发起。", "Invalid proposal request. Please create a new proposal.", lang), false
 	default:
-		return labelOr("操作失败：", "Action failed: ", lang) + err.Error(), false
+		return labelOr(
+			"操作失败：本次操作未生效，请核对当前状态后再试。",
+			"Action failed: this action did not take effect. Check current state and retry.",
+			lang,
+		), false
 	}
 }
 

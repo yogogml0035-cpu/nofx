@@ -38,6 +38,9 @@ type Server struct {
 	modelReloadMu sync.Mutex
 	// modelReloadWg lets tests wait for the asynchronous force reload to finish.
 	modelReloadWg sync.WaitGroup
+	// missingMigrationsFn defaults to store.MissingMigrations and is overridable in tests.
+	missingMigrationsFn  func() ([]string, error)
+	migrationGateMounted bool
 }
 
 // NewServer Creates API server
@@ -46,9 +49,6 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 	gin.SetMode(gin.ReleaseMode)
 
 	router := gin.Default()
-
-	// Enable CORS
-	router.Use(corsMiddleware())
 
 	// Create crypto handler
 	cryptoHandler := NewCryptoHandler(cryptoService)
@@ -65,6 +65,16 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 		// hostile to online password brute-force.
 		authLimiter: newIPRateLimiter(1.0/6.0, 8),
 	}
+	s.missingMigrationsFn = func() ([]string, error) {
+		if s.store == nil {
+			return nil, nil
+		}
+		return s.store.MissingMigrations()
+	}
+	// Mount readiness gate before CORS and before every route group (including
+	// routes registered later by RegisterAgentHandler).
+	s.mountMigrationGate()
+	router.Use(corsMiddleware())
 	// The stop contract reports what the commit wrote; the post-stop protection
 	// keeper gets its own probe adapter from the same exchange constructors.
 	if traderManager != nil {
@@ -141,6 +151,7 @@ func corsMiddleware() gin.HandlerFunc {
 
 // setupRoutes Setup routes
 func (s *Server) setupRoutes() {
+	s.mountMigrationGate()
 	// Ensure the auth throttle exists even when the Server was constructed
 	// directly (e.g. in tests) rather than via NewServer.
 	if s.authLimiter == nil {
@@ -347,13 +358,16 @@ Use this to enable/disable an exchange or update API credentials. The "id" field
 				s.handleGetTelegramConfig)
 			s.routeWithSchema(protected, "POST", "/telegram", "Set Telegram bot token and AI model",
 				`Body: {"bot_token":"<string — Telegram BotFather token>","model_id":"<EXACT id from GET /api/models>"}
-Both fields are required. After saving, the user must send /start in Telegram to bind their account.`,
+Both fields are required. After saving, issue a bind token via POST /api/telegram/bind-token and send /start <token> in private Telegram chat.`,
 				s.handleUpdateTelegramConfig)
+			s.routeWithSchema(protected, "POST", "/telegram/bind-token", "Issue single-use Telegram bind token",
+				`Returns: {"token":"<64 hex raw>","command":"/start <token>","expires_at":"<RFC3339 UTC>","expires_in_seconds":120}. Single-use, 120s TTL; invalidated by expiry, consumption, Unbind or bot token change.`,
+				s.handleIssueTelegramBindToken)
 			s.routeWithSchema(protected, "POST", "/telegram/model", "Update Telegram bot AI model only",
 				`Body: {"model_id":"<EXACT id from GET /api/models>"}`,
 				s.handleUpdateTelegramModel)
 			s.routeWithSchema(protected, "DELETE", "/telegram/binding", "Unbind Telegram account",
-				`No body needed. Clears the Telegram chat_id binding so the user can re-bind with /start.`,
+				`No body needed. Clears chat_id, username, bound_sender_id and bound_at and invalidates all outstanding bind tokens. Re-bind with POST /api/telegram/bind-token.`,
 				s.handleUnbindTelegram)
 
 			// Strategy management
@@ -446,6 +460,36 @@ Returns: {"total_trades":<int>,"winning_trades":<int>,"win_rate":<float>,"total_
 				s.handleStatistics)
 
 		}
+	}
+}
+
+func (s *Server) mountMigrationGate() {
+	if s == nil || s.router == nil || s.migrationGateMounted {
+		return
+	}
+	s.migrationGateMounted = true
+	s.router.Use(s.migrationReadinessMiddleware())
+}
+
+func (s *Server) migrationReadinessMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		checker := s.missingMigrationsFn
+		if checker == nil && s.store != nil {
+			checker = s.store.MissingMigrations
+		}
+		if checker == nil {
+			c.Next()
+			return
+		}
+		missing, err := checker()
+		if err != nil || len(missing) > 0 {
+			c.Header("Cache-Control", "no-store")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"code": "MIGRATION_INCOMPLETE", "params": gin.H{},
+			})
+			return
+		}
+		c.Next()
 	}
 }
 
@@ -596,51 +640,47 @@ func isPrivateIP(ip net.IP) bool {
 	return false
 }
 
-// getTraderFromQuery resolves a trader from the ?trader_id= query parameter,
-// strictly scoped to the authenticated caller.
-//
-// Ownership is always enforced against the caller's own trader list in the
-// store. We deliberately never fall back to the global in-memory trader map
-// (TraderManager holds every account's traders): returning an entry from it for
-// a trader the caller does not own is a cross-tenant data leak (IDOR) — a
-// freshly-registered user with no traders of their own could otherwise pass any
-// other account's trader_id and read its balance, positions and AI decisions.
+// getTraderFromQuery requires a single full ?trader_id= owned by the caller.
+// Names, prefixes, empty values, legacy ?trader= parameters and missing values
+// are rejected; there is never a fallback to another trader.
 func (s *Server) getTraderFromQuery(c *gin.Context) (*manager.TraderManager, string, error) {
 	userID := c.GetString("user_id")
-	traderID := c.Query("trader_id")
+	if strings.TrimSpace(userID) == "" {
+		return nil, "", fmt.Errorf("authenticated user is required")
+	}
+	if _, legacy := c.GetQuery("trader"); legacy {
+		return nil, "", fmt.Errorf("legacy trader query parameter is not supported")
+	}
+	vals, ok := c.GetQueryArray("trader_id")
+	if !ok || len(vals) != 1 {
+		return nil, "", fmt.Errorf("exactly one trader_id query parameter is required")
+	}
+	traderID := vals[0]
+	if traderID == "" || traderID != strings.TrimSpace(traderID) {
+		return nil, "", fmt.Errorf("trader_id must be a non-empty full trader ID")
+	}
 
-	// Resolve strictly from the caller's own trader list first so ownership is
-	// always enforced without scanning AI models/exchanges or taking the manager
-	// write lock on hot read paths when the trader is already loaded in memory.
 	userTraders, err := s.store.Trader().List(userID)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to load traders for this account: %w", err)
 	}
-	if len(userTraders) == 0 {
-		return nil, "", fmt.Errorf("No available traders")
-	}
-
-	resolvedID := ""
-	if traderID == "" {
-		resolvedID = userTraders[0].ID
-	} else {
-		for _, t := range userTraders {
-			if t.ID == traderID {
-				resolvedID = traderID
-				break
-			}
+	owned := false
+	for _, t := range userTraders {
+		if t != nil && t.ID == traderID {
+			owned = true
+			break
 		}
 	}
-	if resolvedID == "" {
+	if !owned {
 		return nil, "", fmt.Errorf("trader not found for this account")
 	}
 
-	if _, err := s.traderManager.GetTrader(resolvedID); err != nil {
+	if _, err := s.traderManager.GetTrader(traderID); err != nil {
 		if loadErr := s.traderManager.LoadUserTradersFromStore(s.store, userID); loadErr != nil {
 			logger.Infof("⚠️ Failed to load traders for user %s: %v", userID, loadErr)
 		}
 	}
-	return s.traderManager, resolvedID, nil
+	return s.traderManager, traderID, nil
 }
 
 // authMiddleware JWT authentication middleware

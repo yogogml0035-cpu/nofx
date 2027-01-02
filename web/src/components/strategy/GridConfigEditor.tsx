@@ -1,7 +1,13 @@
 import { Grid, DollarSign, TrendingUp, Shield, Compass } from 'lucide-react'
 import type { GridStrategyConfig } from '../../types'
 import { gridConfig, ts } from '../../i18n/strategy-translations'
-import { NofxSelect } from '../ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 
 interface GridConfigEditorProps {
   config: GridStrategyConfig
@@ -30,13 +36,13 @@ export const defaultGridConfig: GridStrategyConfig = {
 }
 
 const inputClass =
-  'w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text focus:border-nofx-gold disabled:cursor-not-allowed disabled:opacity-50'
+  'w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-background px-3 py-2 text-sm text-foreground focus:border-primary disabled:cursor-not-allowed disabled:opacity-50'
 const inputClassSm =
-  'w-32 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text focus:border-nofx-gold disabled:cursor-not-allowed disabled:opacity-50'
+  'w-32 rounded-lg border border-[rgba(25,36,52,0.14)] bg-background px-3 py-2 text-sm text-foreground focus:border-primary disabled:cursor-not-allowed disabled:opacity-50'
 const sectionClass =
-  'rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4'
+  'rounded-lg border border-[rgba(25,36,52,0.14)] bg-secondary p-4'
 const toggleClass =
-  'relative h-6 w-11 rounded-full bg-gray-200 transition-colors after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:bg-nofx-gold peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-nofx-gold/40 peer-disabled:opacity-50'
+  'relative h-6 w-11 rounded-full bg-gray-200 transition-colors after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:bg-primary peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40 peer-disabled:opacity-50'
 
 export function GridConfigEditor({
   config,
@@ -58,8 +64,8 @@ export function GridConfigEditor({
       {/* Trading Setup */}
       <div>
         <div className="mb-4 flex items-center gap-2">
-          <DollarSign className="h-5 w-5 text-nofx-gold" />
-          <h3 className="text-sm font-semibold text-nofx-text">
+          <DollarSign className="h-5 w-5 text-primary" />
+          <h3 className="text-sm font-semibold text-foreground">
             {ts(gridConfig.tradingPair, language)}
           </h3>
         </div>
@@ -67,34 +73,46 @@ export function GridConfigEditor({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {/* Symbol */}
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.symbol, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.symbolDesc, language)}
             </p>
-            <NofxSelect
+            <Select
               value={config.symbol}
-              onChange={(val) => updateField('symbol', val)}
+              onValueChange={(val) => updateField('symbol', val)}
               disabled={disabled}
-              className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-              options={[
-                { value: 'BTCUSDT', label: 'BTC/USDT' },
-                { value: 'ETHUSDT', label: 'ETH/USDT' },
-                { value: 'SOLUSDT', label: 'SOL/USDT' },
-                { value: 'BNBUSDT', label: 'BNB/USDT' },
-                { value: 'XRPUSDT', label: 'XRP/USDT' },
-                { value: 'DOGEUSDT', label: 'DOGE/USDT' },
-              ]}
-            />
+            >
+              <SelectTrigger
+                aria-label={ts(gridConfig.symbol, language)}
+                className="w-full"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[
+                  ['BTCUSDT', 'BTC/USDT'],
+                  ['ETHUSDT', 'ETH/USDT'],
+                  ['SOLUSDT', 'SOL/USDT'],
+                  ['BNBUSDT', 'BNB/USDT'],
+                  ['XRPUSDT', 'XRP/USDT'],
+                  ['DOGEUSDT', 'DOGE/USDT'],
+                ].map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           {/* Investment */}
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.totalInvestment, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.totalInvestmentDesc, language)}
             </p>
             <input
@@ -115,10 +133,10 @@ export function GridConfigEditor({
 
           {/* Leverage */}
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.leverage, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.leverageDesc, language)}
             </p>
             <input
@@ -139,8 +157,8 @@ export function GridConfigEditor({
       {/* Grid Parameters */}
       <div>
         <div className="mb-4 flex items-center gap-2">
-          <Grid className="h-5 w-5 text-nofx-gold" />
-          <h3 className="text-sm font-semibold text-nofx-text">
+          <Grid className="h-5 w-5 text-primary" />
+          <h3 className="text-sm font-semibold text-foreground">
             {ts(gridConfig.gridParameters, language)}
           </h3>
         </div>
@@ -148,10 +166,10 @@ export function GridConfigEditor({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {/* Grid Count */}
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.gridCount, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.gridCountDesc, language)}
             </p>
             <input
@@ -169,28 +187,40 @@ export function GridConfigEditor({
 
           {/* Distribution */}
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.distribution, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.distributionDesc, language)}
             </p>
-            <NofxSelect
+            <Select
               value={config.distribution}
-              onChange={(val) =>
+              onValueChange={(val) =>
                 updateField(
                   'distribution',
                   val as 'uniform' | 'gaussian' | 'pyramid'
                 )
               }
               disabled={disabled}
-              className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-              options={[
-                { value: 'uniform', label: ts(gridConfig.uniform, language) },
-                { value: 'gaussian', label: ts(gridConfig.gaussian, language) },
-                { value: 'pyramid', label: ts(gridConfig.pyramid, language) },
-              ]}
-            />
+            >
+              <SelectTrigger
+                aria-label={ts(gridConfig.distribution, language)}
+                className="w-full"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="uniform">
+                  {ts(gridConfig.uniform, language)}
+                </SelectItem>
+                <SelectItem value="gaussian">
+                  {ts(gridConfig.gaussian, language)}
+                </SelectItem>
+                <SelectItem value="pyramid">
+                  {ts(gridConfig.pyramid, language)}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
       </div>
@@ -198,8 +228,8 @@ export function GridConfigEditor({
       {/* Price Bounds */}
       <div>
         <div className="mb-4 flex items-center gap-2">
-          <TrendingUp className="h-5 w-5 text-nofx-gold" />
-          <h3 className="text-sm font-semibold text-nofx-text">
+          <TrendingUp className="h-5 w-5 text-primary" />
+          <h3 className="text-sm font-semibold text-foreground">
             {ts(gridConfig.priceBounds, language)}
           </h3>
         </div>
@@ -208,10 +238,10 @@ export function GridConfigEditor({
         <div className={`${sectionClass} mb-4`}>
           <div className="flex items-center justify-between">
             <div>
-              <label className="block text-sm text-nofx-text">
+              <label className="block text-sm text-foreground">
                 {ts(gridConfig.useAtrBounds, language)}
               </label>
-              <p className="text-xs text-nofx-text-muted">
+              <p className="text-xs text-muted-foreground">
                 {ts(gridConfig.useAtrBoundsDesc, language)}
               </p>
             </div>
@@ -233,10 +263,10 @@ export function GridConfigEditor({
 
         {config.use_atr_bounds ? (
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.atrMultiplier, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.atrMultiplierDesc, language)}
             </p>
             <input
@@ -255,10 +285,10 @@ export function GridConfigEditor({
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className={sectionClass}>
-              <label className="mb-1 block text-sm text-nofx-text">
+              <label className="mb-1 block text-sm text-foreground">
                 {ts(gridConfig.upperPrice, language)}
               </label>
-              <p className="mb-2 text-xs text-nofx-text-muted">
+              <p className="mb-2 text-xs text-muted-foreground">
                 {ts(gridConfig.upperPriceDesc, language)}
               </p>
               <input
@@ -274,10 +304,10 @@ export function GridConfigEditor({
               />
             </div>
             <div className={sectionClass}>
-              <label className="mb-1 block text-sm text-nofx-text">
+              <label className="mb-1 block text-sm text-foreground">
                 {ts(gridConfig.lowerPrice, language)}
               </label>
-              <p className="mb-2 text-xs text-nofx-text-muted">
+              <p className="mb-2 text-xs text-muted-foreground">
                 {ts(gridConfig.lowerPriceDesc, language)}
               </p>
               <input
@@ -299,18 +329,18 @@ export function GridConfigEditor({
       {/* Risk Control */}
       <div>
         <div className="mb-4 flex items-center gap-2">
-          <Shield className="h-5 w-5 text-nofx-gold" />
-          <h3 className="text-sm font-semibold text-nofx-text">
+          <Shield className="h-5 w-5 text-primary" />
+          <h3 className="text-sm font-semibold text-foreground">
             {ts(gridConfig.riskControl, language)}
           </h3>
         </div>
 
         <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.maxDrawdown, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.maxDrawdownDesc, language)}
             </p>
             <input
@@ -330,10 +360,10 @@ export function GridConfigEditor({
           </div>
 
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.stopLoss, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.stopLossDesc, language)}
             </p>
             <input
@@ -350,10 +380,10 @@ export function GridConfigEditor({
           </div>
 
           <div className={sectionClass}>
-            <label className="mb-1 block text-sm text-nofx-text">
+            <label className="mb-1 block text-sm text-foreground">
               {ts(gridConfig.dailyLossLimit, language)}
             </label>
-            <p className="mb-2 text-xs text-nofx-text-muted">
+            <p className="mb-2 text-xs text-muted-foreground">
               {ts(gridConfig.dailyLossLimitDesc, language)}
             </p>
             <input
@@ -377,10 +407,10 @@ export function GridConfigEditor({
         <div className={sectionClass}>
           <div className="flex items-center justify-between">
             <div>
-              <label className="block text-sm text-nofx-text">
+              <label className="block text-sm text-foreground">
                 {ts(gridConfig.useMakerOnly, language)}
               </label>
-              <p className="text-xs text-nofx-text-muted">
+              <p className="text-xs text-muted-foreground">
                 {ts(gridConfig.useMakerOnlyDesc, language)}
               </p>
             </div>
@@ -404,8 +434,8 @@ export function GridConfigEditor({
       {/* Direction Auto-Adjust */}
       <div>
         <div className="mb-4 flex items-center gap-2">
-          <Compass className="h-5 w-5 text-nofx-gold" />
-          <h3 className="text-sm font-semibold text-nofx-text">
+          <Compass className="h-5 w-5 text-primary" />
+          <h3 className="text-sm font-semibold text-foreground">
             {ts(gridConfig.directionAdjust, language)}
           </h3>
         </div>
@@ -414,10 +444,10 @@ export function GridConfigEditor({
         <div className={`${sectionClass} mb-4`}>
           <div className="flex items-center justify-between">
             <div>
-              <label className="block text-sm text-nofx-text">
+              <label className="block text-sm text-foreground">
                 {ts(gridConfig.enableDirectionAdjust, language)}
               </label>
-              <p className="text-xs text-nofx-text-muted">
+              <p className="text-xs text-muted-foreground">
                 {ts(gridConfig.enableDirectionAdjustDesc, language)}
               </p>
             </div>
@@ -440,51 +470,51 @@ export function GridConfigEditor({
         {config.enable_direction_adjust && (
           <>
             {/* Direction Modes Explanation */}
-            <div className="mb-4 rounded-lg border border-nofx-gold/20 bg-nofx-gold/5 p-4">
-              <p className="mb-2 text-xs font-medium text-nofx-gold">
+            <div className="mb-4 rounded-lg border border-primary/20 bg-primary/5 p-4">
+              <p className="mb-2 text-xs font-medium text-primary">
                 📊 {ts(gridConfig.directionModes, language)}
               </p>
-              <div className="grid grid-cols-1 gap-2 text-xs text-nofx-text-muted md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 text-xs text-muted-foreground md:grid-cols-2">
                 <div>• {ts(gridConfig.modeNeutral, language)}</div>
                 <div>
                   •{' '}
-                  <span className="text-nofx-success">
+                  <span className="text-foreground">
                     {ts(gridConfig.modeLongBias, language)}
                   </span>
                 </div>
                 <div>
                   •{' '}
-                  <span className="text-nofx-success">
+                  <span className="text-foreground">
                     {ts(gridConfig.modeLong, language)}
                   </span>
                 </div>
                 <div>
                   •{' '}
-                  <span className="text-nofx-danger">
+                  <span className="text-foreground">
                     {ts(gridConfig.modeShortBias, language)}
                   </span>
                 </div>
                 <div>
                   •{' '}
-                  <span className="text-nofx-danger">
+                  <span className="text-foreground">
                     {ts(gridConfig.modeShort, language)}
                   </span>
                 </div>
               </div>
-              <p className="mt-3 border-t border-[rgba(25,36,52,0.14)] pt-2 text-xs text-nofx-text-muted">
+              <p className="mt-3 border-t border-[rgba(25,36,52,0.14)] pt-2 text-xs text-muted-foreground">
                 💡 {ts(gridConfig.directionExplain, language)}
               </p>
             </div>
 
             {/* Bias Strength */}
             <div className={sectionClass}>
-              <label className="mb-1 block text-sm text-nofx-text">
+              <label className="mb-1 block text-sm text-foreground">
                 {ts(gridConfig.directionBiasRatio, language)} (X)
               </label>
-              <p className="mb-1 text-xs text-nofx-text-muted">
+              <p className="mb-1 text-xs text-muted-foreground">
                 {ts(gridConfig.directionBiasRatioDesc, language)}
               </p>
-              <p className="mb-3 text-xs text-nofx-gold">
+              <p className="mb-3 text-xs text-primary">
                 {ts(gridConfig.directionBiasExplain, language)}
               </p>
               <div className="flex items-center gap-3">
@@ -501,16 +531,16 @@ export function GridConfigEditor({
                   min={55}
                   max={90}
                   step={5}
-                  className="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-nofx-bg-deeper accent-nofx-gold"
+                  className="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-secondary accent-primary"
                 />
-                <span className="w-20 text-right font-mono text-sm text-nofx-gold">
+                <span className="w-20 text-right font-mono text-sm text-primary">
                   X = {Math.round((config.direction_bias_ratio ?? 0.7) * 100)}%
                 </span>
               </div>
               <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded border border-nofx-success/20 bg-nofx-success/5 p-2">
-                  <span className="text-nofx-success">Long Bias: </span>
-                  <span className="text-nofx-text">
+                <div className="rounded border border-success/20 bg-success/5 p-2">
+                  <span className="text-foreground">Long Bias: </span>
+                  <span className="text-foreground">
                     {Math.round((config.direction_bias_ratio ?? 0.7) * 100)}%{' '}
                     {ts(gridConfig.buy, language)} +{' '}
                     {Math.round(
@@ -519,9 +549,9 @@ export function GridConfigEditor({
                     % {ts(gridConfig.sell, language)}
                   </span>
                 </div>
-                <div className="rounded border border-nofx-danger/20 bg-nofx-danger/5 p-2">
-                  <span className="text-nofx-danger">Short Bias: </span>
-                  <span className="text-nofx-text">
+                <div className="rounded border border-destructive/20 bg-destructive/5 p-2">
+                  <span className="text-foreground">Short Bias: </span>
+                  <span className="text-foreground">
                     {Math.round(
                       (1 - (config.direction_bias_ratio ?? 0.7)) * 100
                     )}

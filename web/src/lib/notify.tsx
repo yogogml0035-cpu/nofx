@@ -3,18 +3,19 @@ import type { ReactNode } from 'react'
 
 export interface ConfirmOptions {
   title?: string
-  message?: string
+  message: string
   okText?: string
   cancelText?: string
+  danger?: boolean
+  busy?: boolean
+  confirmDisabled?: boolean
 }
 
 // 全局 confirm 函数的引用，将在 ConfirmDialogProvider 中设置
-let globalConfirm:
-  | ((options: ConfirmOptions & { message: string }) => Promise<boolean>)
-  | null = null
+let globalConfirm: ((options: ConfirmOptions) => Promise<boolean>) | null = null
 
 export function setGlobalConfirm(
-  confirmFn: (options: ConfirmOptions & { message: string }) => Promise<boolean>
+  confirmFn: (options: ConfirmOptions) => Promise<boolean>
 ) {
   globalConfirm = confirmFn
 }
@@ -22,7 +23,7 @@ export function setGlobalConfirm(
 // 确认对话框函数，使用 shadcn AlertDialog
 export function confirmToast(
   message: string,
-  options: ConfirmOptions = {}
+  options: Omit<ConfirmOptions, 'message'> = {}
 ): Promise<boolean> {
   if (!globalConfirm) {
     console.error('ConfirmDialogProvider not initialized')

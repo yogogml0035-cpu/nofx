@@ -19,6 +19,7 @@ import (
 type staleConfirmBody struct {
 	Error    string                `json:"error"`
 	Code     string                `json:"code"`
+	Params   map[string]any        `json:"params"`
 	Proposal *agent.ActionProposal `json:"proposal"`
 }
 
@@ -89,12 +90,13 @@ func TestAgentProposalEndpoints_Stale409RedisplaysCurrentCardAndSessionRestoresI
 	// The web saves 7 after the card was drawn (5 -> 12).
 	savedVersion := saveStrategyLeverage(t, srv, "user-a", "strat-user-a", 7)
 
-	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
+	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	body := decodeStaleConfirmBody(t, w)
 	t.Logf("DECISIVE AC-05 409 body: %s", w.Body.String())
 	assert.Equal(t, "PROPOSAL_STALE", body.Code)
-	assert.NotEmpty(t, body.Error)
+	assert.NotNil(t, body.Params)
+	assert.Empty(t, body.Error, "v2 stale error body must not carry v1 error string")
 	require.NotNil(t, body.Proposal, "the 409 body must re-display the current card")
 	assert.Equal(t, agent.ProposalActionStrategyUpdate, body.Proposal.ActionKind)
 	assert.Equal(t, agent.ProposalStatusPending, body.Proposal.Status)
@@ -112,7 +114,7 @@ func TestAgentProposalEndpoints_Stale409RedisplaysCurrentCardAndSessionRestoresI
 	assert.Equal(t, 7, strategyLeverage(t, srv, "user-a", "strat-user-a"), "a stale confirm must not write")
 
 	// The stale card never executes on a later confirm.
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "PROPOSAL_ALREADY_RESOLVED")
 	assert.Equal(t, 7, strategyLeverage(t, srv, "user-a", "strat-user-a"))
@@ -136,7 +138,7 @@ func TestAgentProposalEndpoints_Stale409RedisplaysCurrentCardAndSessionRestoresI
 	assert.Equal(t, "7", session.PendingProposals[0].Diff[0].Before)
 
 	// Only a fresh confirmation of the re-displayed content executes.
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+body.Proposal.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+body.Proposal.ProposalID+"/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, 12, strategyLeverage(t, srv, "user-a", "strat-user-a"))
 }
@@ -186,7 +188,7 @@ func TestAgentProposalEndpoints_OwnershipLossIsStaleWithoutRedisplay(t *testing.
 	require.NoError(t, srv.store.GormDB().Model(&store.Strategy{}).Where("id = ?", "strat-user-a-unused").
 		Update("user_id", "user-b").Error)
 
-	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
+	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	body := decodeStaleConfirmBody(t, w)
 	t.Logf("DECISIVE AC-05 ownership 409 body: %s", w.Body.String())
@@ -197,5 +199,5 @@ func TestAgentProposalEndpoints_OwnershipLossIsStaleWithoutRedisplay(t *testing.
 	assert.Equal(t, store.ProposalStatusSuperseded, row.Status)
 	assert.Equal(t, 5, strategyLeverage(t, srv, "user-b", "strat-user-a-unused"))
 	assert.Equal(t, http.StatusNotFound,
-		performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenB, `{"option":"confirm"}`).Code)
+		performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenB, `{"option":"confirm","session_version":0}`).Code)
 }

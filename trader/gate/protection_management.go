@@ -150,11 +150,12 @@ func isTriggerOnValidMarketSide(side string, kind ProtectiveKind, triggerPrice, 
 func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, posQty float64, spec *ContractSpec) types.PositionProtection {
 	protection := types.PositionProtection{
 		PositionQuantity: posQty,
+		Issues:           []types.ProtectionIssue{},
 	}
 	var slDist, tpDist float64
 	var slFullClose, tpFullClose bool
 	var slWrongSide, tpWrongSide bool
-	var unreadableQty bool
+	var slUnreadableQty, tpUnreadableQty bool
 	var reasons []string
 
 	for _, view := range views {
@@ -171,10 +172,23 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 		}
 		fullClose := triggerCoversFullPosition(view)
 		var coveredQty float64
-		if !fullClose && posQty > 0 && spec != nil {
+		if !fullClose && posQty > 0 {
+			if spec == nil {
+				if view.Kind == ProtectiveStopLoss {
+					slUnreadableQty = true
+				} else {
+					tpUnreadableQty = true
+				}
+				reasons = append(reasons, fmt.Sprintf("unreadable %s trigger order %s quantity: contract spec unavailable", protectiveKindLabel(view.Kind), view.OrderID()))
+				continue
+			}
 			qty, err := triggerOrderQuantity(view, spec)
 			if err != nil {
-				unreadableQty = true
+				if view.Kind == ProtectiveStopLoss {
+					slUnreadableQty = true
+				} else {
+					tpUnreadableQty = true
+				}
 				reasons = append(reasons, fmt.Sprintf("unreadable %s trigger order %s quantity: %v", protectiveKindLabel(view.Kind), view.OrderID(), err))
 				continue
 			}
@@ -191,6 +205,7 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 			}
 			if protection.StopLoss == 0 || distance < slDist {
 				protection.StopLoss, slDist = view.TriggerPrice, distance
+				protection.ObservedStopLossPrice = view.TriggerPrice
 				protection.StopLossOrderID = view.OrderID()
 				protection.StopLossOrderStatus = view.Status
 			}
@@ -203,6 +218,7 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 			}
 			if protection.TakeProfit == 0 || distance < tpDist {
 				protection.TakeProfit, tpDist = view.TriggerPrice, distance
+				protection.ObservedTakeProfitPrice = view.TriggerPrice
 				protection.TakeProfitOrderID = view.OrderID()
 				protection.TakeProfitOrderStatus = view.Status
 			}
@@ -216,7 +232,7 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 		protection.TakeProfitCoveredQuantity = posQty
 	}
 
-	const qtyTolerance = 1 - 1e-6
+	const qtyTolerance = types.ProtectionCoverageTolerance
 	hasSL := protection.StopLoss > 0
 	if hasSL && posQty > 0 && !slFullClose && protection.StopLossCoveredQuantity < posQty*qtyTolerance {
 		reasons = append(reasons, fmt.Sprintf("stop-loss quantity coverage %.8g is below position %.8g", protection.StopLossCoveredQuantity, posQty))
@@ -233,6 +249,36 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 		protection.TakeProfitOrderID = ""
 		protection.TakeProfitOrderStatus = ""
 	}
+	protection.ObservedStopLossQuantity = protection.StopLossCoveredQuantity
+	protection.ObservedTakeProfitQuantity = protection.TakeProfitCoveredQuantity
+	if posQty > 0 {
+		for _, sideSpec := range []struct {
+			hasFull    bool
+			covered    float64
+			wrongSide  bool
+			unreadable bool
+			kindParam  string
+		}{
+			{hasSL, protection.StopLossCoveredQuantity, slWrongSide, slUnreadableQty, "stop_loss"},
+			{hasTP, protection.TakeProfitCoveredQuantity, tpWrongSide, tpUnreadableQty, "take_profit"},
+		} {
+			if sideSpec.hasFull {
+				continue
+			}
+			code := "missing"
+			switch {
+			case sideSpec.unreadable:
+				code = "unreadable_quantity"
+			case sideSpec.covered > 0 && sideSpec.covered < posQty*qtyTolerance:
+				code = "coverage_short"
+			case sideSpec.wrongSide:
+				code = "wrong_side"
+			}
+			protection.Issues = append(protection.Issues, types.ProtectionIssue{
+				Code: code, Params: map[string]string{"kind": sideSpec.kindParam},
+			})
+		}
+	}
 
 	if !hasSL && slWrongSide {
 		reasons = append(reasons, "stop-loss trigger price is on the wrong side of market price")
@@ -241,6 +287,7 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 		reasons = append(reasons, "take-profit trigger price is on the wrong side of market price")
 	}
 
+	unreadableQty := slUnreadableQty || tpUnreadableQty
 	if unreadableQty && (!hasSL || !hasTP) {
 		protection.Status = types.ProtectionStatusUnreadable
 		protection.CoverageValid = false
@@ -769,32 +816,40 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 		return types.ProtectionUpdateResult{}, fmt.Errorf(
 			"no open %s orders for %s %s; refusing to modify", protectiveKindLabel(gateKind), normalized, symbol)
 	}
-	oldPrice := current.StopLoss
+	effectiveOldPrice := current.StopLoss
+	reportOldPrice := effectiveOldPrice
+	observedOldPrice := current.ObservedStopLossPrice
 	oldID := current.StopLossOrderID
 	if gateKind == ProtectiveTakeProfit {
-		oldPrice = current.TakeProfit
+		effectiveOldPrice = current.TakeProfit
+		reportOldPrice = effectiveOldPrice
+		observedOldPrice = current.ObservedTakeProfitPrice
 		oldID = current.TakeProfitOrderID
 	}
 	if oldID == "" {
 		oldID = oldOrders[0].OrderID()
 	}
+	if reportOldPrice <= 0 {
+		reportOldPrice = observedOldPrice
+	}
+	targetFull := current.KindCoversFullPosition(req.Kind)
 
 	// 风险单调约束：止损只收紧、止盈不变近（Item #31 / A4）
-	if err := validateMonotonicProtection(normalized, req.Kind, oldPrice, newPrice); err != nil {
+	if err := validateMonotonicProtection(normalized, req.Kind, effectiveOldPrice, newPrice); err != nil {
 		return types.ProtectionUpdateResult{
-			RequestedOrderID: oldID, OldPrice: oldPrice, NewPrice: newPrice, Kind: req.Kind,
+			RequestedOrderID: oldID, OldPrice: reportOldPrice, NewPrice: newPrice, Kind: req.Kind,
 		}, err
 	}
 
 	base := types.ProtectionUpdateResult{
 		RequestedOrderID: oldID,
 		Kind:             req.Kind,
-		OldPrice:         oldPrice,
+		OldPrice:         reportOldPrice,
 		NewPrice:         newPrice,
 	}
 
 	// 相同目标价且已确认有效：不改单（避免无谓地撤掉有效保护）
-	if samePrice(oldPrice, newPrice) {
+	if targetFull && samePrice(effectiveOldPrice, newPrice) {
 		if _, err := t.findPosition(symbol, normalized); err != nil {
 			return base, fmt.Errorf("cannot confirm the position after unchanged %s: %w", protectiveKindLabel(gateKind), err)
 		}
@@ -838,15 +893,15 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 
 	// 1) 优先 amend 同一保护单：同 ID 恢复不得撤掉实际有效单。
 	// 若本实例在 TTL 内已观察到交易所不支持 amend（404 / 1077），直接走受控撤旧建新。
-	if !t.isAmendUnsupported() {
-		amendResult, amendErr := t.amendProtection(symbol, normalized, gateKind, oldID, oldPrice, newPrice, market)
+	if targetFull && !t.isAmendUnsupported() {
+		amendResult, amendErr := t.amendProtection(symbol, normalized, gateKind, oldID, effectiveOldPrice, newPrice, market)
 		if amendErr == nil {
 			amendResult.RequestedOrderID = oldID
 			amendResult.Kind = req.Kind
-			amendResult.OldPrice = oldPrice
+			amendResult.OldPrice = reportOldPrice
 			amendResult.NewPrice = newPrice
 			logger.Infof("  [Gate] Protection amended in place: %s %s %v %v -> %v (id=%s)",
-				normalized, symbol, gateKind, oldPrice, alignedText, amendResult.EffectiveOrderID)
+				normalized, symbol, gateKind, effectiveOldPrice, alignedText, amendResult.EffectiveOrderID)
 			return amendResult, nil
 		}
 		if isAmendRouteUnsupported(amendErr) {
@@ -854,11 +909,20 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 		}
 		logger.Infof("  [Gate] Amend unavailable for %s %s (%v); using controlled cancel-then-create", normalized, symbol, amendErr)
 	} else {
-		logger.Debugf("  [Gate] Skipping amend for %s %s (cached unsupported); using controlled cancel-then-create", normalized, symbol)
+		if !targetFull {
+			coveredQty := current.StopLossCoveredQuantity
+			if gateKind == ProtectiveTakeProfit {
+				coveredQty = current.TakeProfitCoveredQuantity
+			}
+			logger.Infof("  [Gate] Skipping amend for %s %s %s: coverage %.8g / position %.8g not full; running cancel_all_partial_and_replace_full",
+				normalized, symbol, protectiveKindLabel(gateKind), coveredQty, posQty)
+		} else {
+			logger.Debugf("  [Gate] Skipping amend for %s %s (cached unsupported); using controlled cancel-then-create", normalized, symbol)
+		}
 	}
 
 	// 2) 受控撤旧建新：撤旧确认 -> 建新 -> 回读确认。
-	result, ok, err := t.replaceProtectionCancelFirst(req, symbol, normalized, gateKind, oldOrders, oldPrice, newPrice)
+	result, ok, err := t.replaceProtectionCancelFirst(req, symbol, normalized, gateKind, oldOrders, reportOldPrice, newPrice)
 	base.ReplacedOrderIDs = result.ReplacedOrderIDs
 	base.GatewayOrderID = result.GatewayOrderID
 	base.EffectiveOrderID = result.EffectiveOrderID
@@ -866,8 +930,11 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 	base.Status = result.Status
 	base.ConfirmSource = result.ConfirmSource
 	if ok {
+		if !targetFull {
+			base.ProtectionImpact = "cancel_all_partial_and_replace_full"
+		}
 		logger.Infof("  [Gate] Protection updated: %s %s %v %v -> %s (new id=%s, replaced=%v)",
-			normalized, symbol, gateKind, oldPrice, alignedText, result.EffectiveOrderID, result.ReplacedOrderIDs)
+			normalized, symbol, gateKind, reportOldPrice, alignedText, result.EffectiveOrderID, result.ReplacedOrderIDs)
 		return base, nil
 	}
 	if err == nil {
