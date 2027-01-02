@@ -11,10 +11,9 @@ import (
 	"nofx/accountlock"
 )
 
-// StopPendingMark is the stop-pending marker of one account. It lives on the
-// shared execution volume at stop-pending/<account_key>/<operation_id>.json so a
-// restart (or the other stack sharing the account) sees an unconfirmed stop
-// before it trusts an old running flag.
+// StopPendingMark is the stop-pending marker of one account. It lives in the
+// instance's execution lock directory at stop-pending/<account_key>/<operation_id>.json
+// so a restart sees an unconfirmed stop before it trusts an old running flag.
 type StopPendingMark struct {
 	OperationID string `json:"operation_id"`
 	TraderID    string `json:"trader_id"`
@@ -24,8 +23,8 @@ type StopPendingMark struct {
 	CreatedAt   int64  `json:"created_at"`
 }
 
-// StopPendingDir is the shared execution volume (or the legacy lock directory
-// when no volume is configured); the mark lives beside the account locks.
+// StopPendingDir is the instance's execution lock directory; the mark lives
+// beside the account locks.
 func StopPendingDir() string {
 	dir, _ := accountlock.Dir()
 	return dir

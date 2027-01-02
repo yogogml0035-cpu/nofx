@@ -45,7 +45,6 @@ func newAuthorityAPIEnv(t *testing.T) *authorityAPIEnv {
 	t.Setenv("GATE_API_BASE_PATH", fake.URL)
 	t.Setenv("GATE_WS_URL", fake.WSURL)
 	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
-	t.Setenv("NOFX_EXECUTION_VOLUME", "")
 	t.Setenv("JWT_SECRET", "account-authority-test-secret-0123456789abcdef")
 	_ = config.Get()
 	st, err := store.New(filepath.Join(t.TempDir(), "authority-api.db"))

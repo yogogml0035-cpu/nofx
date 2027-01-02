@@ -12,14 +12,11 @@ services:
     volumes:
       - ./data:/app/data
       - ${NOFX_SERVICE_CERT_DIR:-./certs}/backend:/certs:ro
-      - execution:/execution
       - /etc/localtime:/etc/localtime:ro
     env_file:
       - .env
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      - NOFX_DEPLOYMENT_ID=${NOFX_DEPLOYMENT_ID:-nofx-stable}
-      - NOFX_EXECUTION_VOLUME=${NOFX_EXECUTION_VOLUME:-}
       - NOFX_HARNESS_URL=${NOFX_HARNESS_URL:-https://nofx-harness:8787}
       - NOFX_HARNESS_SERVER_NAME=${NOFX_HARNESS_SERVER_NAME:-nofx-harness}
       - NOFX_HARNESS_TLS_LISTEN_ADDR=0.0.0.0:8788
@@ -89,4 +86,3 @@ networks:
 
 volumes:
   nofx-harness-data:
-  execution:

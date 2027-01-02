@@ -11,8 +11,6 @@ services:
       - {{.EnvFile}}
     environment:
       - TZ={{.Timezone}}
-      - NOFX_DEPLOYMENT_ID={{.MainDeploymentID}}
-      - NOFX_EXECUTION_VOLUME=/execution
       - NOFX_HARNESS_URL=https://harness:8787
       - NOFX_HARNESS_SERVER_NAME=harness
       - NOFX_HARNESS_TLS_LISTEN_ADDR=0.0.0.0:8788
@@ -23,7 +21,6 @@ services:
       - {{.EnvFile}}:/app/.env:ro
       - {{.MainDataDir}}:/app/data
       - {{.CertDir}}/backend:/certs:ro
-      - {{.LockVolume}}:/execution
     networks:
       - nofx-network
     healthcheck:
@@ -75,6 +72,4 @@ networks:
 
 volumes:
   {{.HarnessDataVolume}}:
-    external: true
-  {{.LockVolume}}:
     external: true

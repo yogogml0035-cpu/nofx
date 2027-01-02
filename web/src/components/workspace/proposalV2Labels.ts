@@ -740,7 +740,6 @@ export const ERROR_LABEL_KEYS: Record<string, string> = {
   ACCOUNT_BUSY: 'copilotUi.card.busy.generic',
   delivery_unconfirmed: 'copilotUi.card.errors.deliveryUnconfirmed',
   HANDOVER_REQUIRED: 'copilotUi.card.errors.handoverRequired',
-  ACCOUNT_HANDOFF_REQUIRED: 'copilotUi.card.errors.accountHandoffRequired',
   ACCOUNT_IDENTITY_UNVERIFIED: 'copilotUi.card.errors.accountIdentityUnverified',
   ACCOUNT_IDENTITY_UNSUPPORTED:
     'copilotUi.card.errors.accountIdentityUnsupported',
@@ -786,8 +785,6 @@ export const REASON_KEY_LABELS: Record<string, string> = {
   trade_cancelled: 'copilotUi.card.reasonKeys.tradeCancelled',
   start_failed: 'copilotUi.card.reasonKeys.startFailed',
   handover_required: 'copilotUi.card.reasonKeys.handoverRequired',
-  account_handoff_required:
-    'copilotUi.card.reasonKeys.accountHandoffRequired',
   identity_unverified: 'copilotUi.card.reasonKeys.identityUnverified',
   identity_unsupported: 'copilotUi.card.reasonKeys.identityUnsupported',
   lock_unavailable: 'copilotUi.card.reasonKeys.lockUnavailable',

@@ -201,26 +201,6 @@ describe('trader handover and position management contract', () => {
     expect(result).toEqual(payload)
   })
 
-  it('passes purpose=start only when an explicit start purpose is requested', async () => {
-    vi.mocked(httpClient.request).mockResolvedValue({
-      success: true,
-      data: { positions: [] },
-    })
-
-    await traderApi.getStartContext('tr-1', false, 'start')
-    expect(httpClient.request).toHaveBeenCalledWith(
-      '/api/traders/tr-1/start-context',
-      { silent: false, params: { purpose: 'start' } }
-    )
-
-    vi.mocked(httpClient.request).mockClear()
-    await traderApi.getStartContext('tr-1', true)
-    expect(httpClient.request).toHaveBeenCalledWith(
-      '/api/traders/tr-1/start-context',
-      { silent: true }
-    )
-  })
-
   it('sends context_id and decisions[] on start confirmation and preserves 409 STATE_CHANGED details', async () => {
     const confirmBody = {
       request_id: 'req-confirm',

@@ -450,7 +450,6 @@ func RenderProposalCodeText(code string, params map[string]any, lang string) str
 	type pair struct{ zh, en string }
 	table := map[string]pair{
 		"HANDOVER_REQUIRED":            {"该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。", "This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started."},
-		"ACCOUNT_HANDOFF_REQUIRED":     {"该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。", "This exchange account is assigned to another environment. Complete explicit handoff there before starting here."},
 		"ACCOUNT_IDENTITY_UNVERIFIED":  {"暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。", "The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again."},
 		"ACCOUNT_IDENTITY_UNSUPPORTED": {"该交易所适配器暂不支持核验真实账户身份，无法授予自主运行资格。", "This exchange adapter cannot prove account identity, so autonomous start is unavailable."},
 		"ACCOUNT_LOCK_UNAVAILABLE":     {"账户运行锁目录暂不可用，为避免同一账户被重复运行已拒绝启动；请稍后重试。", "The account execution lock is unavailable, so start was refused to protect account exclusivity. Try again later."},
@@ -547,11 +546,6 @@ func renderReasonKeyText(rk string, params map[string]any, lang string) string {
 			return "This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started."
 		}
 		return "该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。"
-	case "account_handoff_required":
-		if en {
-			return "This exchange account is assigned to another environment. Complete explicit handoff there before starting here."
-		}
-		return "该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。"
 	case "identity_unverified":
 		if en {
 			return "The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again."

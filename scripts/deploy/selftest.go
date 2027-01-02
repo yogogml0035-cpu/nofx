@@ -6,12 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
-
-	"nofx/accountlock"
 )
 
 type selfTestCase struct {
@@ -23,7 +19,6 @@ func runSelfTest(args []string) error {
 	if len(args) != 0 {
 		return fmt.Errorf("self-test takes no arguments")
 	}
-	defer cleanupTempDirs()
 	failures := 0
 	for _, tc := range selfTestCases() {
 		if err := tc.fn(); err != nil {
@@ -110,94 +105,6 @@ func selfTestCases() []selfTestCase {
 		}},
 		{"update: the frontend carries no artifact labels to gate", func() error {
 			return compareTargetState("frontend", containerState{}, containerState{}, false, false)
-		}},
-		{"volume: init and check pass", func() error {
-			dir := mustTempDir()
-			if err := accountlock.InitVolume(dir, "vol-test", "main", "dev"); err != nil {
-				return err
-			}
-			return CheckVolume(dir, "vol-test", []string{"main", "dev"})
-		}},
-		{"volume: wrong volume id fails", func() error {
-			dir := mustTempDir()
-			if err := accountlock.InitVolume(dir, "vol-test", "main"); err != nil {
-				return err
-			}
-			if err := CheckVolume(dir, "other", []string{"main"}); err == nil {
-				return fmt.Errorf("wrong volume id passed")
-			}
-			return nil
-		}},
-		{"volume: unregistered deployment fails", func() error {
-			dir := mustTempDir()
-			if err := accountlock.InitVolume(dir, "vol-test", "main"); err != nil {
-				return err
-			}
-			if err := CheckVolume(dir, "vol-test", []string{"main", "dev"}); err == nil {
-				return fmt.Errorf("unregistered deployment passed")
-			}
-			return nil
-		}},
-		{"volume: duplicate deployment ids fail", func() error {
-			dir := mustTempDir()
-			if err := accountlock.InitVolume(dir, "vol-test", "main"); err != nil {
-				return err
-			}
-			if err := CheckVolume(dir, "vol-test", []string{"main", "main"}); err == nil {
-				return fmt.Errorf("duplicate deployment ids passed")
-			}
-			return nil
-		}},
-		{"handoff: verified evidence releases the account", func() error {
-			dir, key := initAssignedVolume()
-			evidence := filepath.Join(dir, "evidence.json")
-			if err := writeEvidence(evidence, key, "main", 0, 0); err != nil {
-				return err
-			}
-			if err := runHandoff([]string{
-				"--dir", dir, "--account-key", key, "--from", "main", "--to", "dev",
-				"--handoff-id", "h1", "--evidence", evidence,
-			}); err != nil {
-				return err
-			}
-			owner, err := accountlock.ReadOwner(dir, key)
-			if err != nil {
-				return err
-			}
-			if owner == nil || owner.State != accountlock.OwnerReleased {
-				return fmt.Errorf("owner was not released: %+v", owner)
-			}
-			return nil
-		}},
-		{"handoff: live writer refuses", func() error {
-			dir, key := initAssignedVolume()
-			evidence := filepath.Join(dir, "evidence.json")
-			if err := writeEvidence(evidence, key, "main", 1, 0); err != nil {
-				return err
-			}
-			err := runHandoff([]string{
-				"--dir", dir, "--account-key", key, "--from", "main", "--to", "dev",
-				"--handoff-id", "h2", "--evidence", evidence,
-			})
-			if err == nil || !strings.Contains(err.Error(), "live writer") {
-				return fmt.Errorf("live writer passed: %v", err)
-			}
-			return nil
-		}},
-		{"handoff: pending action refuses", func() error {
-			dir, key := initAssignedVolume()
-			evidence := filepath.Join(dir, "evidence.json")
-			if err := writeEvidence(evidence, key, "main", 0, 2); err != nil {
-				return err
-			}
-			err := runHandoff([]string{
-				"--dir", dir, "--account-key", key, "--from", "main", "--to", "dev",
-				"--handoff-id", "h3", "--evidence", evidence,
-			})
-			if err == nil || !strings.Contains(err.Error(), "pending action") {
-				return fmt.Errorf("pending action passed: %v", err)
-			}
-			return nil
 		}},
 	}
 }
@@ -292,47 +199,4 @@ func checkAgainstServer(s RecoverySummary) (RecoverySummary, error) {
 	}))
 	defer srv.Close()
 	return CheckRecovery(context.Background(), srv.URL, "", 2*time.Second)
-}
-
-func initAssignedVolume() (string, string) {
-	dir := mustTempDir()
-	if err := accountlock.InitVolume(dir, "vol-test", "main", "dev"); err != nil {
-		panic(err)
-	}
-	key := "account-key-test"
-	if err := accountlock.RecordOwner(dir, accountlock.Owner{
-		AccountKey: key, DeploymentID: "main", State: accountlock.OwnerAssigned,
-	}); err != nil {
-		panic(err)
-	}
-	return dir, key
-}
-
-var tempDirs []string
-
-func mustTempDir() string {
-	dir, err := os.MkdirTemp("", "deploy-selftest-")
-	if err != nil {
-		panic(err)
-	}
-	tempDirs = append(tempDirs, dir)
-	return dir
-}
-
-func cleanupTempDirs() {
-	for _, dir := range tempDirs {
-		_ = os.RemoveAll(dir)
-	}
-	tempDirs = nil
-}
-
-func writeEvidence(path, accountKey, from string, liveWriters, pending int) error {
-	raw, err := json.Marshal(handoffEvidence{
-		AccountKey: accountKey, From: from, LiveWriters: liveWriters, PendingAction: pending,
-		VerifiedFrom: "test-db", VerifiedAt: time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, raw, 0o600)
 }

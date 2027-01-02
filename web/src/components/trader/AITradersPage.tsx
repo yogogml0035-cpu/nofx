@@ -395,7 +395,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     setTogglingTraderIds(new Set(pendingTraderToggles.current))
 
     try {
-      const context = await api.getStartContext(traderId, false, 'start')
+      const context = await api.getStartContext(traderId, false)
       if (
         context &&
         (context.decisions_required || context.positions.length > 0)

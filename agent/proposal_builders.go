@@ -3,20 +3,16 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 
-	"nofx/harness"
 	"nofx/kernel"
-	"nofx/manager"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/types"
@@ -1109,95 +1105,12 @@ func tokenBudgetWarningItems(estimate store.TokenEstimate) []ProposalWarning {
 	return out
 }
 
-// cleanOwnerDisplayText strips only control runes and caps display length so
-// non-ASCII names like "主环境" are never rewritten into a bogus identifier.
-func cleanOwnerDisplayText(raw string, maxRunes int) string {
-	filtered := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(raw))
-	runes := []rune(filtered)
-	if len(runes) > maxRunes {
-		runes = runes[:maxRunes]
-	}
-	return string(runes)
-}
-
-// traderStartEnvironmentBlock is a build-time precheck only. It is deliberately
-// NOT placed in prepareTraderStart so existing pending cards confirming after an
-// ownership change still go through atomic runtime failure (failed + 409 domain).
-func traderStartEnvironmentBlock(accountKey, lang string) string {
-	err := manager.CheckEnvironmentAssignment(accountKey)
-	if err == nil {
-		return ""
-	}
-	en := normalizeProposalLang(lang) == "en"
-	var execErr *manager.ExecutionError
-	if errors.As(err, &execErr) && execErr.Code == manager.ExecutionHandoffRequired {
-		rawOwner := strings.TrimSpace(execErr.OwnerDeployment)
-		owner := cleanOwnerDisplayText(rawOwner, 64)
-		payload := map[string]any{
-			"blocked": true,
-			"code":    manager.ExecutionHandoffRequired,
-		}
-		if rawOwner != "" && !strings.ContainsFunc(rawOwner, unicode.IsControl) {
-			fieldRunes := []rune(rawOwner)
-			if len(fieldRunes) > 128 {
-				fieldRunes = fieldRunes[:128]
-			}
-			payload["owner_deployment"] = string(fieldRunes)
-		}
-		if owner != "" {
-			if en {
-				payload["error"] = fmt.Sprintf("Account is owned by environment %q. Nothing started, no card created. Tell the user this environment name; start it there or complete an explicit handoff first.", owner)
-			} else {
-				payload["error"] = fmt.Sprintf("该交易所账户归属或交接至环境「%s」。当前环境不能启动，本次未启动，也未生成确认卡。请向用户明确说明归属环境名称为「%s」，并告知可前往该环境启动，或先完成显式跨环境交接。", owner, owner)
-			}
-		} else if en {
-			payload["error"] = "Account belongs to another environment and cannot start here. Nothing started and no card was created. Complete an explicit cross-environment handoff first."
-		} else {
-			payload["error"] = "该交易所账户归属另一个运行环境，当前环境不能启动。本次未启动，也未生成确认卡；请先完成显式跨环境交接后再试。"
-		}
-		raw, _ := json.Marshal(payload)
-		if harness.ScanToolResultJSON(string(raw)).Detected {
-			fallback := "该交易所账户归属或交接至其他运行环境，当前环境不能启动。本次未启动，也未生成确认卡；请先核对归属环境或完成显式跨环境交接。"
-			if en {
-				fallback = "Account belongs to or was handed off to another environment and cannot start here. Nothing started and no card was created; verify the environment or complete an explicit handoff first."
-			}
-			safeRaw, _ := json.Marshal(map[string]any{
-				"error":   fallback,
-				"blocked": true,
-				"code":    manager.ExecutionHandoffRequired,
-			})
-			return string(safeRaw)
-		}
-		return string(raw)
-	}
-	msg := "账户运行锁或共享卷不可用，本次未启动，也未生成确认卡；请检查共享锁卷配置后再试。"
-	if en {
-		msg = "Execution lock volume is unavailable. Nothing started and no card was created; check the shared lock volume configuration."
-	}
-	raw, _ := json.Marshal(map[string]any{
-		"error":   msg,
-		"blocked": true,
-		"code":    manager.ExecutionLockUnavailable,
-	})
-	return string(raw)
-}
-
 func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	lang = normalizeProposalLang(lang)
 	prep, errPayload := a.prepareTraderStart(uid, traderID)
 	if errPayload != "" {
 		return errPayload
-	}
-	if ex := prep.fullCfg.Exchange; ex != nil && ex.AccountKey != "" {
-		if envBlock := traderStartEnvironmentBlock(ex.AccountKey, lang); envBlock != "" {
-			return envBlock
-		}
 	}
 	tr := prep.fullCfg.Trader
 	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)

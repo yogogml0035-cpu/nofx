@@ -1379,8 +1379,6 @@ func (a *Agent) buildStartRuntimeFailure(uid string, prep *preparedProposal, err
 			return newFailure(http.StatusConflict, manager.ExecutionBusy, "", true, holderID, occOwner, occName)
 		}
 		return newFailure(http.StatusConflict, manager.ExecutionHandoverRequired, "handover_required", false, "", "", "")
-	case manager.ExecutionHandoffRequired:
-		return newFailure(http.StatusConflict, manager.ExecutionHandoffRequired, "account_handoff_required", false, "", "", "")
 	case manager.ExecutionIdentityUnverified:
 		return newFailure(http.StatusBadRequest, manager.ExecutionIdentityUnverified, "identity_unverified", false, "", "", "")
 	case manager.ExecutionIdentityUnsupported:

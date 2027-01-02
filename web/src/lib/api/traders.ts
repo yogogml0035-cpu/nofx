@@ -293,12 +293,11 @@ export const traderApi = {
 
   async getStartContext(
     traderId: string,
-    silent?: boolean,
-    purpose?: 'start'
+    silent?: boolean
   ): Promise<StartContextResponse> {
     const result = await httpClient.request<StartContextResponse>(
       `${API_BASE}/traders/${traderId}/start-context`,
-      { silent, ...(purpose ? { params: { purpose } } : {}) }
+      { silent }
     )
     if (!result.success) {
       throwApiError(

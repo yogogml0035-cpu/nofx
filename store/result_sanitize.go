@@ -11,7 +11,6 @@ import (
 var safeProposalCodes = map[string]bool{
 	"ACCOUNT_BUSY":                 true,
 	"HANDOVER_REQUIRED":            true,
-	"ACCOUNT_HANDOFF_REQUIRED":     true,
 	"ACCOUNT_IDENTITY_UNVERIFIED":  true,
 	"ACCOUNT_IDENTITY_UNSUPPORTED": true,
 	"ACCOUNT_LOCK_UNAVAILABLE":     true,
@@ -388,7 +387,7 @@ func reasonKeyForCode(code string, payload map[string]any) string {
 	if rk, ok := payload["reason_key"].(string); ok {
 		switch rk {
 		case "model_disabled", "exchange_disabled", "token_over_limit", "handover_required",
-			"account_handoff_required", "identity_unverified", "identity_unsupported",
+			"identity_unverified", "identity_unsupported",
 			"lock_unavailable", "state_unavailable", "loss_at_stop_cap", "trade_failed",
 			"not_sent", "trade_cancelled", "start_failed":
 			return rk
@@ -398,7 +397,7 @@ func reasonKeyForCode(code string, payload map[string]any) string {
 		if rk, ok := sub["reason_key"].(string); ok {
 			switch rk {
 			case "model_disabled", "exchange_disabled", "token_over_limit", "handover_required",
-				"account_handoff_required", "identity_unverified", "identity_unsupported",
+				"identity_unverified", "identity_unsupported",
 				"lock_unavailable", "state_unavailable", "loss_at_stop_cap", "trade_failed",
 				"not_sent", "trade_cancelled", "start_failed":
 				return rk
@@ -408,8 +407,6 @@ func reasonKeyForCode(code string, payload map[string]any) string {
 	switch code {
 	case "HANDOVER_REQUIRED":
 		return "handover_required"
-	case "ACCOUNT_HANDOFF_REQUIRED":
-		return "account_handoff_required"
 	case "ACCOUNT_IDENTITY_UNVERIFIED":
 		return "identity_unverified"
 	case "ACCOUNT_IDENTITY_UNSUPPORTED":

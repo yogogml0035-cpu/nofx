@@ -348,7 +348,6 @@ type uhta24TestEnv struct {
 
 func newUHTA24TestEnv(t *testing.T) *uhta24TestEnv {
 	t.Helper()
-	t.Setenv("NOFX_EXECUTION_VOLUME", "")
 	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
 
 	prevProbe := buildTraderExchangeProbe

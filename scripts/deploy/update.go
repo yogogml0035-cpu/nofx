@@ -297,7 +297,7 @@ func isHarnessOrBackend(service string) bool {
 }
 
 func isBackend(service string) bool {
-	return service == "nofx" || strings.Contains(service, "backend") || strings.HasSuffix(service, "-nofx") || service == "nofx-peer"
+	return service == "nofx" || strings.Contains(service, "backend") || strings.HasSuffix(service, "-nofx")
 }
 
 func composeCommand(project string, files []string, name string, args ...string) (string, error) {

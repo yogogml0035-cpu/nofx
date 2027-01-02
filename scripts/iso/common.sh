@@ -116,7 +116,7 @@ wait_healthy() {
 record_ids() {
 	out="$1"
 	: > "$out"
-	for service in postgres fake nofx nofx-peer frontend harness; do
+	for service in postgres fake nofx frontend harness; do
 		printf '%s %s\n' "$service" "$(container_id "$service")" >> "$out"
 	done
 }

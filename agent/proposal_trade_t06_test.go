@@ -91,7 +91,6 @@ func openT06TradeDualDB(t *testing.T, tag string, fn func(t *testing.T, primary,
 }
 func setupT06TradeAgents(t *testing.T, primary, peer *store.Store) (a1, a2 *Agent, adapter *t06OrderAdapter, exID, accountKey string) {
 	t.Helper()
-	t.Setenv("NOFX_EXECUTION_VOLUME", "")
 	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
 	prevProbe := buildTraderExchangeProbe
 	prevDetail := assistantGetContractDetail

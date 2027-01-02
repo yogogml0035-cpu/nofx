@@ -43,7 +43,6 @@ func t06F01Rand(n int) string {
 
 func t06F01Stores(t *testing.T, fn func(t *testing.T, primary, peer *store.Store)) {
 	t.Helper()
-	t.Setenv("NOFX_EXECUTION_VOLUME", "")
 	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
 
 	t.Run("sqlite", func(t *testing.T) {

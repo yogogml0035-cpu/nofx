@@ -1999,7 +1999,6 @@ export const translations = {
         ACCOUNT_BUSY: "This exchange account is currently occupied. Only one trader may run per account; nothing new was started.",
         delivery_unconfirmed: "Card delivery was not confirmed and no action took effect. Please request a new card.",
         HANDOVER_REQUIRED: "This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started.",
-        ACCOUNT_HANDOFF_REQUIRED: "This exchange account is assigned to another environment. Complete explicit handoff there before starting here.",
         ACCOUNT_IDENTITY_UNVERIFIED: "The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again.",
         ACCOUNT_IDENTITY_UNSUPPORTED: "This exchange adapter cannot prove account identity, so autonomous start is unavailable.",
         ACCOUNT_LOCK_UNAVAILABLE: "The account execution lock is unavailable, so start was refused to protect account exclusivity. Try again later.",
@@ -2045,7 +2044,6 @@ export const translations = {
         trade_cancelled: "The trade was cancelled before execution.",
         start_failed: "Starting the trader failed and nothing was started. Check model, account and backend state, or ask NOFXi to prepare a new start card.",
         handover_required: "This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started.",
-        account_handoff_required: "This exchange account is assigned to another environment. Complete explicit handoff there before starting here.",
         identity_unverified: "The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again.",
         identity_unsupported: "This exchange adapter cannot prove account identity, so autonomous start is unavailable.",
         lock_unavailable: "The account execution lock is unavailable, so start was refused to protect account exclusivity. Try again later.",
@@ -2860,8 +2858,6 @@ export const translations = {
             'Card delivery was not confirmed and no action took effect. Please request a new card.',
           handoverRequired:
             'This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started.',
-          accountHandoffRequired:
-            'This exchange account is assigned to another environment. Complete explicit handoff there before starting here.',
           accountIdentityUnverified:
             'The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again.',
           accountIdentityUnsupported:
@@ -2933,8 +2929,6 @@ export const translations = {
             'Starting the trader failed and nothing was started. Check model, account and backend state, or ask NOFXi to prepare a new start card.',
           handoverRequired:
             'This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started.',
-          accountHandoffRequired:
-            'This exchange account is assigned to another environment. Complete explicit handoff there before starting here.',
           identityUnverified:
             'The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again.',
           identityUnsupported:
@@ -4951,7 +4945,6 @@ export const translations = {
         ACCOUNT_BUSY: "该交易所账户当前已被占用，同一账户只能运行一名交易员，本次未启动新交易员。",
         delivery_unconfirmed: "卡片投递未确认，本次操作未生效，请重新发起新卡。",
         HANDOVER_REQUIRED: "该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。",
-        ACCOUNT_HANDOFF_REQUIRED: "该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。",
         ACCOUNT_IDENTITY_UNVERIFIED: "暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。",
         ACCOUNT_IDENTITY_UNSUPPORTED: "该交易所适配器暂不支持核验真实账户身份，无法授予自主运行资格。",
         ACCOUNT_LOCK_UNAVAILABLE: "账户运行锁目录暂不可用，为避免同一账户被重复运行已拒绝启动；请稍后重试。",
@@ -4997,7 +4990,6 @@ export const translations = {
         trade_cancelled: "交易在执行前已取消，未发送新订单。",
         start_failed: "启动交易员失败，本次启动未生效。请检查模型、账户配置与后端运行状态后重试。",
         handover_required: "该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。",
-        account_handoff_required: "该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。",
         identity_unverified: "暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。",
         identity_unsupported: "该交易所适配器暂不支持核验真实账户身份，无法授予自主运行资格。",
         lock_unavailable: "账户运行锁目录暂不可用，为避免同一账户被重复运行已拒绝启动；请稍后重试。",
@@ -5779,8 +5771,6 @@ export const translations = {
             '卡片投递未确认，本次操作未生效，请重新发起新卡。',
           handoverRequired:
             '该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。',
-          accountHandoffRequired:
-            '该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。',
           accountIdentityUnverified:
             '暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。',
           accountIdentityUnsupported:
@@ -5841,8 +5831,6 @@ export const translations = {
             '启动交易员失败，本次启动未生效。请检查模型、账户配置与后端运行状态后重试。',
           handoverRequired:
             '该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。',
-          accountHandoffRequired:
-            '该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。',
           identityUnverified:
             '暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。',
           identityUnsupported:

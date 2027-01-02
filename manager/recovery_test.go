@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"nofx/accountlock"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/gate"
@@ -358,45 +356,15 @@ func TestBuildWorkspaceRecoveryIgnoresTerminalFailedReplacement(t *testing.T) {
 	assert.Nil(t, rs, "terminal failed replacement must not trigger stopped protection keeper forever")
 }
 
-func TestRestoreOneSetsAccountKeyAndRollsBackOnRecordOwnerFailure(t *testing.T) {
-	t.Run("restoreOne sets AccountKey", func(t *testing.T) {
-		env := newAuthorityEnv(t)
-		ex := env.addExchange("key-b1-res", 58000972, "gate")
-		key := env.key("58000972")
-		env.addTrader("trader-b1-res", ex.ID, true)
-		tm := newStoppedOnCleanupManager(t)
-		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
-		waitAuthorityRunning(t, tm, "trader-b1-res")
-		at, err := tm.GetTrader("trader-b1-res")
-		require.NoError(t, err)
-		assert.Equal(t, key, at.AccountKey(), "restoreOne must populate AutoTrader.accountKey")
-	})
-
-	t.Run("restoreOne rolls back MarkStarted when recordOwner fails", func(t *testing.T) {
-		env := newAuthorityEnv(t)
-		volDir := t.TempDir()
-		require.NoError(t, accountlock.InitVolume(volDir, "vol-h7", "main"))
-		t.Setenv("NOFX_EXECUTION_VOLUME", volDir)
-		t.Setenv("NOFX_DEPLOYMENT_ID", "main")
-		ex := env.addExchange("key-h7-res", 58000973, "gate")
-		key := env.key("58000973")
-		env.addTrader("trader-h7-res", ex.ID, true)
-
-		// Fail recordOwner inside the transaction (after checkEnvironmentOwner passed).
-		prevHook := beforeRecordOwner
-		beforeRecordOwner = func(string) error { return errors.New("injected recordOwner failure") }
-		t.Cleanup(func() { beforeRecordOwner = prevHook })
-
-		tm := newStoppedOnCleanupManager(t)
-		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
-		assertNotRunning(t, tm, "trader-h7-res")
-		grant, err := env.st.AccountExecution().Get(key)
-		require.NoError(t, err)
-		if grant != nil {
-			assert.NotEqual(t, store.AccountExecutionGranted, grant.Status, "failed recordOwner must leave no active grant")
-		}
-		row, err := env.st.Trader().GetByID("trader-h7-res")
-		require.NoError(t, err)
-		assert.NotEqual(t, store.TraderRuntimeRunning, row.RuntimeStatus, "failed recordOwner must not leave runtime_status=running")
-	})
+func TestRestoreOneSetsAccountKey(t *testing.T) {
+	env := newAuthorityEnv(t)
+	ex := env.addExchange("key-b1-res", 58000972, "gate")
+	key := env.key("58000972")
+	env.addTrader("trader-b1-res", ex.ID, true)
+	tm := newStoppedOnCleanupManager(t)
+	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+	waitAuthorityRunning(t, tm, "trader-b1-res")
+	at, err := tm.GetTrader("trader-b1-res")
+	require.NoError(t, err)
+	assert.Equal(t, key, at.AccountKey(), "restoreOne must populate AutoTrader.accountKey")
 }

@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"nofx/accountlock"
 	"nofx/canonical"
 	"nofx/manager"
 	"nofx/store"
@@ -831,16 +829,6 @@ func (a *Agent) checkManualAccountAuthority(storeUserID, accountKey, action stri
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	if strings.TrimSpace(accountKey) == "" {
 		return fmt.Errorf("trading account identity is unverified")
-	}
-	if volume, ok := accountlock.SharedVolume(); ok {
-		deploymentID := strings.TrimSpace(os.Getenv("NOFX_DEPLOYMENT_ID"))
-		domain, err := accountlock.Open(volume, deploymentID)
-		if err != nil {
-			return fmt.Errorf("execution account domain unavailable: %w", err)
-		}
-		if err := domain.CheckOwner(accountKey); err != nil {
-			return fmt.Errorf("trading account is not assigned to this environment: %w", err)
-		}
 	}
 	grant, err := a.store.AccountExecution().Get(accountKey)
 	if err != nil {

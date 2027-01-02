@@ -27,7 +27,7 @@ func g01HasReason(ps TraderProtectionRuntimeStatus, code string) bool {
 func g01Fixture(t *testing.T) (*store.Store, *TraderManager, *store.Trader, string, int64) {
 	t.Helper()
 	st := newWorkspaceSummaryTestStore(t)
-	t.Setenv("NOFX_EXECUTION_VOLUME", t.TempDir())
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
 	accountKey := "acct-g01-quiet"
 	createWorkspaceExchange(t, st, "ex-g01", "Gate", "g01")
 	require.NoError(t, st.GormDB().Model(&store.Exchange{}).Where("id = ?", "ex-g01").Update("account_key", accountKey).Error)
@@ -98,7 +98,7 @@ func TestStaticFixG01RiskReadFailuresFailClosed(t *testing.T) {
 
 	t.Run("stop_pending_mark_read_error", func(t *testing.T) {
 		st, tm, row, ak, now := g01Fixture(t)
-		dir := filepath.Join(os.Getenv("NOFX_EXECUTION_VOLUME"), "stop-pending", ak)
+		dir := filepath.Join(os.Getenv("NOFX_EXECUTION_LOCK_DIR"), "stop-pending", ak)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{corrupt"), 0o644))
 		g01AssertFailClosed(t, BuildTraderProtectionRuntime(st, tm, row, ak, 0, false, now, true))

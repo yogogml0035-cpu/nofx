@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
-	"nofx/accountlock"
 	"nofx/store"
 	"nofx/trader"
 	gateadapter "nofx/trader/gate"
@@ -649,7 +647,7 @@ func TestDropFrozenAuthorityKeepsFlockWhenMarkNotWrittenOrRunning(t *testing.T) 
 	assert.False(t, probeFlockHeld(t, lockDir, key), "flock releases once RevokeAuthority runs")
 }
 
-func TestAcquireAndStartHandoverSetAccountKeyStopKeeperAndRollbackOnRecordOwnerFail(t *testing.T) {
+func TestAcquireAndStartHandoverSetAccountKeyAndStopKeeper(t *testing.T) {
 	t.Run("AcquireExecution sets AccountKey and stops prior keeper", func(t *testing.T) {
 		env := newAuthorityEnv(t)
 		ex := env.addExchange("key-b1-acq", 58000982, "gate")
@@ -683,12 +681,8 @@ func TestAcquireAndStartHandoverSetAccountKeyStopKeeperAndRollbackOnRecordOwnerF
 		assert.False(t, keeperAfter, "AcquireExecution must stop prior trader's keeper for the same accountKey")
 	})
 
-	t.Run("StartHandover sets AccountKey, stops prior keeper, and rolls back on recordOwner failure", func(t *testing.T) {
+	t.Run("StartHandover sets AccountKey and stops prior keeper", func(t *testing.T) {
 		env := newAuthorityEnv(t)
-		volDir := t.TempDir()
-		require.NoError(t, accountlock.InitVolume(volDir, "vol-h7-ho", "main"))
-		t.Setenv("NOFX_EXECUTION_VOLUME", volDir)
-		t.Setenv("NOFX_DEPLOYMENT_ID", "main")
 		ex := env.addExchange("key-h7-ho", 58000983, "gate")
 		key := env.key("58000983")
 		require.NoError(t, env.st.Exchange().SetAccountKey(authorityUser, ex.ID, key, time.Now()))
@@ -707,24 +701,6 @@ func TestAcquireAndStartHandoverSetAccountKeyStopKeeperAndRollbackOnRecordOwnerF
 		require.NoError(t, err)
 		require.NotNil(t, atNew)
 
-		// First fail recordOwner inside the commit transaction.
-		prevHook := beforeRecordOwner
-		beforeRecordOwner = func(string) error { return errors.New("injected recordOwner failure") }
-		t.Cleanup(func() { beforeRecordOwner = prevHook })
-
-		_, err = tm.StartHandover(context.Background(), env.st, cfgNew, atNew, func(tx *gorm.DB, accountKey string, _ int) error {
-			return store.NewTraderStore(tx).MarkStartedAdopted(authorityUser, cfgNew.ID, atNew.AdoptedStrategy())
-		})
-		require.Error(t, err)
-		row, err := env.st.Trader().GetByID("trader-ho-new")
-		require.NoError(t, err)
-		assert.Equal(t, store.TraderDesiredStopped, row.DesiredState, "StartHandover must roll back desired_state when recordOwner fails")
-		grant, err := env.st.AccountExecution().Get(key)
-		require.NoError(t, err)
-		assert.Nil(t, grant, "StartHandover must roll back grant when recordOwner fails")
-
-		// Restore recordOwner and verify success sets AccountKey and stops prior keeper.
-		beforeRecordOwner = prevHook
 		auth, err := tm.StartHandover(context.Background(), env.st, cfgNew, atNew, func(tx *gorm.DB, accountKey string, _ int) error {
 			return store.NewTraderStore(tx).MarkStartedAdopted(authorityUser, cfgNew.ID, atNew.AdoptedStrategy())
 		})

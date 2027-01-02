@@ -1552,14 +1552,14 @@ func classifyTelegramStartFailure(st *store.Store, uid, traderID string, startEr
 	}
 	isKnown := func(c string) bool {
 		switch c {
-		case "ACCOUNT_BUSY", "HANDOVER_REQUIRED", "ACCOUNT_HANDOFF_REQUIRED", "ACCOUNT_IDENTITY_UNVERIFIED", "ACCOUNT_IDENTITY_UNSUPPORTED", "ACCOUNT_LOCK_UNAVAILABLE", "ACCOUNT_STATE_UNAVAILABLE":
+		case "ACCOUNT_BUSY", "HANDOVER_REQUIRED", "ACCOUNT_IDENTITY_UNVERIFIED", "ACCOUNT_IDENTITY_UNSUPPORTED", "ACCOUNT_LOCK_UNAVAILABLE", "ACCOUNT_STATE_UNAVAILABLE":
 			return true
 		}
 		return false
 	}
 	if !isKnown(code) {
 		code = ""
-		for _, cand := range []string{"ACCOUNT_BUSY", "ACCOUNT_HANDOFF_REQUIRED", "HANDOVER_REQUIRED", "ACCOUNT_IDENTITY_UNVERIFIED", "ACCOUNT_IDENTITY_UNSUPPORTED", "ACCOUNT_LOCK_UNAVAILABLE", "ACCOUNT_STATE_UNAVAILABLE"} {
+		for _, cand := range []string{"ACCOUNT_BUSY", "HANDOVER_REQUIRED", "ACCOUNT_IDENTITY_UNVERIFIED", "ACCOUNT_IDENTITY_UNSUPPORTED", "ACCOUNT_LOCK_UNAVAILABLE", "ACCOUNT_STATE_UNAVAILABLE"} {
 			if strings.Contains(raw, cand) {
 				code = cand
 				break
@@ -1610,9 +1610,6 @@ func classifyTelegramStartFailure(st *store.Store, uid, traderID string, startEr
 		return code, 409, params, meta
 	case "HANDOVER_REQUIRED":
 		params["reason_key"] = "handover_required"
-		return code, 409, params, meta
-	case "ACCOUNT_HANDOFF_REQUIRED":
-		params["reason_key"] = "account_handoff_required"
 		return code, 409, params, meta
 	case "ACCOUNT_IDENTITY_UNVERIFIED":
 		params["reason_key"] = "identity_unverified"

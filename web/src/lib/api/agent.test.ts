@@ -1273,7 +1273,6 @@ describe('agent proposal runtime failure error payloads', () => {
     }
     const cases: Array<{ status: number; code: string }> = [
       { status: 409, code: 'HANDOVER_REQUIRED' },
-      { status: 409, code: 'ACCOUNT_HANDOFF_REQUIRED' },
       { status: 400, code: 'ACCOUNT_IDENTITY_UNVERIFIED' },
       { status: 400, code: 'ACCOUNT_IDENTITY_UNSUPPORTED' },
       { status: 503, code: 'ACCOUNT_LOCK_UNAVAILABLE' },
