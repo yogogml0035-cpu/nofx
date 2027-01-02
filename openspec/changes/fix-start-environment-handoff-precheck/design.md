@@ -69,8 +69,8 @@
 `owner_deployment` 字段与 `error` 文案要求（同时满足 `origin/main` 原文透传与 `dev-offline` 240 rune 截断后的模型输入）：
 - `owner_deployment` 字段给原始 `strings.TrimSpace(execErr.OwnerDeployment)` 去掉控制符后的值并限长 128 rune（防超长卷文件撑破 12288 字节工具结果上限），绝不改写成另一个标识符；`error` 文案内的展示名 `owner` 仅剔除控制字符（含换行/ANSI）并截断至最多 64 rune（中文/非 ASCII 名称原样保留），保证 `未启动`/英文提示稳在 240 rune 内且不产生假环境名。
 - 序列化后过 `harness.ScanToolResultJSON` 自检：若命中的归属值呈凭证样式（如恰好 64 位 hex 或 `sk-` 长 token），回退为不含 `owner` 原文、仍带 `blocked: true`、`code: ACCOUNT_HANDOFF_REQUIRED` 与「本次未启动/未生成确认卡/请核对归属或显式交接」的本地化安全文案，避免 Harness 将业务拒绝降级或中断。
-- 中文（有 `owner`）：`fmt.Sprintf("该交易所账户归属或交接至环境「%s」，当前环境不能启动。本次未启动，也未生成确认卡。请前往该环境启动，或先由操作员完成跨环境显式交接；测试环境建议用独立子账户。", owner)`（`owner` 达 64 rune 上限时全串仍约 140 字，远低于 240 rune）。无 `owner` 时用「另一个环境」替代「环境「%s」」且不含伪造名称。
-- 英文（有 `owner`）：`fmt.Sprintf("Account belongs to or is handed off to environment %q, not this one. Nothing started and no card was created. Start it there or complete an explicit handoff first.", owner)`（`owner` 达 64 rune 上限时实测 195 - 32 + 64 = 227 runes < 240；单测以 100 rune 原值验证截断后全串 < 240）。无 `owner` 时用 `another environment` 替换 `environment %q`。
+- 中文（有 `owner`）：`fmt.Sprintf("该交易所账户归属或交接至环境「%s」。当前环境不能启动，本次未启动，也未生成确认卡。请向用户明确说明归属环境名称为「%s」，并告知可前往该环境启动，或先完成显式跨环境交接。", owner, owner)`（显式要求模型转述归属环境名，避免只泛称「另一个运行环境」；`owner` 达 64 rune 上限时全串 210 runes < 240）。无 `owner` 时用「另一个环境」替代「环境「%s」」且不含伪造名称。
+- 英文（有 `owner`）：`fmt.Sprintf("Account is owned by environment %q. Nothing started, no card created. Tell the user this environment name; start it there or complete an explicit handoff first.", owner)`（同样显式要求模型转述环境名；`owner` 达 64 rune 上限时实测 224 runes < 240，单测以 100 rune 原值验证截断后全串 < 240 且含该指引）。无 `owner` 时用 `another environment` 替换 `environment %q`。
 - 绝不写入 `account_key`（64 位 hex 摘要会触发凭证扫描器）。
 
 **不改 `prepareTraderStart`、`prevalidateTraderStart`、`startTraderRuntime`、`proposal_executor.go`：**

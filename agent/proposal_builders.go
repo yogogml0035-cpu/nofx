@@ -1209,9 +1209,9 @@ func traderStartEnvironmentBlock(accountKey, lang string) string {
 		}
 		if owner != "" {
 			if en {
-				payload["error"] = fmt.Sprintf("Account belongs to or is handed off to environment %q, not this one. Nothing started and no card was created. Start it there or complete an explicit handoff first.", owner)
+				payload["error"] = fmt.Sprintf("Account is owned by environment %q. Nothing started, no card created. Tell the user this environment name; start it there or complete an explicit handoff first.", owner)
 			} else {
-				payload["error"] = fmt.Sprintf("该交易所账户归属或交接至环境「%s」，当前环境不能启动。本次未启动，也未生成确认卡。请前往该环境启动，或先由操作员完成跨环境显式交接；测试环境建议用独立子账户。", owner)
+				payload["error"] = fmt.Sprintf("该交易所账户归属或交接至环境「%s」。当前环境不能启动，本次未启动，也未生成确认卡。请向用户明确说明归属环境名称为「%s」，并告知可前往该环境启动，或先完成显式跨环境交接。", owner, owner)
 			}
 		} else if en {
 			payload["error"] = "Account belongs to another environment and cannot start here. Nothing started and no card was created. Complete an explicit cross-environment handoff first."

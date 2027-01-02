@@ -235,6 +235,7 @@ func TestProposeTraderStartOwnerLabelPreservation(t *testing.T) {
 		assert.Equal(t, "主环境-上海", m["owner_deployment"], "raw: %s", raw)
 		msg, _ := m["error"].(string)
 		assert.Contains(t, msg, "主环境-上海")
+		assert.Contains(t, msg, "明确说明归属环境名称")
 		assert.False(t, harness.ScanToolResultJSON(raw).Detected, "raw result must pass credential scanner: %s", raw)
 	})
 
@@ -358,6 +359,9 @@ func TestTraderStartEnvironmentBlockMessageBudget(t *testing.T) {
 		msg, _ := m["error"].(string)
 		assert.Less(t, len([]rune(msg)), 240, "lang=%s error must fit Harness 240-rune budget: %s", lang, msg)
 		assert.False(t, harness.ScanToolResultJSON(raw).Detected, "lang=%s raw must pass credential scanner: %s", lang, raw)
+		if lang == "en" {
+			assert.Contains(t, msg, "Tell the user this environment name")
+		}
 	}
 
 	// Lock-unavailable branch also stays within budget and passes credential scan.
