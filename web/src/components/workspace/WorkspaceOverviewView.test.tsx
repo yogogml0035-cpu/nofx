@@ -922,7 +922,7 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
             position_count: 0,
             quiet_stopped: false,
             position_snapshot_known: false,
-            keeper_state: undefined,
+            keeper_state: '' as WorkspaceTraderSummary['keeper_state'],
             protection_alert_level: 'warning',
             protection_monitor_state: 'unknown',
             alert_reasons: [],
@@ -936,6 +936,16 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
             protection_alert_level: 'warning',
             protection_monitor_state: 'unknown',
             alert_reasons: [{ code: 'keeper_unknown' }],
+          }),
+          overviewTrader({
+            trader_id: 'tr-flat-keeper-unknown',
+            position_count: 0,
+            quiet_stopped: false,
+            position_snapshot_known: false,
+            keeper_state: 'unknown',
+            protection_alert_level: 'warning',
+            protection_monitor_state: 'unknown',
+            alert_reasons: [],
           }),
         ]}
         runningCount={0}
@@ -957,10 +967,12 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
       expect(badge).not.toHaveTextContent('守护中')
       expect(badge.textContent).not.toBe('保护警告')
       expect(badge.textContent).not.toBe('风险提醒')
+      expect(badge).toHaveAttribute('title', expect.stringContaining('持仓快照状态未知'))
       expect(capsules[idx]).toHaveAttribute('title', expect.stringContaining('持仓快照状态未知'))
       expect(capsules[idx].getAttribute('title')).not.toContain('守护状态未知')
     }
     expect(capsules[2]).toHaveTextContent('守护状态未知')
+    expect(capsules[3]).toHaveTextContent('守护状态未知')
   })
 
   it('top strip capsule uses localized position snapshot label in English and keeps open-blocked priority', () => {
