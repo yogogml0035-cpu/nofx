@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: 运行和守护按各自证据展示
-工作台 SHALL 用状态点和本地化短词区分运行、停止、恢复、受限和故障。交易员头部、总览、确认结果与助手使用同一事实口径，MUST 分清运行意愿、实际运行、守护可用性、最近核对与保护覆盖，不透出内部停止原因或连接枚举。只有持仓快照已核实为零且无未决意图、停止操作和保护替换时，停机状态才隐藏监控噪音。
+工作台 SHALL 用状态点和本地化短词区分运行、停止、恢复、受限和故障。交易员头部、总览、确认结果与助手使用同一事实口径，MUST 分清运行意愿、实际运行、守护可用性、最近核对与保护覆盖，不透出内部停止原因或连接枚举。只有持仓快照已核实为零且无未决意图、停止操作和保护替换时，停机状态才隐藏监控噪音。守护标签只反映守护实例本身：仅当非安静停机且 `positionCount === 0`、持仓快照未核实（`positionSnapshotKnown === false`）且守护遥测非 interrupted/unknown 时不输出守护标签（`keeperLabel` 为空、`keeperTone` 为 neutral），并如实展示持仓快照状态未知风险项。
 
 #### Scenario: P1 停机无仓和未决请求
 - **WHEN** 停机且持仓快照已核实为空且无未决风险，随后出现未决委托、未完成停止或保护替换，或持仓快照未采集/查询失败
@@ -16,6 +16,14 @@
 #### Scenario: P2 停机带仓与守护时效
 - **WHEN** 交易员停止后仍有持仓，守护分别可证运行、确认启动失败或中断、超出两个核对周期无活跃实例成功核对，或被替换的旧守护实例延迟回报
 - **THEN** 保留已停止并分别显示守护中、守护中断或守护状态未知，中断及未知突出可见，旧守护实例迟到回报被忽略。守护存在不代表保护单有效，外部仓不因可见就归该交易员
+
+#### Scenario: P1b 停机零持仓快照未核实不误标守护未知
+- **WHEN** 非运行分支且非安静停机，`positionCount === 0`、`positionSnapshotKnown === false`，守护遥测不为 `interrupted` 且不为 `unknown`（含守护遥测为空、undefined，或为 `active` 但快照未知）
+- **THEN** 输出的 `keeperLabel` 为 null、`keeperTone` 为 neutral、`hideMonitorNoise` 为 false；仅在该分支向 `riskItems` 补入并前置 `position_snapshot_unknown` 对应项并去重（非本分支 `riskItems` 组装与推送断开提示逻辑不变），`openBlockedLabel` 与 `safeModeLabel` 原样保留；详情状态栏只渲染「已停止」与风险片而不渲染守护徽章；顶部胶囊若 `protection_alert_level` 为 warning 仍保留琥珀警示外壳，但无 openBlocked/safeMode 时徽章文字与 `title` 展示该 `position_snapshot_unknown` 风险项文案，绝不显示「守护状态未知」「守护中」或泛化兜底「风险提醒/保护警告」，英文与同一翻译键 `workspace.keeper.positionSnapshotUnknown` 一致
+
+#### Scenario: P1c 不满足 P1b 窄条件的停机场景保持既有标签规则
+- **WHEN** 非运行分支且非安静停机，但不同时满足 P1b（即守护遥测为 `interrupted` 或 `unknown`，或 `positionCount !== 0`（含未提供），或 `positionSnapshotKnown !== false`）
+- **THEN** 完全保持既有分支标签：`interrupted` 显示守护中断（warning），`active` 且快照已知显示守护中（neutral），其余显示守护状态未知（warning）；`openBlocked`/`safeMode` 及既有风险项行为不变
 
 #### Scenario: P3 运行中保护异常
 - **WHEN** 正常运行、推送断开但定期复核仍成功、保护核对失败、超时未核对或最近一次策略决策失败
