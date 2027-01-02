@@ -390,12 +390,15 @@ describe('WorkspaceTraderView P1-P3 keeper display and clean header (T11)', () =
       status: makeStatus({
         quiet_stopped: false,
         position_snapshot_known: false,
+        position_count: 0,
         keeper_state: 'active',
         alert_reasons: [{ code: 'position_snapshot_unknown', params: {} }],
       }),
     })
-    expect(bar).toHaveTextContent('守护状态未知')
+    expect(bar).not.toHaveTextContent('守护状态未知')
+    expect(bar).not.toHaveTextContent('守护中')
     expect(bar).toHaveTextContent('持仓快照状态未知')
+    expect(screen.queryByTestId('keeper-state-badge')).toBeNull()
   })
 
   it('running healthy omits connection noise; degraded push shows 监控降级 without WS; read failure shows 保护读取失败', () => {

@@ -903,6 +903,107 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
     ).not.toContain('bg-success')
   })
 
+  it('top strip capsules show position-snapshot unknown instead of keeper unknown for flat unknown-snapshot stops', () => {
+    render(
+      <WorkspaceOverviewStrip
+        traders={[
+          overviewTrader({
+            trader_id: 'tr-flat-active-keeper',
+            position_count: 0,
+            quiet_stopped: false,
+            position_snapshot_known: false,
+            keeper_state: 'active',
+            protection_alert_level: 'warning',
+            protection_monitor_state: 'unknown',
+            alert_reasons: [],
+          }),
+          overviewTrader({
+            trader_id: 'tr-flat-no-keeper',
+            position_count: 0,
+            quiet_stopped: false,
+            position_snapshot_known: false,
+            keeper_state: undefined,
+            protection_alert_level: 'warning',
+            protection_monitor_state: 'unknown',
+            alert_reasons: [],
+          }),
+          overviewTrader({
+            trader_id: 'tr-keeper-unknown',
+            position_count: 1,
+            quiet_stopped: false,
+            position_snapshot_known: false,
+            keeper_state: 'unknown',
+            protection_alert_level: 'warning',
+            protection_monitor_state: 'unknown',
+            alert_reasons: [{ code: 'keeper_unknown' }],
+          }),
+        ]}
+        runningCount={0}
+        viewMode="overview"
+        copilotOpen={false}
+        language="zh"
+        onSelectOverview={vi.fn()}
+        onSelectTrader={vi.fn()}
+        onQuickCreateTrader={vi.fn()}
+        onToggleCopilot={vi.fn()}
+      />
+    )
+
+    const capsules = screen.getAllByTestId('workspace-trader-capsule')
+    for (const idx of [0, 1]) {
+      const badge = within(capsules[idx]).getByTestId('capsule-alert-warning')
+      expect(badge).toHaveTextContent('持仓快照状态未知')
+      expect(badge).not.toHaveTextContent('守护状态未知')
+      expect(badge).not.toHaveTextContent('守护中')
+      expect(badge.textContent).not.toBe('保护警告')
+      expect(badge.textContent).not.toBe('风险提醒')
+      expect(capsules[idx]).toHaveAttribute('title', expect.stringContaining('持仓快照状态未知'))
+      expect(capsules[idx].getAttribute('title')).not.toContain('守护状态未知')
+    }
+    expect(capsules[2]).toHaveTextContent('守护状态未知')
+  })
+
+  it('top strip capsule uses localized position snapshot label in English and keeps open-blocked priority', () => {
+    render(
+      <WorkspaceOverviewStrip
+        traders={[
+          overviewTrader({
+            trader_id: 'tr-flat-en',
+            position_count: 0,
+            quiet_stopped: false,
+            position_snapshot_known: false,
+            keeper_state: 'active',
+            protection_alert_level: 'warning',
+            protection_monitor_state: 'unknown',
+            alert_reasons: [],
+          }),
+          overviewTrader({
+            trader_id: 'tr-flat-blocked',
+            position_count: 0,
+            quiet_stopped: false,
+            position_snapshot_known: false,
+            keeper_state: 'active',
+            protection_alert_level: 'critical',
+            open_blocked: true,
+            alert_reasons: [],
+          }),
+        ]}
+        runningCount={0}
+        viewMode="overview"
+        copilotOpen={false}
+        language="en"
+        onSelectOverview={vi.fn()}
+        onSelectTrader={vi.fn()}
+        onQuickCreateTrader={vi.fn()}
+        onToggleCopilot={vi.fn()}
+      />
+    )
+
+    const capsules = screen.getAllByTestId('workspace-trader-capsule')
+    expect(within(capsules[0]).getByTestId('capsule-alert-warning')).toHaveTextContent('Position snapshot unknown')
+    expect(within(capsules[1]).getByTestId('capsule-alert-critical')).toHaveTextContent('Opens Blocked')
+  })
+
   it('constrains a 64-char sha256 restricted_impact badge and exposes the full value via title', () => {
     const accountKey = 'a'.repeat(64)
     const impact = `${accountKey}:new_risk`

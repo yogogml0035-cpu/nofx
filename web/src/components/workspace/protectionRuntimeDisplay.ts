@@ -300,7 +300,13 @@ export function buildProtectionRuntimeDisplay(
     }
   }
 
-  let keeperLabel: string
+  const flatUnknownSnapshot =
+    input.positionCount === 0 &&
+    input.positionSnapshotKnown === false &&
+    input.keeperState !== 'interrupted' &&
+    input.keeperState !== 'unknown'
+
+  let keeperLabel: string | null
   let keeperTone: RiskTone
   if (input.keeperState === 'interrupted') {
     keeperLabel = t('workspace.keeper.keeperInterrupted', language)
@@ -311,14 +317,23 @@ export function buildProtectionRuntimeDisplay(
   ) {
     keeperLabel = t('workspace.keeper.keeperActive', language)
     keeperTone = 'neutral'
+  } else if (flatUnknownSnapshot) {
+    keeperLabel = null
+    keeperTone = 'neutral'
   } else {
     keeperLabel = t('workspace.keeper.keeperUnknown', language)
     keeperTone = 'warning'
   }
 
-  const riskItems = dedupeItems(
-    reasons.map((r) => mapReasonItem(r?.code ?? '', r?.params, language))
+  const mappedReasons = reasons.map((r) =>
+    mapReasonItem(r?.code ?? '', r?.params, language)
   )
+  if (flatUnknownSnapshot) {
+    mappedReasons.unshift(
+      mapReasonItem('position_snapshot_unknown', undefined, language)
+    )
+  }
+  const riskItems = dedupeItems(mappedReasons)
   if (
     hasPushDisconnected &&
     riskItems.length === 0 &&

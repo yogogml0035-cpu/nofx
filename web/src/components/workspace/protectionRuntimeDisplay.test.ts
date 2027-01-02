@@ -66,13 +66,6 @@ describe('buildProtectionRuntimeDisplay P1 quiet-stopped strictness', () => {
       overrides: { quietStopped: false },
     },
     {
-      name: 'positionSnapshotKnown is false',
-      overrides: {
-        positionSnapshotKnown: false,
-        alertReasons: [{ code: 'position_snapshot_unknown', params: {} }],
-      },
-    },
-    {
       name: 'positionCount > 0',
       overrides: {
         positionCount: 2,
@@ -122,6 +115,122 @@ describe('buildProtectionRuntimeDisplay P1 quiet-stopped strictness', () => {
       expect(view.keeperLabel).not.toBeNull()
     })
   }
+
+  it('P1b: flat unknown-snapshot stop omits keeper label and injects snapshot-unknown reason without claiming quiet safety', () => {
+    for (const keeperState of [undefined, '', 'active']) {
+      const view = buildProtectionRuntimeDisplay(
+        baseInput({
+          quietStopped: false,
+          positionCount: 0,
+          positionSnapshotKnown: false,
+          keeperState,
+          alertReasons: [],
+        }),
+        'zh'
+      )
+      expect(view.keeperLabel).toBeNull()
+      expect(view.keeperTone).toBe('neutral')
+      expect(view.hideMonitorNoise).toBe(false)
+      expect(view.runtimeLabel).toBe('已停止')
+      expect(view.riskItems.map((i) => i.text)).toEqual(['持仓快照状态未知'])
+    }
+
+    const deduped = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        positionCount: 0,
+        positionSnapshotKnown: false,
+        keeperState: '',
+        alertReasons: [{ code: 'position_snapshot_unknown', params: {} }],
+      }),
+      'zh'
+    )
+    expect(deduped.riskItems.map((i) => i.text)).toEqual(['持仓快照状态未知'])
+
+    const blocked = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        positionCount: 0,
+        positionSnapshotKnown: false,
+        keeperState: '',
+        openBlocked: true,
+        safeMode: true,
+        alertReasons: [],
+      }),
+      'zh'
+    )
+    expect(blocked.keeperLabel).toBeNull()
+    expect(blocked.openBlockedLabel).toBe('禁开仓')
+    expect(blocked.safeModeLabel).not.toBeNull()
+    expect(blocked.riskItems.map((i) => i.text)).toContain('持仓快照状态未知')
+
+    const en = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        positionCount: 0,
+        positionSnapshotKnown: false,
+        keeperState: undefined,
+        alertReasons: [],
+      }),
+      'en'
+    )
+    expect(en.keeperLabel).toBeNull()
+    expect(en.riskItems.map((i) => i.text)).toEqual(['Position snapshot unknown'])
+  })
+
+  it('P1b narrow scope: non-flat or interrupted/unknown keeper keeps keeper label and does not inject extra reason items', () => {
+    const nonFlat = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        positionCount: 1,
+        positionSnapshotKnown: false,
+        keeperState: 'active',
+        alertReasons: [],
+      }),
+      'zh'
+    )
+    expect(nonFlat.keeperLabel).toBe('守护状态未知')
+    expect(nonFlat.keeperTone).toBe('warning')
+    expect(nonFlat.riskItems).toEqual([])
+
+    const unknownKeeper = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        positionCount: 0,
+        positionSnapshotKnown: false,
+        keeperState: 'unknown',
+        alertReasons: [],
+      }),
+      'zh'
+    )
+    expect(unknownKeeper.keeperLabel).toBe('守护状态未知')
+    expect(unknownKeeper.riskItems).toEqual([])
+
+    const interruptedKeeper = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        positionCount: 0,
+        positionSnapshotKnown: false,
+        keeperState: 'interrupted',
+        alertReasons: [],
+      }),
+      'zh'
+    )
+    expect(interruptedKeeper.keeperLabel).toBe('守护中断')
+    expect(interruptedKeeper.riskItems).toEqual([])
+
+    const knownSnapshotNoKeeper = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        positionCount: 0,
+        positionSnapshotKnown: true,
+        keeperState: '',
+        alertReasons: [],
+      }),
+      'zh'
+    )
+    expect(knownSnapshotNoKeeper.keeperLabel).toBe('守护状态未知')
+  })
 
   it('does not claim zero-position safety when pending intent appears after quiet stop', () => {
     const view = buildProtectionRuntimeDisplay(
@@ -187,7 +296,7 @@ describe('buildProtectionRuntimeDisplay P2 stopped keeper states', () => {
     expect(unknownEn.keeperTone).not.toBe('neutral')
   })
 
-  it('maps missing keeperState or unknown snapshot to keeper unknown badge in non-quiet stop', () => {
+  it('maps missing keeperState to keeper unknown badge in non-quiet stop and distinguishes flat unknown snapshot', () => {
     for (const keeperState of [undefined, 'bogus_state']) {
       const view = buildProtectionRuntimeDisplay(
         baseInput({ quietStopped: false, keeperState, positionCount: 1 }),
@@ -201,10 +310,23 @@ describe('buildProtectionRuntimeDisplay P2 stopped keeper states', () => {
         quietStopped: false,
         keeperState: 'active',
         positionSnapshotKnown: false,
+        positionCount: 0,
       }),
       'zh'
     )
-    expect(unknownSnapshot.keeperLabel).toBe('守护状态未知')
+    expect(unknownSnapshot.keeperLabel).toBeNull()
+    expect(unknownSnapshot.riskItems.map((i) => i.text)).toContain('持仓快照状态未知')
+
+    const nonFlatUnknownSnapshot = buildProtectionRuntimeDisplay(
+      baseInput({
+        quietStopped: false,
+        keeperState: 'active',
+        positionSnapshotKnown: false,
+        positionCount: 1,
+      }),
+      'zh'
+    )
+    expect(nonFlatUnknownSnapshot.keeperLabel).toBe('守护状态未知')
   })
 
   it('localizes risk codes, dedupes identical labels, and never falls back to raw code strings', () => {
