@@ -539,7 +539,7 @@ func (h *accountHold) checkEnvironmentOwner() error {
 // checkDomainOwner is the shared read-only environment-ownership verdict used
 // by both execution grants and precheck hints. It never takes flock or writes files.
 func checkDomainOwner(domain *accountlock.Domain, key string) error {
-	if domain == nil || key == "" {
+	if domain == nil {
 		return nil
 	}
 	if err := domain.CheckOwner(key); err != nil {
@@ -565,7 +565,10 @@ func bestEffortOwnerDeployment(domain *accountlock.Domain, key string) string {
 	}
 	switch owner.State {
 	case accountlock.OwnerAssigned:
-		return strings.TrimSpace(owner.DeploymentID)
+		dep := strings.TrimSpace(owner.DeploymentID)
+		if dep != "" && dep != domain.DeploymentID {
+			return dep
+		}
 	case accountlock.OwnerReleased:
 		raw, readErr := os.ReadFile(filepath.Join(domain.Dir, accountlock.OwnersDir, key+".handoff.json"))
 		if readErr != nil {
@@ -602,6 +605,17 @@ func CheckEnvironmentAssignment(accountKey string) error {
 	marker, err := accountlock.ReadMarker(volume)
 	if err != nil {
 		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
+	// Mirror RegisterDeployment's consistency check read-only: never register or write files.
+	regPath := filepath.Join(volume, accountlock.DeploymentsDir, deploymentID+".json")
+	if raw, readErr := os.ReadFile(regPath); readErr == nil {
+		var reg accountlock.Deployment
+		if json.Unmarshal(raw, &reg) != nil || reg.DeploymentID != deploymentID || reg.VolumeID != marker.VolumeID {
+			return &ExecutionError{Code: ExecutionLockUnavailable,
+				Err: fmt.Errorf("deployment record %s does not match volume marker", regPath)}
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return &ExecutionError{Code: ExecutionLockUnavailable, Err: readErr}
 	}
 	domain := &accountlock.Domain{Dir: volume, DeploymentID: deploymentID, Marker: marker}
 	return checkDomainOwner(domain, key)

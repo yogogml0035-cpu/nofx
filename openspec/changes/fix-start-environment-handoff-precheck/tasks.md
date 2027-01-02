@@ -39,3 +39,15 @@
   - 完整门禁 `make test`：首次全量（`a-make-test.log`）仅未触碰的 `telegram/agent` `TestTelegramFinalizeExecutingSucceedsWithCancelledContext` 失败（测试 handler 内 `cancelFn()` 与 loopback 响应读取竞态，`confirmErr` 偶发为 nil；同一代码隔离 `-count=10` 10/10 通过，`telegram/`、`store/`、`proposal_executor.go` 等与 `origin/main` 零 diff）；完整重跑 `a-make-test-rerun.log` **全部通过，EXIT_CODE=0，`✅ All tests completed`**。未修改或跳过该旧测试。
 - 运行日志检查：`python3 ~/.agents/playbooks/scripts/check-runtime-log.py -- ...` 对定向日志与全量 `a-make-test-rerun.log` 返回 1（存在候选行）；逐类核查：`panic:`/`DATA RACE`/`fatal error` 为 0；`异常` 类全为 `Test...Error` 测试名标识符；`ERRO` 行全为基线故障注入用例（止损缺失/交易所超时/网格熔断/多运行标志限制/锁目录不可用/单测无普通 Harness 等）与本次测试故意注入的预期拒绝（`owner-a`/`owner-c` 409、`S4` 503），均与预设拒绝一一对应且无禁止副作用。
 - 待办：3.2 独立静态对抗审查与分开的动态业务验收完成后勾选；任务 3.2 未完成前不宣称整批独立验收通过。
+
+### 静态审查处置与审查后复验（待 3.2 闭环后汇总）
+
+- 两名独立静态审查者（后端安全/契约席 Carson、前端/合并兼容席 Planck）对 `e03f3b6e`/`6c8bb295` 审查结论均为 **Blocker/High 为零**。
+- 采纳并已先红后绿修复（证据：`a-reviewfix-manager-red.log`、`a-reviewfix-api-red.log`、`a-reviewfix-agent-red.log`，红断言包括错配 `deployments/peer-b.json` 返回 handoff 而非 lock 码、`主环境-上海` 被清洗成假环境名 `"-"`、TOCTOU 自归属、260 字归属名使「未启动」前缀达 324 rune；实现后全部转绿）：
+  1. `owner_deployment` 字段保留完整原始值（不含控制字符时），展示名只去控制符并限长 64 rune，非 ASCII（`主环境-上海`）不再被改写成假 ID；REST 文案同样清洗限长，保证「未启动」在 240 rune 内（Carson M1/L1、Planck Low 4）。
+  2. 纯只读核对已存在的 `deployments/<self>.json`（损坏或 `VolumeID` 与 marker 不符 -> `ExecutionLockUnavailable`），绝不写卷或注册（Carson M2）。
+  3. `bestEffortOwnerDeployment` 排除 TOCTOU 自归属；`checkDomainOwner` 首行仅判 `domain == nil` 与原实现字面等价（Carson L1/L4）。
+  4. 补前端普通启动遇 409 拒绝时「单次 toast、零 `startTrader`、无交接弹窗、重试解锁、SWR 默认只读仍不带 `purpose`」测试，并做变异抓错验证（把前端调用改回不带 `'start'` 后两测试均红，恢复正常后绿，证据：`a-frontend-mutation-red.log` 与 `a-frontend-review-tests-baseline.log`；Planck Medium 1）。
+  5. 测试强化：真 `harness.ScanToolResultJSON` 扫描断言、S5 DB `pending` 恰 1 行、S7 重确认前后冻结 `Result` 不变、`released` 无交接文件放行/损坏 JSON 503 单测、B 胶囊 `badge.title` 与零持仓 `keeper_state='unknown'` DOM 对照。
+- 不采纳/不改代码项与依据：Planck Low 2（`renderTraderRiskCell` 在 P1b 外的 `keeper_state` 判断差异为基线既有，P1b 分支 `riskItems` 非空不触发，不扩改无关行为）；Planck Low 5（非 409/无 message 5xx 双 toast 是 `httpClient` 既有拦截器行为，本次 409 与 S4 503 均只弹 1 次且已被测试锁定）；Planck Low 3（`flatUnknownSnapshot` 位于 `quietStopVerified` 早退之后，仅对 `!quietStopVerified` 生效，`positionSnapshotKnown === false` 时如实显示快照未知符合 P1b 定义）。
+- 审查后复验：Go 四包全量通过（`accountlock`/`manager`/`api` 见 `a-go-four-packages-after-review.log`，`agent` 修测试括号后全包 `ok 55.285s` 见 `a-agent-full-after-review.log`），A 前端 `npm run build` 与全量 `make test` 一次通过（`a-make-test-final.log`，EXIT_CODE=0，前端 74 文件 564/564 全绿、后端 `./...` 全绿，无 `telegram` 偶发失败）；B 全量前端 113 文件 1112/1112 通过（`b-frontend-full-after-review.log`），B `npm run build` 通过。最终全量日志 `check-runtime-log.py` 候选分类同上（`panic`/`DATA RACE`/`fatal error` 为 0，无本次新增异常）。

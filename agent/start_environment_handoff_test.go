@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 )
 
 const (
-	handoffTestAPIKey    = "key-handoff-test-1"
+	handoffTestAPIKey   = "key-handoff-test-1"
 	handoffTestExchange = "ex-handoff-test"
 	handoffTestTrader   = "trader-handoff-test"
 )
@@ -211,6 +212,47 @@ func TestExecuteHarnessAssistantToolStartEnvironmentHandoffPrecheck(t *testing.T
 		row, err := f.env.store.Trader().GetByID(handoffTestTrader)
 		require.NoError(t, err)
 		assert.False(t, row.IsRunning, "card creation must not start trader before user confirms")
+
+		var pendingCount int64
+		require.NoError(t, f.env.store.GormDB().Model(&store.ActionProposal{}).
+			Where("object_id = ? AND status = ?", handoffTestTrader, store.ProposalStatusPending).Count(&pendingCount).Error)
+		assert.Equal(t, int64(1), pendingCount, "exactly one pending proposal row expected in DB")
+	})
+}
+
+func TestProposeTraderStartOwnerLabelPreservation(t *testing.T) {
+	t.Run("non-ASCII owner deployment name preserved verbatim in owner_deployment and message", func(t *testing.T) {
+		f := newStartHandoffFixture(t, true)
+		require.NoError(t, accountlock.RecordOwner(f.volDir, accountlock.Owner{
+			AccountKey: f.accountKey, DeploymentID: "主环境-上海", State: accountlock.OwnerAssigned,
+			GrantedAt: time.Now().UTC().Format(time.RFC3339),
+		}))
+		raw, cards := callWriteTool(t, f.env.agent, "user-a", 101, "zh", "manage_trader",
+			`{"action":"start","trader_id":"`+handoffTestTrader+`"}`)
+		assert.Empty(t, cards)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &m))
+		assert.Equal(t, "主环境-上海", m["owner_deployment"], "raw: %s", raw)
+		msg, _ := m["error"].(string)
+		assert.Contains(t, msg, "主环境-上海")
+		assert.False(t, harness.ScanToolResultJSON(raw).Detected, "raw result must pass credential scanner: %s", raw)
+	})
+
+	t.Run("long owner deployment field keeps full value while message stays under 240 runes", func(t *testing.T) {
+		f := newStartHandoffFixture(t, true)
+		longOwner := strings.Repeat("a", 80)
+		require.NoError(t, accountlock.RecordOwner(f.volDir, accountlock.Owner{
+			AccountKey: f.accountKey, DeploymentID: longOwner, State: accountlock.OwnerAssigned,
+			GrantedAt: time.Now().UTC().Format(time.RFC3339),
+		}))
+		raw, cards := callWriteTool(t, f.env.agent, "user-a", 101, "zh", "manage_trader",
+			`{"action":"start","trader_id":"`+handoffTestTrader+`"}`)
+		assert.Empty(t, cards)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &m))
+		assert.Equal(t, longOwner, m["owner_deployment"], "owner_deployment field must carry full exact value")
+		msg, _ := m["error"].(string)
+		assert.Less(t, len([]rune(msg)), 240)
 	})
 }
 
@@ -267,8 +309,17 @@ func TestTraderStartEnvironmentBlockMessageBudget(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(raw), &m))
 		msg, _ := m["error"].(string)
 		assert.Less(t, len([]rune(msg)), 240, "lang=%s error must fit Harness 240-rune budget: %s", lang, msg)
-		assert.NotContains(t, raw, "account_key")
+		assert.False(t, harness.ScanToolResultJSON(raw).Detected, "lang=%s raw must pass credential scanner: %s", lang, raw)
 	}
+
+	// Lock-unavailable branch also stays within budget and passes credential scan.
+	t.Setenv("NOFX_EXECUTION_VOLUME", t.TempDir())
+	lockRaw := traderStartEnvironmentBlock("acct-budget", "en")
+	assert.False(t, harness.ScanToolResultJSON(lockRaw).Detected)
+	var lockMap map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lockRaw), &lockMap))
+	assert.Equal(t, "ACCOUNT_LOCK_UNAVAILABLE", lockMap["code"])
+	assert.Less(t, len([]rune(lockMap["error"].(string))), 240)
 }
 
 func assertConfirmFailsWithHandoffTerminal(t *testing.T, env *proposalTestEnv, cardID string) {
@@ -299,9 +350,14 @@ func assertConfirmFailsWithHandoffTerminal(t *testing.T, env *proposalTestEnv, c
 	assert.False(t, traderRow.IsRunning)
 	assert.NotEqual(t, store.TraderDesiredRunning, traderRow.DesiredState)
 
+	beforeRetry, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", cardID)
+	require.NoError(t, err)
 	res2, retryErr := env.agent.ConfirmProposal(context.Background(), "user-a", cardID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, retryErr)
 	require.NotNil(t, res2)
 	assert.True(t, res2.AlreadyProcessed)
 	assert.Equal(t, ProposalStatusFailed, res2.Status)
+	afterRetry, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", cardID)
+	require.NoError(t, err)
+	assert.Equal(t, beforeRetry.Result, afterRetry.Result, "idempotent retry must not rewrite frozen result")
 }

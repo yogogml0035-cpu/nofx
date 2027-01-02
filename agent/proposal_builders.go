@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -1165,18 +1166,18 @@ func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, use
 	return marshalPendingProposalToolResult(proposal, lang)
 }
 
-// cleanHandoffOwnerLabel keeps only safe identifier runes and caps length so the
-// model-visible error never trips credential scanners or the 240-rune budget.
-func cleanHandoffOwnerLabel(raw string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
-			b.WriteRune(r)
+// cleanOwnerDisplayText strips only control runes and caps display length so
+// non-ASCII names like "主环境" are never rewritten into a bogus identifier.
+func cleanOwnerDisplayText(raw string, maxRunes int) string {
+	filtered := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
 		}
-	}
-	runes := []rune(b.String())
-	if len(runes) > 32 {
-		runes = runes[:32]
+		return r
+	}, strings.TrimSpace(raw))
+	runes := []rune(filtered)
+	if len(runes) > maxRunes {
+		runes = runes[:maxRunes]
 	}
 	return string(runes)
 }
@@ -1192,13 +1193,16 @@ func traderStartEnvironmentBlock(accountKey, lang string) string {
 	en := normalizeProposalLang(lang) == "en"
 	var execErr *manager.ExecutionError
 	if errors.As(err, &execErr) && execErr.Code == manager.ExecutionHandoffRequired {
-		owner := cleanHandoffOwnerLabel(execErr.OwnerDeployment)
+		rawOwner := strings.TrimSpace(execErr.OwnerDeployment)
+		owner := cleanOwnerDisplayText(rawOwner, 64)
 		payload := map[string]any{
 			"blocked": true,
 			"code":    manager.ExecutionHandoffRequired,
 		}
+		if rawOwner != "" && !strings.ContainsFunc(rawOwner, unicode.IsControl) {
+			payload["owner_deployment"] = rawOwner
+		}
 		if owner != "" {
-			payload["owner_deployment"] = owner
 			if en {
 				payload["error"] = fmt.Sprintf("Account belongs to or is handed off to environment %q, not this one. Nothing started and no card was created. Start it there or complete an explicit handoff first.", owner)
 			} else {

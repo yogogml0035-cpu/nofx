@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"unicode"
 
 	"nofx/logger"
 	"nofx/manager"
@@ -50,16 +52,33 @@ func accountLockUnavailableMessage(lang string) string {
 }
 
 func accountHandoffRequiredMessage(lang, ownerDeployment string) string {
-	if ownerDeployment != "" {
+	owner := cleanOwnerDeploymentDisplay(ownerDeployment)
+	if owner != "" {
 		if lang == "en" {
-			return fmt.Sprintf("This exchange account belongs to or has been handed off to environment %q. Start it in that environment, or complete an explicit cross-environment handoff first. Nothing was started.", ownerDeployment)
+			return fmt.Sprintf("This exchange account belongs to or has been handed off to environment %q. Start it in that environment, or complete an explicit cross-environment handoff first. Nothing was started.", owner)
 		}
-		return fmt.Sprintf("该交易所账户当前归属或已交接至环境「%s」，本环境不能启动它。请前往该环境启动，或先在该环境停止相关交易员并完成显式跨环境交接；本次未启动任何交易员。", ownerDeployment)
+		return fmt.Sprintf("该交易所账户当前归属或已交接至环境「%s」，本环境不能启动它。请前往该环境启动，或先在该环境停止相关交易员并完成显式跨环境交接；本次未启动任何交易员。", owner)
 	}
 	if lang == "en" {
 		return "This exchange account is assigned to another environment and cannot be started here. Stop its traders there and complete an explicit cross-environment handoff before starting here. Nothing was started."
 	}
 	return "该交易所账户当前归属另一个运行环境，本环境不能启动它。请先由归属环境停止相关交易员并完成显式跨环境交接后再启动；本次未启动任何交易员。"
+}
+
+// cleanOwnerDeploymentDisplay strips control runes (never newlines/ANSI into UI)
+// and caps display length so the not-started note stays well within 240 runes.
+func cleanOwnerDeploymentDisplay(raw string) string {
+	filtered := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	runes := []rune(filtered)
+	if len(runes) > 64 {
+		runes = runes[:64]
+	}
+	return string(runes)
 }
 
 func accountStateUnavailableMessage(lang string) string {

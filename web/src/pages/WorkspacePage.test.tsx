@@ -1274,6 +1274,67 @@ describe('WorkspacePage safe start/stop controls', () => {
     expect(h.toastSuccess).not.toHaveBeenCalled()
   })
 
+  it('refuses cross-environment start at precheck with one toast, zero start calls, no modal and unlocked retry', async () => {
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      trader_id: 'stopped-1111',
+      trader_name: 'Beta',
+      is_running: false,
+    })
+    vi.mocked(api.getStartContext).mockImplementation((_id, silent) => {
+      if (silent) {
+        return Promise.resolve({
+          trader_id: 'stopped-1111',
+          context_id: 'ctx-bg',
+          request_id: 'req-bg',
+          created_at: Date.now(),
+          expires_at: Date.now() + 60_000,
+          valid_for_seconds: 60,
+          strategy: { id: 'strat-1', version: 1 },
+          positions: [],
+          risk: {
+            exposure_known: true,
+            add_risk_allowed: true,
+            position_notional: 0,
+            pending_worst_case_notional: 0,
+            total_notional: 0,
+            by_symbol: {},
+          },
+        } as Awaited<ReturnType<typeof api.getStartContext>>)
+      }
+      return Promise.reject(
+        new Error('该交易所账户当前归属环境「owner-a」，本次未启动任何交易员。')
+      )
+    })
+
+    renderWorkspace({ initialPath: '/workspace?trader=Beta-stop' })
+    fireEvent.click(await screen.findByRole('button', { name: /^Start$/i }))
+
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledTimes(1))
+    expect(h.toastError).toHaveBeenCalledWith(expect.stringContaining('owner-a'))
+    expect(api.startTrader).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^Start$/i })).toBeEnabled()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Start$/i }))
+    await waitFor(() => {
+      const startPurposeCalls = vi
+        .mocked(api.getStartContext)
+        .mock.calls.filter((c) => c[2] === 'start')
+      expect(startPurposeCalls).toHaveLength(2)
+    })
+    expect(api.startTrader).not.toHaveBeenCalled()
+    expect(
+      vi
+        .mocked(api.getStartContext)
+        .mock.calls.some(
+          (c) => c[0] === 'stopped-1111' && c[1] === true && c[2] === undefined
+        )
+    ).toBe(true)
+  })
+
   it('shows plain Started toast when starting succeeds with no warnings and supports manual close confirmation', async () => {
     vi.mocked(api.startTrader).mockResolvedValue({ message: 'started' })
     vi.mocked(api.getStatus).mockResolvedValue({

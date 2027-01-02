@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -130,6 +131,41 @@ func TestStartContextEnvironmentHandoffPrecheck(t *testing.T) {
 		var body2 map[string]any
 		require.NoError(t, json.Unmarshal(w2.Body.Bytes(), &body2))
 		assert.Equal(t, "ACCOUNT_LOCK_UNAVAILABLE", body2["code"])
+
+		// Existing self deployment registration copied from another volume: must fail closed as lock unavailable.
+		t.Setenv("NOFX_DEPLOYMENT_ID", "peer-b")
+		require.NoError(t, os.WriteFile(filepath.Join(validVol, accountlock.DeploymentsDir, "peer-b.json"),
+			[]byte(`{"deployment_id":"peer-b","volume_id":"foreign-vol","registered_at":"2027-01-01T00:00:00Z"}`), 0o600))
+		w3 := callHandlerAs(t, env.s.handleStartContext, authorityAPIUser, http.MethodGet,
+			"/api/traders/trader-ho-s4/start-context?purpose=start", "", gin.Params{{Key: "id", Value: "trader-ho-s4"}})
+		assert.Equal(t, http.StatusServiceUnavailable, w3.Code, w3.Body.String())
+		var body3 map[string]any
+		require.NoError(t, json.Unmarshal(w3.Body.Bytes(), &body3))
+		assert.Equal(t, "ACCOUNT_LOCK_UNAVAILABLE", body3["code"])
+	})
+
+	t.Run("S6 long owner deployment label keeps not-started note within 240 runes", func(t *testing.T) {
+		env := newAuthorityAPIEnv(t)
+		env.handoverTrader(t, "trader-ho-s6long")
+		accountKey := env.key("58000910")
+		volDir := filepath.Join(t.TempDir(), "exec")
+		require.NoError(t, accountlock.InitVolume(volDir, "vol-test", "owner-a"))
+		t.Setenv("NOFX_EXECUTION_VOLUME", volDir)
+		t.Setenv("NOFX_DEPLOYMENT_ID", "peer-b")
+		require.NoError(t, accountlock.RecordOwner(volDir, accountlock.Owner{
+			AccountKey: accountKey, DeploymentID: strings.Repeat("a", 260), State: accountlock.OwnerAssigned,
+			GrantedAt: time.Now().UTC().Format(time.RFC3339),
+		}))
+
+		w := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+			"/api/traders/trader-ho-s6long/start", "", gin.Params{{Key: "id", Value: "trader-ho-s6long"}})
+		assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		msg, _ := body["error"].(string)
+		idx := strings.Index(msg, "未启动")
+		require.GreaterOrEqual(t, idx, 0, "message must contain 未启动: %s", msg)
+		assert.Less(t, len([]rune(msg[:idx])), 240, "未启动 must appear before rune 240: len(prefix)=%d", len([]rune(msg[:idx])))
 	})
 
 	t.Run("S6 final POST start refusal names owner deployment", func(t *testing.T) {
