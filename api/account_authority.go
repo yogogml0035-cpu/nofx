@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"unicode"
 
 	"nofx/logger"
 	"nofx/manager"
@@ -49,11 +51,34 @@ func accountLockUnavailableMessage(lang string) string {
 	return "账户运行锁目录不可用。为避免同一账户被重复运行，已拒绝启动。请联系管理员检查锁目录。"
 }
 
-func accountHandoffRequiredMessage(lang string) string {
-	if lang == "en" {
-		return "This account is assigned to another environment. Stop its writer there, verify its responsibilities and pending work, and complete the explicit handoff before starting it here."
+func accountHandoffRequiredMessage(lang, ownerDeployment string) string {
+	owner := cleanOwnerDeploymentDisplay(ownerDeployment)
+	if owner != "" {
+		if lang == "en" {
+			return fmt.Sprintf("This exchange account belongs to or has been handed off to environment %q. Start it in that environment, or complete an explicit cross-environment handoff first. Nothing was started.", owner)
+		}
+		return fmt.Sprintf("该交易所账户当前归属或已交接至环境「%s」，本环境不能启动它。请前往该环境启动，或先在该环境停止相关交易员并完成显式跨环境交接；本次未启动任何交易员。", owner)
 	}
-	return "这个账户当前归属另一个环境。请先在原环境停止写入、核实责任与未决事项并完成显式交接，再在这里启动。"
+	if lang == "en" {
+		return "This exchange account is assigned to another environment and cannot be started here. Stop its traders there and complete an explicit cross-environment handoff before starting here. Nothing was started."
+	}
+	return "该交易所账户当前归属另一个运行环境，本环境不能启动它。请先由归属环境停止相关交易员并完成显式跨环境交接后再启动；本次未启动任何交易员。"
+}
+
+// cleanOwnerDeploymentDisplay strips control runes (never newlines/ANSI into UI)
+// and caps display length so the not-started note stays well within 240 runes.
+func cleanOwnerDeploymentDisplay(raw string) string {
+	filtered := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	runes := []rune(filtered)
+	if len(runes) > 64 {
+		runes = runes[:64]
+	}
+	return string(runes)
 }
 
 func accountStateUnavailableMessage(lang string) string {
@@ -102,7 +127,7 @@ func (s *Server) writeExecutionError(c *gin.Context, traderName string, err erro
 	case manager.ExecutionHandoffRequired:
 		logger.Warnf("[API Error] trader %s: account handoff required: %v", traderName, execErr.Err)
 		c.JSON(http.StatusConflict, gin.H{
-			"error": accountHandoffRequiredMessage(lang), "code": execErr.Code, "error_key": execErr.Code,
+			"error": accountHandoffRequiredMessage(lang, execErr.OwnerDeployment), "code": execErr.Code, "error_key": execErr.Code,
 		})
 	case manager.ExecutionHandoverRequired:
 		logger.Warnf("[API Error] trader %s: handover required: %v", traderName, execErr.Err)

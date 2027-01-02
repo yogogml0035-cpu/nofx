@@ -1738,6 +1738,16 @@ func (s *Server) handleStartContext(c *gin.Context) {
 		s.writeExecutionError(c, traderID, err)
 		return
 	}
+	if c.Query("purpose") == "start" {
+		if envErr := manager.CheckEnvironmentAssignment(accountKey); envErr != nil {
+			traderName := traderID
+			if fullCfg.Trader != nil && fullCfg.Trader.Name != "" {
+				traderName = fullCfg.Trader.Name
+			}
+			s.writeExecutionError(c, traderName, envErr)
+			return
+		}
+	}
 	snapshot, err := s.buildStartContext(userID, traderID, fullCfg, adapter, accountKey, time.Now().UTC())
 	if err != nil {
 		SafeInternalError(c, "Read the account before start", err)
