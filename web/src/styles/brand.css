@@ -122,8 +122,6 @@ html {
 .nofx-navigation-inner {
   height: 72px;
   padding: 0 28px;
-  margin: 0 auto;
-  max-width: 1920px;
   display: flex;
   align-items: center;
   gap: 28px;
