@@ -46,6 +46,18 @@ var internalDigestKeys = map[string]bool{
 	"account_key":      true,
 }
 
+// correlationEnvelopeKeys exempts only bare 64-hex values under the exact correlation
+// key "call_id" inside Harness event JSON envelopes. Labelled/sk- credential patterns
+// and all other fields (args, result, text) remain fully scanned. ScanCredentials
+// never uses this map.
+var correlationEnvelopeKeys = map[string]bool{
+	"call_id": true,
+}
+
+func scanCorrelationEnvelopeJSON(input string) CredentialScan {
+	return scanCredentials(input, correlationEnvelopeKeys)
+}
+
 type credentialMatch struct {
 	start int
 	end   int

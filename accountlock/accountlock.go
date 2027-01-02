@@ -39,25 +39,14 @@ var registry = struct {
 	held map[string]*Lock
 }{held: make(map[string]*Lock)}
 
-// Dir returns the account lock directory. A configured shared execution volume
-// (NOFX_EXECUTION_VOLUME) wins over the legacy NOFX_EXECUTION_LOCK_DIR; both are
-// reported as configured so the caller refuses to bootstrap a missing mount.
+// Dir returns the account lock directory for this instance. When
+// NOFX_EXECUTION_LOCK_DIR is unset it defaults to data/execution-locks beside
+// the database.
 func Dir() (dir string, configured bool) {
-	if dir = strings.TrimSpace(os.Getenv("NOFX_EXECUTION_VOLUME")); dir != "" {
-		return dir, true
-	}
 	if dir = strings.TrimSpace(os.Getenv("NOFX_EXECUTION_LOCK_DIR")); dir != "" {
 		return dir, true
 	}
 	return defaultDir, false
-}
-
-// SharedVolume reports the configured controlled execution volume, if any. A
-// deployment that shares real accounts with another stack sets it so every
-// grant is checked against the volume marker and its ownership records.
-func SharedVolume() (dir string, ok bool) {
-	dir = strings.TrimSpace(os.Getenv("NOFX_EXECUTION_VOLUME"))
-	return dir, dir != ""
 }
 
 // Acquire takes the exclusive lock on accountKey under dir.
@@ -100,8 +89,7 @@ func AcquireExclusive(dir, accountKey string) (*Lock, bool, error) {
 	return lock, true, nil
 }
 
-// Release drops this process's hold. The production authority never calls it
-// before the process exits; it exists for tests and for a future handover.
+// Release drops this process's hold.
 func (l *Lock) Release() error {
 	if l == nil {
 		return nil
@@ -119,4 +107,19 @@ func (l *Lock) Release() error {
 	registry.Unlock()
 	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 	return file.Close()
+}
+
+// ReleaseHeld drops this process's hold on accountKey under dir.
+func ReleaseHeld(dir, accountKey string) error {
+	path := filepath.Join(dir, accountKey+".lock")
+	registry.Lock()
+	lock := registry.held[path]
+	if lock != nil {
+		delete(registry.held, path)
+	}
+	registry.Unlock()
+	if lock == nil {
+		return nil
+	}
+	return lock.Release()
 }

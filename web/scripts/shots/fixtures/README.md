@@ -17,8 +17,9 @@ mirrors `GET /api/supported-models`, including each provider's `default_api_prot
 overlays it on this directory for the no-model state.
 
 `traders.json` contains one stopped trader (`is_running: false`). `system-config.json` (named to avoid the repo-wide `config.json` ignore rule)
-reports `initialized: true`, so in mock mode `/setup` redirects to `/login`;
-capture the first-run setup screen against a real uninitialized backend.
+reports `initialized: true`, so in mock mode `/setup` redirects to `/login`.
+For first-run `/setup` and `/register` screens use `--mock scripts/shots/fixtures-uninitialized --config-state uninitialized`
+(`../fixtures-uninitialized/system-config.json` reports `initialized: false`).
 
 `equity-history-batch.json` feeds the `/workspace` overview comparison chart.
 Retired pre-UHTA mock routes (`market/*`, `agent/tickers.json`, `ai-usage.json`,

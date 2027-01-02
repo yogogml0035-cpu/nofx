@@ -10,7 +10,35 @@ export interface ProtectionMonitorHealth {
   open_block_reason?: string
   alert_level?: '' | 'warning' | 'critical'
   alert_message?: string
+  position_snapshot_at_ms?: number
+  alert_reasons?: ProtectionIssue[]
 }
+
+export interface ProtectionIssue {
+  code: string
+  params: Record<string, string>
+}
+
+export type KeeperState = 'active' | 'interrupted' | 'unknown'
+
+export interface ProtectionCoverageFields {
+  position_quantity: number
+  stop_loss_covered_quantity: number
+  take_profit_covered_quantity: number
+  observed_stop_loss_price: number
+  observed_take_profit_price: number
+  observed_stop_loss_quantity: number
+  observed_take_profit_quantity: number
+  issues: ProtectionIssue[]
+}
+
+export type KeeperMonitorState =
+  | 'running'
+  | 'degraded'
+  | 'stopped'
+  | 'unsupported'
+  | 'unmonitored'
+  | 'unknown'
 
 export interface SystemStatus {
   trader_id: string
@@ -30,6 +58,21 @@ export interface SystemStatus {
   safe_mode?: boolean
   safe_mode_reason?: string
   protection_monitor?: ProtectionMonitorHealth
+  instance_generation?: number
+  keeper_state?: KeeperState
+  keeper_checked_at_ms?: number
+  check_interval?: number
+  keeper_reason?: string
+  position_snapshot_known: boolean
+  position_count: number
+  pending_intents: number
+  pending_stop_ops: number
+  active_protection_replacements: number
+  quiet_stopped: boolean
+  protection_monitor_state?: KeeperMonitorState
+  protection_alert_level?: '' | 'warning' | 'critical'
+  protection_alert_message?: string
+  alert_reasons: ProtectionIssue[]
 }
 
 export interface AccountInfo {
@@ -54,7 +97,7 @@ export type ProtectionStatus =
   | 'unreadable'
   | 'not_captured'
 
-export interface Position {
+export interface Position extends ProtectionCoverageFields {
   symbol: string
   side: string
   entry_price: number
@@ -440,7 +483,7 @@ export type LifecycleRestrictionType = '' | 'manual_only' | 'no_touch'
 
 export type PositionManagementRestriction = 'manual_only' | 'no_touch' | 'none'
 
-export interface StartContextProtection {
+export interface StartContextProtection extends ProtectionCoverageFields {
   status: ProtectionStatus | string
   stop_loss: number
   take_profit: number
@@ -538,6 +581,21 @@ export interface StartContextResponse {
   risk: StartContextRisk
   decisions_required: boolean
   account: StartContextAccount
+  instance_generation?: number
+  keeper_state?: KeeperState
+  keeper_checked_at_ms?: number
+  check_interval?: number
+  keeper_reason?: string
+  position_snapshot_known: boolean
+  position_count: number
+  pending_intents: number
+  pending_stop_ops: number
+  active_protection_replacements: number
+  quiet_stopped: boolean
+  protection_monitor_state?: KeeperMonitorState
+  protection_alert_level?: '' | 'warning' | 'critical'
+  protection_alert_message?: string
+  alert_reasons: ProtectionIssue[]
 }
 
 export interface StartConfirmDecision {

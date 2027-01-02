@@ -1,0 +1,39 @@
+[
+  {
+    "timestamp": "2026-12-20T00:15:00Z",
+    "cycle_number": 1,
+    "system_prompt": "Synthetic system prompt used only for screenshots.",
+    "input_prompt": "Synthetic input prompt used only for screenshots.",
+    "cot_trace": "Synthetic reasoning trace used only for screenshots.",
+    "decision_json": "{\"decisions\":[]}",
+    "account_state": {
+      "total_balance": 10000,
+      "available_balance": 9750,
+      "total_unrealized_profit": 5,
+      "position_count": 1,
+      "margin_used_pct": 2.5
+    },
+    "positions": [],
+    "candidate_coins": [
+      "BTCUSDT"
+    ],
+    "decisions": [
+      {
+        "action": "hold",
+        "symbol": "BTCUSDT",
+        "quantity": 0,
+        "leverage": 10,
+        "price": 98500,
+        "confidence": 72,
+        "reasoning": "Synthetic hold decision.",
+        "order_id": 0,
+        "timestamp": "2026-12-20T00:15:00Z",
+        "success": true
+      }
+    ],
+    "execution_log": [
+      "Synthetic execution log entry."
+    ],
+    "success": true
+  }
+]

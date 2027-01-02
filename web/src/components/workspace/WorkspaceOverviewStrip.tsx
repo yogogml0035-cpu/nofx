@@ -12,8 +12,9 @@ import {
   formatSignedContribution,
   getEffectiveRuntimeStatus,
   getTraderAlertSeverity,
-  getTraderAlertTooltip,
 } from './workspaceRefresh'
+import { buildProtectionRuntimeDisplay } from './protectionRuntimeDisplay'
+import { Button } from '@/components/ui/button'
 
 interface WorkspaceOverviewStripProps {
   traders: WorkspaceTraderSummary[]
@@ -31,16 +32,16 @@ interface WorkspaceOverviewStripProps {
 function capsuleDotClass(trader: WorkspaceTraderSummary): string {
   switch (getEffectiveRuntimeStatus(trader)) {
     case 'running':
-      return 'bg-nofx-success'
+      return 'bg-success'
     case 'recovering':
       return 'bg-sky-600'
     case 'restricted':
       return 'bg-amber-600'
     case 'failed':
-      return 'bg-nofx-danger'
+      return 'bg-destructive'
     case 'stopped':
     default:
-      return 'bg-nofx-text-muted/50'
+      return 'bg-muted-foreground/50'
   }
 }
 
@@ -49,20 +50,46 @@ function formatCapsuleContribution(trader: WorkspaceTraderSummary): {
   toneClass: string
 } {
   if (!trader.amount_known || trader.net === null) {
-    return { text: '--', toneClass: 'text-nofx-text-muted' }
+    return { text: '--', toneClass: 'text-muted-foreground' }
   }
   const formatted = formatSignedContribution(trader.net)
   const num = Number(trader.net)
   if (formatted === null || !Number.isFinite(num)) {
-    return { text: '--', toneClass: 'text-nofx-text-muted' }
+    return { text: '--', toneClass: 'text-muted-foreground' }
   }
-  const toneClass =
-    num > 0
-      ? 'text-nofx-success'
-      : num < 0
-        ? 'text-nofx-danger'
-        : 'text-nofx-text-main'
-  return { text: formatted, toneClass }
+  return { text: formatted, toneClass: 'text-foreground' }
+}
+
+function buildCapsuleTooltip(
+  trader: WorkspaceTraderSummary,
+  language: Language
+): string | undefined {
+  const view = buildProtectionRuntimeDisplay(
+    {
+      isRunning: getEffectiveRuntimeStatus(trader) === 'running',
+      runtimeStatus: getEffectiveRuntimeStatus(trader),
+      quietStopped: trader.quiet_stopped,
+      positionSnapshotKnown: trader.position_snapshot_known,
+      positionCount: trader.position_count,
+      pendingIntents: trader.pending_intents,
+      pendingStopOps: trader.pending_stop_ops,
+      activeProtectionReplacements: trader.active_protection_replacements,
+      keeperState: trader.keeper_state,
+      protectionMonitorState: trader.protection_monitor_state,
+      openBlocked: trader.open_blocked,
+      safeMode: trader.safe_mode,
+      alertReasons: trader.alert_reasons ?? [],
+    },
+    language
+  )
+  const parts = [
+    view.openBlockedLabel,
+    view.safeModeLabel,
+    view.keeperLabel,
+    ...view.riskItems.map((item) => item.text),
+  ].filter((part): part is string => Boolean(part))
+  const unique = Array.from(new Set(parts))
+  return unique.length > 0 ? unique.join(' · ') : undefined
 }
 
 export function WorkspaceOverviewStrip({
@@ -80,7 +107,7 @@ export function WorkspaceOverviewStrip({
   return (
     <div
       data-testid="workspace-overview-strip"
-      className="sticky top-[72px] z-30 flex h-[52px] items-center gap-2 border-b border-[var(--line)] bg-white/95 px-3 backdrop-blur-xs md:px-5"
+      className="sticky top-[73px] z-30 flex h-[52px] max-w-full items-center gap-2 border-b border-border bg-card/95 px-3 text-card-foreground backdrop-blur-xs md:px-5"
     >
       <button
         type="button"
@@ -88,18 +115,18 @@ export function WorkspaceOverviewStrip({
         aria-pressed={viewMode === 'overview'}
         className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
           viewMode === 'overview'
-            ? 'border-[#295be8] bg-[#edf2ff] text-[#295be8]'
-            : 'border-[var(--line)] bg-[#f8fafd] text-nofx-text-main hover:border-[#c8d7fc] hover:bg-[#f4f7ff]'
+            ? 'border-primary bg-accent text-accent-foreground'
+            : 'border-border bg-muted text-foreground hover:bg-accent/60'
         }`}
       >
-        <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+        <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>{t('workspace.allOverview', language)}</span>
-        <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-nofx-text-muted">
+        <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
           {runningCount}/{traders.length}
         </span>
       </button>
 
-      <div className="h-5 w-px shrink-0 bg-[var(--line)]" aria-hidden="true" />
+      <div className="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
 
       <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5">
         {traders.map((trader) => {
@@ -107,7 +134,34 @@ export function WorkspaceOverviewStrip({
             viewMode === 'trader' && selectedTraderId === trader.trader_id
           const net = formatCapsuleContribution(trader)
           const alertSeverity = getTraderAlertSeverity(trader)
-          const alertTooltip = getTraderAlertTooltip(trader)
+          const alertTooltip = buildCapsuleTooltip(trader, language)
+          const runtimeView = buildProtectionRuntimeDisplay(
+            {
+              isRunning: getEffectiveRuntimeStatus(trader) === 'running',
+              runtimeStatus: getEffectiveRuntimeStatus(trader),
+              quietStopped: trader.quiet_stopped,
+              positionSnapshotKnown: trader.position_snapshot_known,
+              positionCount: trader.position_count,
+              pendingIntents: trader.pending_intents,
+              pendingStopOps: trader.pending_stop_ops,
+              activeProtectionReplacements:
+                trader.active_protection_replacements,
+              keeperState: trader.keeper_state,
+              protectionMonitorState: trader.protection_monitor_state,
+              openBlocked: trader.open_blocked,
+              safeMode: trader.safe_mode,
+              alertReasons: trader.alert_reasons ?? [],
+            },
+            language
+          )
+          const alertBadgeText =
+            runtimeView.openBlockedLabel ??
+            runtimeView.safeModeLabel ??
+            (runtimeView.keeperTone !== 'neutral'
+              ? runtimeView.keeperLabel
+              : null) ??
+            runtimeView.riskItems[0]?.text ??
+            t('workspace.overview.riskWarning', language)
 
           return (
             <button
@@ -116,11 +170,11 @@ export function WorkspaceOverviewStrip({
               data-testid="workspace-trader-capsule"
               aria-pressed={isSelected}
               onClick={() => onSelectTrader(trader.trader_id)}
-              title={alertTooltip || trader.trader_name}
+              title={alertTooltip}
               className={`inline-flex shrink-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap transition-colors ${
                 isSelected
-                  ? 'border-[#295be8] bg-[#edf2ff] text-[#192434] shadow-2xs'
-                  : 'border-[var(--line)] bg-white text-nofx-text-main hover:border-[#c8d7fc] hover:bg-[#f8faff]'
+                  ? 'border-primary bg-accent text-foreground shadow-2xs'
+                  : 'border-border bg-card text-foreground hover:bg-accent/50'
               }`}
             >
               <span
@@ -138,25 +192,28 @@ export function WorkspaceOverviewStrip({
                 {net.text}
               </span>
               {trader.position_count > 0 && (
-                <span className="rounded-full bg-[#eef2f8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-nofx-text-main">
+                <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground">
                   {trader.position_count}
                 </span>
               )}
               {alertSeverity === 'critical' && (
                 <span
                   data-testid="capsule-alert-critical"
-                  className="inline-flex items-center gap-0.5 rounded-full bg-nofx-danger/12 px-1.5 py-0.5 text-[10px] font-semibold text-nofx-danger"
+                  className="inline-flex max-w-[8rem] items-center gap-0.5 truncate rounded-full border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-foreground"
                   title={alertTooltip}
                 >
-                  <AlertTriangle className="h-3 w-3" />
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{alertBadgeText}</span>
                 </span>
               )}
               {alertSeverity === 'warning' && (
                 <span
                   data-testid="capsule-alert-warning"
-                  className="inline-flex h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                  className="inline-flex max-w-[8rem] shrink-0 items-center truncate rounded-full border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-foreground"
                   title={alertTooltip}
-                />
+                >
+                  <span className="truncate">{alertBadgeText}</span>
+                </span>
               )}
             </button>
           )
@@ -164,18 +221,22 @@ export function WorkspaceOverviewStrip({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="icon"
           onClick={onQuickCreateTrader}
           aria-label={t('workspace.quickCreateTrader', language)}
           title={t('workspace.quickCreateTrader', language)}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--line)] bg-white text-nofx-text-main transition-colors hover:border-[#295be8]/40 hover:bg-[#edf2ff] hover:text-[#295be8]"
+          className="h-8 w-8 border-border bg-card text-foreground hover:bg-accent hover:text-accent-foreground"
         >
-          <Plus className="h-4 w-4" />
-        </button>
+          <Plus className="h-4 w-4" aria-hidden="true" />
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           onClick={onToggleCopilot}
           aria-expanded={copilotOpen}
           aria-label={
@@ -183,23 +244,23 @@ export function WorkspaceOverviewStrip({
               ? t('workspace.closeCopilot', language)
               : t('workspace.openCopilot', language)
           }
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+          className={`h-auto items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
             copilotOpen
-              ? 'border-[#295be8] bg-[#edf2ff] text-[#295be8]'
-              : 'border-[var(--line)] bg-white text-nofx-text-main hover:border-[#c8d7fc] hover:bg-[#f4f7ff]'
+              ? 'border-primary bg-accent text-accent-foreground'
+              : 'border-border bg-card text-foreground hover:bg-accent/50'
           }`}
         >
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#295be8]" />
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           <span className="hidden sm:inline">NOFXi</span>
           {copilotOpen ? (
-            <PanelRightClose className="h-3.5 w-3.5 shrink-0" />
+            <PanelRightClose className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           ) : (
-            <PanelRightOpen className="h-3.5 w-3.5 shrink-0" />
+            <PanelRightOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-          <kbd className="hidden rounded border border-[var(--line)] bg-white/80 px-1 py-0.5 font-mono text-[10px] font-medium text-nofx-text-muted xl:inline">
+          <kbd className="hidden rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] font-medium text-muted-foreground xl:inline">
             ⌘K
           </kbd>
-        </button>
+        </Button>
       </div>
     </div>
   )

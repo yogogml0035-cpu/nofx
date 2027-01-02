@@ -118,3 +118,69 @@ describe('TradersList trader configuration', () => {
     expect(onToggleTrader).toHaveBeenCalledWith('trader-1', true)
   })
 })
+
+describe('TradersList shadcn and non-hover accessibility', () => {
+  it('renders trader rows without pixel avatars and with working start and delete labels', () => {
+    const onToggleTrader = vi.fn()
+    const { container } = render(
+      <TradersList
+        traders={[stoppedTrader]}
+        isLoading={false}
+        allExchanges={[]}
+        configuredModelsCount={1}
+        configuredExchangesCount={1}
+        status="No trader is running"
+        visibleTraderAddresses={new Set()}
+        copiedId={null}
+        togglingTraderIds={new Set()}
+        language="en"
+        onNavigate={noop}
+        onEditTrader={noop}
+        onToggleTrader={onToggleTrader}
+        onDeleteTrader={noop}
+        onToggleTraderAddress={noop}
+        onCopyAddress={noop}
+      />
+    )
+    expect(
+      container.querySelectorAll('svg[style*="pixelated"]')
+    ).toHaveLength(0)
+    expect(screen.getByText('demo')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(onToggleTrader).toHaveBeenCalledWith('trader-1', false)
+    const iconButtons = screen
+      .getAllByRole('button')
+      .filter((b) => !b.textContent?.trim())
+    expect(iconButtons.length).toBeGreaterThan(0)
+    for (const b of iconButtons) {
+      expect(b.getAttribute('aria-label')).toBeTruthy()
+      expect(b.getAttribute('title')).toBeTruthy()
+    }
+    expect(container.querySelector('.opacity-0')).toBeNull()
+  })
+
+  it('renders semantic skeleton without legacy skeleton class', () => {
+    const { container } = render(
+      <TradersList
+        traders={[]}
+        isLoading={true}
+        allExchanges={[]}
+        configuredModelsCount={1}
+        configuredExchangesCount={1}
+        status="Loading"
+        visibleTraderAddresses={new Set()}
+        copiedId={null}
+        togglingTraderIds={new Set()}
+        language="en"
+        onNavigate={noop}
+        onEditTrader={noop}
+        onToggleTrader={noop}
+        onDeleteTrader={noop}
+        onToggleTraderAddress={noop}
+        onCopyAddress={noop}
+      />
+    )
+    expect(container.querySelector('.skeleton')).toBeNull()
+    expect(container.querySelector('.animate-pulse')).not.toBeNull()
+  })
+})

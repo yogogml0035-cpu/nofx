@@ -348,7 +348,6 @@ type uhta24TestEnv struct {
 
 func newUHTA24TestEnv(t *testing.T) *uhta24TestEnv {
 	t.Helper()
-	t.Setenv("NOFX_EXECUTION_VOLUME", "")
 	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
 
 	prevProbe := buildTraderExchangeProbe
@@ -488,7 +487,8 @@ func TestUHTA24AC01AccountClarificationAndExplicitSelection(t *testing.T) {
 	require.NoError(t, jsonUnmarshalString(raw, &pending), raw)
 	require.Equal(t, "pending_confirmation", pending.Status, raw)
 	require.Equal(t, ProposalActionTradeExecute, pending.Proposal.ActionKind)
-	assert.Contains(t, pending.Proposal.Title, "ex-account-b")
+	assert.Equal(t, "BTCUSDT", pending.Proposal.TargetName)
+	assert.Equal(t, "ex-account-b", pending.Proposal.ObjectID, "binding targets account B via ObjectID without putting exchange ID into title text")
 	aOpen, _, _, _, _, _ = exA.counts()
 	bOpen, _, _, _, _, _ = exB.counts()
 	assert.Zero(t, aOpen)
@@ -623,7 +623,7 @@ func TestUHTA24AC03NoRunnerReadsLiveAccountAndUsesDefaultRisk(t *testing.T) {
 	adapter.positionsAfterClose = []map[string]interface{}{}
 	adapter.mu.Unlock()
 	closeProposal := uhta24CreateProposal(t, env, "user-a",
-		`{"action":"close_long","exchange_id":"ex-no-runner","symbol":"ETHUSDT","quantity":0}`)
+		`{"action":"close_long","position_side":"long","exchange_id":"ex-no-runner","symbol":"ETHUSDT","quantity":0}`)
 	closeRes, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", closeProposal.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err)
 	assert.Equal(t, store.IntentStageSent, closeRes.Stage)
@@ -737,7 +737,7 @@ func TestUHTA24AC05SecondCheckTerminatesChangedPositionWithoutClose(t *testing.T
 		{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
 	})
 	proposal := uhta24CreateProposal(t, env, "user-a",
-		`{"action":"close_long","exchange_id":"ex-second-check","symbol":"ETHUSDT","quantity":0}`)
+		`{"action":"close_long","position_side":"long","exchange_id":"ex-second-check","symbol":"ETHUSDT","quantity":0}`)
 	row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
 	require.NoError(t, err)
 	var spec manualTradeSpec
@@ -760,7 +760,7 @@ func TestUHTA24AC05SecondCheckTerminatesChangedPositionWithoutClose(t *testing.T
 	assert.Equal(t, store.IntentStageNotSent, res.Stage, "the pre-send check must leave intent not_sent")
 	_, closeLong, closeShort, _, _, _ := adapter.counts()
 	assert.Zero(t, closeLong+closeShort, "a changed position must not receive a new close order")
-	assert.Contains(t, res.Message, "未发送")
+	assert.Contains(t, FormatProposalResultText(*res, "zh"), "未发送")
 
 	intent, err := env.store.ExecutionIntent().GetByAccountAction(spec.AccountKey, res.OperationID)
 	require.NoError(t, err)
@@ -797,7 +797,7 @@ func TestUHTA24CloseIncompleteReturnsStructuredHonestResult(t *testing.T) {
 	adapter.mu.Unlock()
 
 	proposal := uhta24CreateProposal(t, env, "user-a",
-		`{"action":"close_long","exchange_id":"ex-incomplete","symbol":"ETHUSDT","quantity":0}`)
+		`{"action":"close_long","position_side":"long","exchange_id":"ex-incomplete","symbol":"ETHUSDT","quantity":0}`)
 	row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
 	require.NoError(t, err)
 	var spec manualTradeSpec
@@ -806,7 +806,7 @@ func TestUHTA24CloseIncompleteReturnsStructuredHonestResult(t *testing.T) {
 	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err, "close_incomplete must be a structured result, not a 500")
 	assert.Equal(t, "close_incomplete", res.Stage)
-	assert.Contains(t, res.Message, "未完全平仓")
+	assert.Contains(t, FormatProposalResultText(*res, "zh"), "未完全平仓")
 	assert.Equal(t, 0.25, res.Result["requested_quantity"])
 	remaining, ok := res.Result["remaining"].(map[string]any)
 	require.True(t, ok, "close_incomplete must carry quantity details: %+v", res.Result)
@@ -874,7 +874,7 @@ func TestUHTA24AC07ManualInterventionInvalidatesOldAuthorization(t *testing.T) {
 			{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
 		})
 		proposal := uhta24CreateProposal(t, env, "user-a",
-			`{"action":"close_long","exchange_id":"ex-old-auth","symbol":"ETHUSDT","quantity":0}`)
+			`{"action":"close_long","position_side":"long","exchange_id":"ex-old-auth","symbol":"ETHUSDT","quantity":0}`)
 		row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
 		require.NoError(t, err)
 		var spec manualTradeSpec
@@ -902,7 +902,7 @@ func TestUHTA24AC07ManualInterventionInvalidatesOldAuthorization(t *testing.T) {
 			{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
 		})
 		proposal := uhta24CreateProposal(t, env, "user-a",
-			`{"action":"close_long","exchange_id":"ex-tx-window","symbol":"ETHUSDT","quantity":0}`)
+			`{"action":"close_long","position_side":"long","exchange_id":"ex-tx-window","symbol":"ETHUSDT","quantity":0}`)
 		row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
 		require.NoError(t, err)
 		var spec manualTradeSpec
@@ -1103,7 +1103,7 @@ func TestUHTA24AC11ProtectedOpenTimeoutNeverClosesIndependentSameSidePosition(t 
 	verification, ok := res.Result["verification"].(map[string]any)
 	require.True(t, ok, "result must include independent-position verification: %+v", res.Result)
 	assert.Equal(t, "unproven", verification["position_attribution"])
-	assert.GreaterOrEqual(t, verification["matching_positions"], 1)
+	assert.GreaterOrEqual(t, toFloat(verification["matching_positions"]), float64(1))
 }
 
 // AC-12: no implicit route to the sorted first running trader. Multiple

@@ -1,0 +1,15 @@
+{
+  "trader_id": "t01-trader-0001",
+  "trader_name": "T01 Baseline Trader",
+  "ai_model": "T01 Synthetic Model",
+  "is_running": false,
+  "start_time": "2026-12-20T00:00:00Z",
+  "runtime_minutes": 0,
+  "call_count": 0,
+  "initial_balance": 10000,
+  "scan_interval": "15m",
+  "stop_until": "",
+  "last_reset_time": "2026-12-20T00:00:00Z",
+  "ai_provider": "Synthetic Provider",
+  "strategy_type": "ai_trading"
+}

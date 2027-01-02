@@ -266,6 +266,10 @@ func (t *GateTrader) GetPositions() ([]map[string]interface{}, error) {
 			return nil, fmt.Errorf("failed to get contract info for %s: %w", pos.Contract, err)
 		}
 		positionAmt := spec.contractQuantity(new(big.Rat).Abs(size))
+		ot := pos.OpenTime
+		if ot > 0 && ot < 1_000_000_000_000 {
+			ot *= 1000
+		}
 
 		// Determine side based on position size
 		side := "long"
@@ -273,7 +277,7 @@ func (t *GateTrader) GetPositions() ([]map[string]interface{}, error) {
 			side = "short"
 		}
 
-		result = append(result, map[string]interface{}{
+		item := map[string]interface{}{
 			"symbol":           pos.Contract,
 			"positionAmt":      positionAmt,
 			"entryPrice":       entryPrice,
@@ -282,7 +286,11 @@ func (t *GateTrader) GetPositions() ([]map[string]interface{}, error) {
 			"leverage":         leverage,
 			"liquidationPrice": liqPrice,
 			"side":             side,
-		})
+		}
+		if ot > 0 {
+			item["openTime"] = ot
+		}
+		result = append(result, item)
 	}
 
 	// Update cache

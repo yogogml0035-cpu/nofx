@@ -67,8 +67,9 @@ func TestManualTradeCardCarriesProtectedNoticeAndNoLegacyCommand(t *testing.T) {
 			EquityAtProposal: 2000,
 		}
 		card := manualTradeCard(&store.Exchange{ID: "ex-1"}, spec, manualRiskProfile{Source: "default"}, tc.lang)
-		msg := card.Summary + "\n" + strings.Join(card.Warnings, "\n")
-		if !strings.Contains(msg, tc.wantWord) || !strings.Contains(card.Summary, "58000") || !strings.Contains(card.Summary, "63000") {
+		diffVals := t08DiffValuesText(card.Diff)
+		msg := diffVals + "\n" + t08WarningsText(card.Warnings, tc.lang)
+		if !strings.Contains(msg, tc.wantWord) || !strings.Contains(diffVals, "58000") || !strings.Contains(diffVals, "63000") {
 			t.Fatalf("%s open card must show SL/TP and manual tag: %+v", tc.lang, card)
 		}
 		if strings.Contains(msg, tc.forbidWord) {
@@ -83,7 +84,7 @@ func TestManualTradeCardCarriesProtectedNoticeAndNoLegacyCommand(t *testing.T) {
 		closeSpec.LifecycleID = "lc-1"
 		closeSpec.LifecycleRevision = 1
 		closeCard := manualTradeCard(&store.Exchange{ID: "ex-1"}, closeSpec, manualRiskProfile{Source: "default"}, tc.lang)
-		if strings.Contains(closeCard.Summary+"\n"+strings.Join(closeCard.Warnings, "\n"), tc.wantWord) {
+		if strings.Contains(t08DiffValuesText(closeCard.Diff)+"\n"+t08WarningsText(closeCard.Warnings, tc.lang), tc.wantWord) {
 			t.Fatalf("%s close card must not carry the open protection notice: %+v", tc.lang, closeCard)
 		}
 	}

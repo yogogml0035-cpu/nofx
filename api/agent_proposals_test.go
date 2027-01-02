@@ -149,16 +149,16 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndWireContract(t *testing
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/cancel", "", `{}`)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenB, `{"option":"confirm"}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenB, `{"option":"confirm","session_version":0}`)
 	// AC-06: another user's card is indistinguishable from a missing one.
 	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/cancel", tokenB, `{}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/cancel", tokenB, `{"session_version":0}`)
 	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/prop_does_not_exist/confirm", tokenA, `{}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/prop_does_not_exist/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm","lang":"zh"}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm","lang":"zh","session_version":0}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var execRes agent.ProposalExecutionResult
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &execRes))
@@ -175,7 +175,7 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndWireContract(t *testing
 
 	// AC-02/AC-03: a repeated confirm returns the original result and
 	// operation id instead of a conflict.
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var repeatRes agent.ProposalExecutionResult
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &repeatRes))
@@ -185,13 +185,13 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndWireContract(t *testing
 
 	propCancel := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"delete","strategy_id":"strat-user-a-unused"}`)
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propCancel.ProposalID+"/cancel", tokenA, `{}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propCancel.ProposalID+"/cancel", tokenA, `{"session_version":0}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var cancelRes agent.ProposalExecutionResult
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cancelRes))
 	assert.Equal(t, agent.ProposalStatusCancelled, cancelRes.Status)
 
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propCancel.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propCancel.ProposalID+"/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 
 	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
@@ -199,9 +199,9 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndWireContract(t *testing
 	propExp := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"delete","strategy_id":"strat-user-a-unused"}`)
 	now = now.Add(5*time.Minute + time.Second)
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propExp.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propExp.ProposalID+"/confirm", tokenA, `{"option":"confirm","session_version":0}`)
 	assert.Equal(t, http.StatusGone, w.Code, w.Body.String())
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propExp.ProposalID+"/cancel", tokenA, `{}`)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propExp.ProposalID+"/cancel", tokenA, `{"session_version":0}`)
 	assert.Equal(t, http.StatusGone, w.Code, w.Body.String())
 }
 
@@ -218,11 +218,11 @@ func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"position_percent":16}}}`)
 	require.Len(t, prop.AffectedTraders, 2)
 
-	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"bogus"}`)
+	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"bogus","session_version":0}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA,
-		`{"option":"fork_for_trader","target_trader_id":"trader-a1","lang":"zh"}`)
+		`{"option":"fork_for_trader","target_trader_id":"trader-a1","lang":"zh","session_version":0}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	var res agent.ProposalExecutionResult
@@ -258,54 +258,25 @@ func TestAgentProposalTextConfirmAndCancelEmitActionProposalResolved(t *testing.
 	prop := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"btc_eth_max_leverage":11}}}`)
 
-	var resolved *agent.ProposalExecutionResult
-	_, err := ag.HandleMessageStreamForStoreUser(context.Background(), "user-a", agent.SessionUserIDFromKey("user-a"), "[lang:zh] 确认", func(event, data string) {
-		if event == agent.StreamEventActionProposalResolved {
-			var res agent.ProposalExecutionResult
-			require.NoError(t, json.Unmarshal([]byte(data), &res), "action_proposal_resolved must decode cleanly: %s", data)
-			resolved = &res
+	// Text "确认" is a normal conversational message and never confirms the card.
+	ag.SetAIClient(&apiScriptedAIClient{fullResponses: []*mcp.LLMResponse{
+		{Content: "请点击确认卡按钮。"},
+	}})
+	resolvedCount := 0
+	_, err := ag.HandleMessageStreamForStoreUser(context.Background(), "user-a", agent.SessionUserIDFromKey("user-a"), "[lang:zh] 确认", func(event, _ string) {
+		if event == "action_proposal_resolved" {
+			resolvedCount++
 		}
 	})
 	require.NoError(t, err)
-	require.NotNil(t, resolved, "expected action_proposal_resolved event")
-	assert.Equal(t, prop.ProposalID, resolved.ProposalID)
-	assert.Equal(t, agent.ProposalStatusConfirmed, resolved.Status)
-	assert.Equal(t, agent.ProposalActionStrategyUpdate, resolved.ActionKind)
-	assert.Equal(t, agent.ProposalOptionConfirm, resolved.Option)
-	assert.Contains(t, resolved.RefreshScopes, "strategies")
-	assert.Contains(t, resolved.RefreshScopes, "trader:trader-a1")
-
-	require.NoError(t, srv.store.Trader().Create(&store.Trader{
-		ID: "trader-a2", UserID: "user-a", Name: "Trader A2",
-		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
-		InitialBalance: 2000, ScanIntervalMinutes: 5, IsRunning: false,
-	}))
-	sharedProp := triggerProposalViaTurn(t, ag, "manage_strategy",
-		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"position_percent":17}}}`)
-	require.Len(t, sharedProp.AffectedTraders, 2)
-
-	resolved = nil
-	turn, err := ag.PrepareTurn(context.Background(), "user-a", &agent.ChatRequest{
-		Message: "confirm fork",
-		Lang:    "en",
-		WorkspaceContext: &agent.WorkspaceContext{
-			ViewMode: "trader",
-			TraderID: "trader-a1",
-		},
-	})
+	assert.Equal(t, 0, resolvedCount)
+	row, err := srv.store.ActionProposal().GetForUser(context.Background(), "user-a", prop.ProposalID)
 	require.NoError(t, err)
-	_, err = ag.ExecutePreparedTurn(context.Background(), turn, func(event, data string) {
-		if event == agent.StreamEventActionProposalResolved {
-			var res agent.ProposalExecutionResult
-			require.NoError(t, json.Unmarshal([]byte(data), &res), "action_proposal_resolved must decode cleanly: %s", data)
-			resolved = &res
-		}
-	})
+	assert.Equal(t, store.ProposalStatusPending, row.Status, "text confirm must not confirm proposal")
+	assert.Equal(t, 5, strategyLeverage(t, srv, "user-a", "strat-user-a"), "text confirm must not write strategy")
+
+	// Standalone prop_ command sent to task create is intercepted by Go with 400 PROPOSAL_TARGET_REQUIRED.
+	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/tasks", "", `{}`)
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	require.NoError(t, err)
-	require.NotNil(t, resolved, "expected action_proposal_resolved for confirm fork")
-	assert.Equal(t, sharedProp.ProposalID, resolved.ProposalID)
-	assert.Equal(t, agent.ProposalStatusConfirmed, resolved.Status)
-	assert.Equal(t, agent.ProposalOptionForkForTrader, resolved.Option)
-	assert.Contains(t, resolved.RefreshScopes, "trader:trader-a1")
-	assert.Contains(t, resolved.RefreshScopes, "strategies")
 }

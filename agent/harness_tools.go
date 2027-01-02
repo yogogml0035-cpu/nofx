@@ -430,6 +430,7 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		Action                  string  `json:"action"`
 		Symbol                  string  `json:"symbol"`
 		Side                    string  `json:"side"`
+		PositionSide            string  `json:"position_side"`
 		Quantity                float64 `json:"quantity"`
 		NotionalUSD             float64 `json:"notional_usd"`
 		Leverage                int     `json:"leverage"`
@@ -453,7 +454,11 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 	sym := assistantCryptoSymbol(raw)
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	if action == "update_stop_loss" || action == "update_take_profit" || action == "set_trailing_stop" {
-		return a.simulateAgentPositionAction(ctx, storeUserID, action, sym, args.ExchangeID, args.TraderID, args.StopLoss, args.TakeProfit, args.TrailingOffsetPct, args.TrailingActivationPrice, args.TrailingPriceType)
+		simSide := strings.TrimSpace(args.PositionSide)
+		if simSide == "" {
+			simSide = args.Side
+		}
+		return a.simulateAgentPositionAction(ctx, storeUserID, action, sym, simSide, args.ExchangeID, args.TraderID, args.StopLoss, args.TakeProfit, args.TrailingOffsetPct, args.TrailingActivationPrice, args.TrailingPriceType)
 	}
 	side := strings.ToLower(strings.TrimSpace(args.Side))
 	if side == "" {
@@ -864,7 +869,7 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 
 func (a *Agent) simulateAgentPositionAction(
 	ctx context.Context,
-	storeUserID, action, sym, exchangeID, traderID string,
+	storeUserID, action, sym, positionSide, exchangeID, traderID string,
 	stopLoss, takeProfit, trailOffsetPct, trailActivation float64,
 	trailPriceType string,
 ) string {
@@ -877,6 +882,7 @@ func (a *Agent) simulateAgentPositionAction(
 		TrailingActivationPrice: trailActivation,
 		TrailingPriceType:       trailPriceType,
 		TraderID:                strings.TrimSpace(traderID),
+		PositionSide:            strings.TrimSpace(positionSide),
 	}
 	ex, _, err := a.resolveManualTradeExchange(storeUserID, manualTradeArgs{
 		ExchangeID: strings.TrimSpace(exchangeID), TraderID: strings.TrimSpace(traderID),

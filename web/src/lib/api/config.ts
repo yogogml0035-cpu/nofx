@@ -25,6 +25,29 @@ function throwModelUpdateError(result: {
   )
 }
 
+export interface ModelConfigUpdateOutcome {
+  forced?: boolean
+  stopped_traders?: number
+  reload_pending?: boolean
+}
+
+function toModelConfigUpdateOutcome(data: unknown): ModelConfigUpdateOutcome {
+  const record =
+    data && typeof data === 'object'
+      ? (data as Record<string, unknown>)
+      : {}
+  const count = record.stopped_traders
+  const stopped =
+    typeof count === 'number' && Number.isInteger(count) && count >= 0
+      ? count
+      : undefined
+  return {
+    forced: record.forced === true,
+    ...(stopped !== undefined ? { stopped_traders: stopped } : {}),
+    ...(record.reload_pending === true ? { reload_pending: true } : {}),
+  }
+}
+
 export const configApi = {
   async getModelConfigs(): Promise<AIModel[]> {
     const result = await httpClient.get<AIModel[]>(`${API_BASE}/models`)
@@ -50,7 +73,9 @@ export const configApi = {
     return []
   },
 
-  async updateModelConfigs(request: UpdateModelConfigRequest): Promise<void> {
+  async updateModelConfigs(
+    request: UpdateModelConfigRequest
+  ): Promise<ModelConfigUpdateOutcome> {
     // Check if transport encryption is enabled
     const config = await CryptoService.fetchCryptoConfig()
 
@@ -58,7 +83,7 @@ export const configApi = {
       // Transport encryption disabled, send plaintext
       const result = await httpClient.put(`${API_BASE}/models`, request)
       if (!result.success) throwModelUpdateError(result)
-      return
+      return toModelConfigUpdateOutcome(result.data)
     }
 
     // Fetch RSA public key
@@ -81,6 +106,7 @@ export const configApi = {
     // Send encrypted data
     const result = await httpClient.put(`${API_BASE}/models`, encryptedPayload)
     if (!result.success) throwModelUpdateError(result)
+    return toModelConfigUpdateOutcome(result.data)
   },
 
   async getExchangeConfigs(): Promise<Exchange[]> {

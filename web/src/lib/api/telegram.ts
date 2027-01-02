@@ -1,6 +1,13 @@
 import type { TelegramConfig } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 
+export interface TelegramBindTokenResponse {
+  token: string
+  command: string
+  expires_at: string
+  expires_in_seconds: number
+}
+
 export const telegramApi = {
   async getTelegramConfig(): Promise<TelegramConfig> {
     const result = await httpClient.get<TelegramConfig>(`${API_BASE}/telegram`)
@@ -26,5 +33,14 @@ export const telegramApi = {
       model_id: modelId,
     })
     if (!result.success) throw new Error('Failed to update Telegram model')
+  },
+
+  async createTelegramBindToken(): Promise<TelegramBindTokenResponse> {
+    const result = await httpClient.post<TelegramBindTokenResponse>(
+      `${API_BASE}/telegram/bind-token`,
+      {}
+    )
+    if (!result.success) throw new Error('Failed to create Telegram bind token')
+    return result.data!
   },
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -43,11 +44,11 @@ func newTestProposal(t *testing.T, st *Store, actionKind string, now time.Time) 
 		UserID: proposalTestUser, Channel: AgentTaskChannelWeb,
 		ActionKind: actionKind, ObjectType: "strategy", ObjectID: "strat-1", ObjectVersion: 1,
 		ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-1"}`,
-		Lang: "zh", Title: "确认修改策略", Summary: "修改杠杆",
-		Diff:        `[{"field":"risk_control.btc_eth_max_leverage","label":"BTC/ETH 最大杠杆","before":"5","after":"12"}]`,
-		Options:     `[{"key":"confirm","label":"确认"},{"key":"cancel","label":"取消"}]`,
+		TargetName:  "动量策略",
+		Diff:        `[{"field":"risk_control.btc_eth_max_leverage","before":"5","after":"12"}]`,
+		Options:     `[{"key":"confirm"},{"key":"cancel"}]`,
 		AffectedSet: `[]`, ParameterDigest: "digest-1", Risk: "medium",
-		DataReliability: "本地配置", ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
+		ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
 	}
 	require.NoError(t, st.ActionProposal().Create(context.Background(), p))
 	return p
@@ -204,7 +205,8 @@ func TestActionProposalExecutorFailureRollsBackConfigWrite(t *testing.T) {
 	result, err := got.DecodeResult()
 	require.NoError(t, err)
 	assert.Equal(t, "failed", result.Stage)
-	assert.Contains(t, result.Payload["error"], "injected executor failure")
+	assert.NotContains(t, fmt.Sprint(result.Payload["error"]), "injected executor failure")
+	assert.NotContains(t, got.Result, "injected executor failure")
 
 	untouched, err := st.Strategy().Get(proposalTestUser, "strat-1")
 	require.NoError(t, err)
@@ -213,8 +215,11 @@ func TestActionProposalExecutorFailureRollsBackConfigWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5, cfg.RiskControl.BTCETHMaxLeverage, "the stored config must be untouched")
 
-	_, _, err = st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now, nil, exec)
-	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+	again, alreadyAgain, err := st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now, nil, exec)
+	require.NoError(t, err, "failed is an idempotent terminal state under AC-03")
+	assert.True(t, alreadyAgain)
+	require.NotNil(t, again)
+	assert.Equal(t, ProposalStatusFailed, again.Status)
 	assert.Equal(t, int32(1), calls.Load(), "a failed row is terminal; the executor does not run again")
 }
 
@@ -337,8 +342,9 @@ func TestActionProposalRejectsChangedAffectedSet(t *testing.T) {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	seedProposalStrategy(t, st, "strat-1")
 	p := newTestProposal(t, st, "strategy.update", now)
-	p.AffectedSet = `[{"trader_id":"trader-a","trader_name":"A","is_running":false}]`
-	require.NoError(t, st.ActionProposal().Update(context.Background(), p))
+	// Fixture setup: set the card's stored affected set before confirm runs.
+	require.NoError(t, st.GormDB().Model(&ActionProposal{}).Where("id = ?", p.ID).
+		Update("affected_set", `[{"trader_id":"trader-a","trader_name":"A","is_running":false}]`).Error)
 
 	_, _, err := st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now,
 		func(tx *gorm.DB, p *ActionProposal) error {

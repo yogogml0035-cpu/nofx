@@ -127,63 +127,131 @@ func (a *Agent) buildRecentProposalsContext(task store.AgentTask, lang string) s
 		}
 		return ""
 	}
-	cards := make([]ActionProposal, 0, len(rows))
+	en := lang == "en"
+	lines := make([]string, 0, len(rows))
 	for i := range rows {
-		card, wireErr := wireProposalFromStore(&rows[i])
+		row := rows[i]
+		var liveStage string
+		if row.ActionKind == ProposalActionTradeExecute {
+			rowPtr, ls := ReconcileTradeProposalRowForRead(ctx, a.store, a.ensureProposals().now(), &row)
+			if rowPtr != nil {
+				row = *rowPtr
+			}
+			liveStage = ls
+		}
+		card, wireErr := ProjectProposalWire(a.store, &row, task.UserID)
 		if wireErr != nil {
 			continue
 		}
-		cards = append(cards, card)
-	}
-	if len(cards) == 0 {
-		return ""
-	}
-	en := lang == "en"
-	var lines []string
-	for _, card := range cards {
-		title := strings.TrimSpace(card.Title)
-		if title == "" {
-			title = card.ActionKind
+		stage := ""
+		if card.Result != nil {
+			stage, _ = card.Result["stage"].(string)
 		}
-		title = safeProposalContextText(title, 120)
+		if liveStage != "" {
+			stage = liveStage
+			if card.Result == nil {
+				card.Result = map[string]any{}
+			}
+			card.Result["stage"] = liveStage
+		}
+		large := card.ActionKind == ProposalActionTradeExecute && card.Risk == "high"
+		title := safeProposalContextText(RenderProposalTitle(card.ActionKind, card.TargetName, large, lang), 320)
 		line := fmt.Sprintf("- [%s] %s", card.Status, title)
-		switch card.Status {
-		case ProposalStatusFailed:
-			reason := safeProposalContextText(card.ErrorMessage, 240)
-			if reason != "" {
-				line += " — " + reason
+		fact := ""
+		switch {
+		case card.Code == "ACCOUNT_BUSY" || (card.Status == ProposalStatusFailed && paramString(card.Params, "occupant_name") != ""):
+			fact = proposalContextOccupancyFact(card, en)
+		case card.Status == ProposalStatusFailed:
+			fact = RenderCardReasonText(card, lang)
+		case card.ActionKind == ProposalActionTradeExecute || stage == "close_incomplete" || stage == "pending_verification" || stage == "not_sent":
+			switch stage {
+			case "close_incomplete":
+				rq := remainingQtyText(card.Result)
+				if en {
+					fact = "Close accepted but incomplete; not resent automatically."
+					if rq != "" {
+						fact += " Remaining quantity: " + rq
+					}
+				} else {
+					fact = "平仓单已受理但未完全平仓（未平完）；系统未自动重发。"
+					if rq != "" {
+						fact += " 剩余数量：" + rq
+					}
+				}
+			case "pending_verification", "not_sent":
+				fact = RenderTradeStageText(lang, stage, card.Params)
+			default:
+				if stage != "" {
+					fact = RenderTradeStageText(lang, stage, card.Params)
+				}
 			}
-		case ProposalStatusPending:
+		case card.Status == ProposalStatusPending:
 			if en {
-				line += " — awaiting user confirmation"
+				fact = "awaiting user confirmation (not executed yet)"
 			} else {
-				line += " — 待用户确认"
+				fact = "待用户确认（尚未执行）"
 			}
-		case ProposalStatusConfirmed:
+		case card.Status == ProposalStatusConfirmed:
 			if en {
-				line += " — confirmed"
+				fact = "confirmed"
 			} else {
-				line += " — 已确认执行"
+				fact = "已确认执行"
 			}
+		default:
+			fact = RenderProposalStageText(string(card.Status), lang)
+		}
+		fact = safeProposalContextText(fact, 320)
+		if fact != "" {
+			line += " — " + fact
 		}
 		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	header := "【本会话确认卡真实状态（数据库记录）】以下是当前会话最近的确认卡及其真实持久化状态，按更新时间倒序列出。回答“刚才为什么报错/确认卡执行结果如何”时优先据此作答，不要盲刷日志。同一真实账户同时只能有一名自主运行者；若因账户占用失败，说明占用关系并建议先停止占用方或明确选择保留哪一个，不要自行停止其他交易员。"
+	header := "【本会话确认卡真实状态（数据库记录）】以下是当前会话最近的确认卡及其真实持久化状态，按更新时间倒序列出。confirmed 表示授权与执行结果状态，不等于已成交或当前运行；历史失败原因与账户占用只反映发生时点的状态，不代表当前状态。回答“刚才为什么报错/确认卡执行结果如何”时优先据此作答，不要盲刷日志，按回答依据规则区分问原因与问办法，问原因时默认不主动附带建议。"
 	if en {
-		header = "[Recent action proposal results in this session (authoritative DB state)] Listed newest first. When the user asks why an earlier action errored or what happened to a confirmation card, answer from these facts first instead of guessing or repeatedly scanning logs. Only one autonomous trader may run per real exchange account; on account-busy failures explain who holds it and suggest stopping the occupant or choosing one explicitly — never stop other traders on your own."
+		header = "[Recent action proposal results in this session (authoritative DB state)] Listed newest first. confirmed reflects authorization and result state, not proof of a fill or current runtime; past failure reasons and account occupancy describe only the state at that time, not current occupancy. When the user asks why an earlier action errored or what happened to a confirmation card, answer from these facts first instead of guessing or repeatedly scanning logs, without unsolicited suggestions for why-questions, following the answer-boundary rules above for why versus how questions."
 	}
 	return header + "\n" + strings.Join(lines, "\n")
 }
 
+func proposalContextOccupancyFact(card ActionProposal, en bool) string {
+	name := paramString(card.Params, "occupant_name")
+	withPos := false
+	if card.Params != nil {
+		withPos, _ = card.Params["with_positions"].(bool)
+	}
+	if en {
+		if name != "" {
+			s := fmt.Sprintf("at that time the account was occupied by %q; only one trader may run per account, so start did not take effect", name)
+			if withPos {
+				s += " (positions required handover review)"
+			}
+			return s
+		}
+		return "at that time the account was occupied by another occupant; only one trader may run per account, so start did not take effect"
+	}
+	if name != "" {
+		s := fmt.Sprintf("发生时点账户由「%s」占用，同一账户只能运行一名交易员，本次启动未生效", name)
+		if withPos {
+			s += "且存在持仓需交接核对"
+		}
+		return s
+	}
+	return "发生时点该账户已被其他占用方使用，同一账户只能运行一名交易员，本次启动未生效"
+}
+
 func safeProposalContextText(raw string, maxRunes int) string {
-	redacted := harness.ScanCredentials(raw).Redacted
-	truncated := truncateRunes(strings.TrimSpace(redacted), maxRunes)
-	// Re-scan after truncation: slicing a >64-hex run can otherwise create a
-	// fresh 64-hex boundary token that trips Accept's credential detector.
-	return harness.ScanCredentials(truncated).Redacted
+	s := strings.TrimSpace(raw)
+	for i := 0; i < 3; i++ {
+		s = truncateRunes(strings.TrimSpace(harness.ScanCredentials(s).Redacted), maxRunes)
+	}
+	s = harness.ScanCredentials(s).Redacted
+	if len([]rune(s)) > maxRunes {
+		s = truncateRunes(s, maxRunes)
+	}
+	return s
 }
 
 // ExecuteHarnessAssistantTool re-authorizes a stored Web NOFXi task and runs
@@ -235,6 +303,7 @@ func (a *Agent) ExecuteHarnessAssistantTool(ctx context.Context, req harness.Too
 		CanViewSensitiveSecrets: false,
 	})
 	callCtx = WithProposalChannel(callCtx, task.Channel)
+	callCtx = WithProposalTaskBinding(callCtx, task.ID, task.SessionGeneration)
 	if focus != nil {
 		callCtx = WithWorkspaceContext(callCtx, focus)
 	}
@@ -258,15 +327,74 @@ func (a *Agent) ExecuteHarnessAssistantTool(ctx context.Context, req harness.Too
 		Type:     "function",
 		Function: mcp.ToolCallFunction{Name: req.Name, Arguments: string(req.Params)},
 	}
-	payload := capAgentToolResult(a.handleToolCall(callCtx, task.UserID, SessionUserIDFromKey(task.UserID), lang, call), agenticMaxToolBytes)
+	raw := a.handleToolCall(callCtx, task.UserID, SessionUserIDFromKey(task.UserID), lang, call)
+	payload, ok := NormalizeBusinessToolResultForHarness(raw, agenticMaxToolBytes)
+	return harness.ToolResult{CallID: req.CallID, OK: ok, Payload: json.RawMessage(payload)}, nil
+}
+
+func isSafeToolCodeString(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == ':' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// NormalizeBusinessToolResultForHarness maps a tool's business JSON result to
+// the Harness ToolResult payload and OK flag. Business {"error":...} results map
+// to OK=false with credential-scrubbed safe fields so RoleAssistant's non-strict
+// loop feeds the safe reason back to the model without tripping credential scan.
+func NormalizeBusinessToolResultForHarness(raw string, maxBytes int) (string, bool) {
+	var biz map[string]any
+	if err := json.Unmarshal([]byte(raw), &biz); err == nil && store.HasBusinessErrorJSON(biz) {
+		errText := ""
+		switch v := biz["error"].(type) {
+		case string:
+			errText = v
+		default:
+			if b, mErr := json.Marshal(v); mErr == nil {
+				errText = string(b)
+			}
+		}
+		cleanErr := safeProposalContextText(errText, 240)
+		if cleanErr == "" {
+			cleanErr = "tool request rejected"
+		}
+		safe := map[string]any{"error": cleanErr}
+		for _, k := range []string{"code", "error_key"} {
+			if cs, ok := biz[k].(string); ok && isSafeToolCodeString(cs) {
+				safe["code"] = strings.TrimSpace(cs)
+				break
+			}
+		}
+		if sr, ok := biz["safe_reason"].(string); ok && strings.TrimSpace(sr) != "" {
+			safe["safe_reason"] = safeProposalContextText(sr, 240)
+		}
+		b, mErr := json.Marshal(safe)
+		if mErr == nil && !harness.ScanToolResultJSON(string(b)).Detected {
+			return string(b), false
+		}
+		fallback, _ := json.Marshal(map[string]string{"error": "tool request rejected", "code": "TOOL_REJECTED"})
+		return string(fallback), false
+	}
+	payload := raw
+	if maxBytes > 0 {
+		payload = capAgentToolResult(raw, maxBytes)
+	}
 	if !json.Valid([]byte(payload)) {
 		encoded, err := json.Marshal(map[string]string{"result": payload})
 		if err != nil {
-			return harness.ToolResult{}, err
+			return `{"error":"tool result encode failed"}`, false
 		}
 		payload = string(encoded)
 	}
-	return harness.ToolResult{CallID: req.CallID, OK: true, Payload: json.RawMessage(payload)}, nil
+	return payload, true
 }
 
 // IssueHarnessAssistantCredential re-authorizes a stored Web NOFXi task and

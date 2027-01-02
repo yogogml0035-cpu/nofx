@@ -34,10 +34,12 @@ import {
 } from './StopTraderDialog'
 import { summarizeHandoverOutcome } from './handoverDisplay'
 import { Plus, MessageCircle, RefreshCw } from 'lucide-react'
-import './ConfigPage.css'
+import { Button } from '@/components/ui/button'
+import { describeModelConfigError } from '../../lib/modelConfigErrors'
 import { confirmToast } from '../../lib/notify'
 import { toast } from 'sonner'
 import type { StartConfirmRequest, StartContextResponse } from '../../types'
+import './ConfigPage.css'
 
 interface AITradersPageProps {
   onTraderSelect?: (traderId: string) => void
@@ -50,6 +52,10 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [showEditModal, setShowEditModal] = useState(false)
   const [showModelModal, setShowModelModal] = useState(false)
+  const [modelSaveError, setModelSaveError] = useState<{
+    error: unknown
+    kind: 'save' | 'force'
+  } | null>(null)
   const [showExchangeModal, setShowExchangeModal] = useState(false)
   const [showTelegramModal, setShowTelegramModal] = useState(false)
   const [editingModel, setEditingModel] = useState<string | null>(null)
@@ -389,7 +395,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     setTogglingTraderIds(new Set(pendingTraderToggles.current))
 
     try {
-      const context = await api.getStartContext(traderId)
+      const context = await api.getStartContext(traderId, false)
       if (
         context &&
         (context.decisions_required || context.positions.length > 0)
@@ -448,6 +454,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
 
   const handleModelClick = (modelId: string) => {
     setEditingModel(modelId)
+    setModelSaveError(null)
     setShowModelModal(true)
   }
 
@@ -466,7 +473,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     allItems: T[] | undefined
     clearFields: (item: T) => T
     buildRequest: (items: T[]) => any
-    updateApi: (request: any) => Promise<void>
+    updateApi: (request: any) => Promise<unknown>
     refreshApi: () => Promise<T[]>
     setItems: (items: T[]) => void
     closeModal: () => void
@@ -546,6 +553,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     maxOutputTokens?: number,
     apiProtocol?: APIProtocol
   ) => {
+    setModelSaveError(null)
     try {
       const existingModel = allModels?.find((m) => m.id === modelId)
       let updatedModels
@@ -598,11 +606,13 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       const refreshedModels = await api.getModelConfigs()
       setAllModels(refreshedModels)
 
+      setModelSaveError(null)
       setShowModelModal(false)
       setEditingModel(null)
     } catch (error) {
       console.error('Failed to save model config:', error)
-      toast.error(t('saveConfigFailed', language))
+      toast.error(describeModelConfigError(error, language))
+      setModelSaveError({ error, kind: 'save' })
     }
   }
 
@@ -610,7 +620,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     if (isExchangeUsedByAnyTrader(exchangeId)) {
       const tradersUsing = getTradersUsingExchange(exchangeId)
       toast.error(
-        `${t('cannotDeleteExchangeInUse', language)}: ${tradersUsing.join(', ')}`
+        `${t('cannotDeleteExchangeInUse', language)}: ${tradersUsing.map((tr) => tr.trader_name).filter(Boolean).join(', ') || t('modelCapability.affectedGeneric', language)}`
       )
       return
     }
@@ -726,6 +736,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
 
   const handleAddModel = () => {
     setEditingModel(null)
+    setModelSaveError(null)
     setShowModelModal(true)
   }
 
@@ -753,17 +764,11 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           })
 
   return (
-    <div className="config-page traders-workbench">
-      <header className="config-page-heading">
-        <div>
-          <span className="config-eyebrow">
-            {t('tradersWorkbench.eyebrow', language)}
-          </span>
-          <h1>{t('tradersWorkbench.title', language)}</h1>
-          <p>{t('tradersWorkbench.subtitle', language)}</p>
-        </div>
+    <div className="traders-workbench bg-background px-4 pb-12 pt-6 text-foreground sm:px-8">
+      <header className="mx-auto mb-5 max-w-[1600px]">
+        <h1 className="text-xl font-semibold text-foreground">{t('tradersWorkbench.title', language)}</h1>
       </header>
-      <div className="config-content">
+      <div className="mx-auto max-w-[1600px]">
         {stopFlow.pendingOps.length > 0 ? (
           <div className="mb-3">
             <PendingStopBanner
@@ -793,23 +798,24 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           onAddModel={handleAddModel}
           onAddExchange={handleAddExchange}
         />
-        <div className="config-content-heading">
+        <div className="mb-4 mt-5 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2>{t('tradersWorkbench.yourTraders', language)}</h2>
-            <p>{t('tradersWorkbench.yourTradersHint', language)}</p>
+            <h2 className="text-base font-semibold text-foreground">{t('tradersWorkbench.yourTraders', language)}</h2>
           </div>
-          <div className="flex items-center gap-2">
-            <button
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={() => setShowTelegramModal(true)}
-              className="config-refresh"
             >
               <MessageCircle size={14} />{' '}
               {t('tradersWorkbench.telegram', language)}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="config-refresh"
+              variant="outline"
+              size="sm"
               disabled={isExchangeAccountStatesLoading}
               onClick={handleRefresh}
             >
@@ -817,12 +823,12 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               {isExchangeAccountStatesLoading
                 ? t('tradersWorkbench.refreshing', language)
                 : t('tradersWorkbench.refresh', language)}
-            </button>
+            </Button>
           </div>
         </div>
 
         {traders?.some((trader) => strategyHints.has(trader.trader_id)) && (
-          <div className="mb-3 rounded-lg border border-nofx-gold/25 bg-nofx-gold/5 px-4 py-3">
+          <div className="mb-3 rounded-lg border border-border bg-card px-4 py-3 text-card-foreground">
             {traders
               .filter((trader) => strategyHints.has(trader.trader_id))
               .map((trader) => {
@@ -852,9 +858,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
             exchanges: configuredExchanges.length,
           })}
           action={
-            <button
+            <Button
               type="button"
-              className="config-primary"
               onClick={() => setShowCreateModal(true)}
               disabled={
                 configuredModels.length === 0 ||
@@ -862,7 +867,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               }
             >
               <Plus size={14} /> {t('createTrader', language)}
-            </button>
+            </Button>
           }
           visibleTraderAddresses={visibleTraderAddresses}
           copiedId={copiedId}
@@ -917,10 +922,12 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           onSave={handleSaveModelConfig}
           onDelete={handleDeleteModelConfig}
           onClose={() => {
+            setModelSaveError(null)
             setShowModelModal(false)
             setEditingModel(null)
           }}
           language={language}
+          serverError={modelSaveError}
         />
       )}
 

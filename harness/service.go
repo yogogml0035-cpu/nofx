@@ -481,12 +481,43 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
 		Payload: mustJSON(map[string]any{
 			"call_id": req.CallID, "name": req.Name, "args": string(req.Params),
-			"state": string(ToolCallCompleted), "ok": result.OK,
+			"state": harnessToolResultEventState(result), "ok": result.OK,
 			"result":      capToolResult(string(result.Payload), maxToolResultBytes),
 			"duration_ms": time.Since(started).Milliseconds(),
 		}),
 	})
 	return result, false, nil
+}
+
+// harnessToolResultEventState maps transport/business outcome to S2 tool state
+// without importing store (store depends on harness for credential scanning).
+func harnessToolResultEventState(result ToolResult) string {
+	if !result.OK || strings.TrimSpace(result.Error) != "" {
+		return "failed"
+	}
+	trimmed := strings.TrimSpace(string(result.Payload))
+	if trimmed == "" || trimmed[0] != '{' {
+		return "completed"
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil || m == nil {
+		return "completed"
+	}
+	if raw, exists := m["error"]; exists && raw != nil {
+		switch v := raw.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return "failed"
+			}
+		case bool:
+			if v {
+				return "failed"
+			}
+		default:
+			return "failed"
+		}
+	}
+	return "completed"
 }
 
 // RunStep executes one bounded model step with a durable dispatch marker.
@@ -633,7 +664,8 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		}
 
 		classified := ClassifyCallError(callErr)
-		canRetry := !req.skipModelBudget && classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
+		canRetry := !req.skipModelBudget && classified != nil && !classified.Accepted && !classified.Unknown &&
+			!isUpstreamModelRejection(callErr) && step.Attempts < s.maxStepAttempts
 		if canRetry {
 			status, stopErr := s.retryForbidden(ctx, task)
 			if stopErr != nil {
@@ -826,7 +858,18 @@ func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
 	if resp == nil {
 		return CredentialScan{}
 	}
-	data, err := json.Marshal(resp)
+	clone := *resp
+	ids := make([]string, len(resp.ToolCalls))
+	if len(resp.ToolCalls) > 0 {
+		// Tool-call IDs are opaque correlation keys, not model prose: bare 64-hex provider
+		// IDs are allowed while sk-/labelled credentials in IDs are still rejected below.
+		clone.ToolCalls = append([]mcp.ToolCall(nil), resp.ToolCalls...)
+		for i, tc := range resp.ToolCalls {
+			ids[i] = tc.ID
+			clone.ToolCalls[i].ID = ""
+		}
+	}
+	data, err := json.Marshal(clone)
 	if err != nil {
 		return CredentialScan{}
 	}
@@ -860,6 +903,17 @@ func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
 		}
 	}
 	walk(decoded)
+	for _, id := range ids {
+		if s := scanPlainCredentials(id, false); s.Detected {
+			scan.Detected = true
+			for _, kind := range s.Kinds {
+				if !seen[kind] {
+					seen[kind] = true
+					scan.Kinds = append(scan.Kinds, kind)
+				}
+			}
+		}
+	}
 	return scan
 }
 
@@ -869,6 +923,9 @@ func redactErrorText(err error) string {
 	}
 	if scan := ScanCredentials(err.Error()); scan.Detected {
 		return credentialDetectedMarker
+	}
+	if code, ok := safeModelErrorCode(err); ok {
+		return code
 	}
 	return err.Error()
 }

@@ -5,6 +5,7 @@ import { httpClient } from '../httpClient'
 vi.mock('../httpClient', () => ({
   httpClient: {
     get: vi.fn(),
+    request: vi.fn(),
   },
 }))
 
@@ -61,6 +62,54 @@ describe('data API market reference detail', () => {
     await expect(dataApi.getMarketReference('gainers')).rejects.toThrow(
       'Failed to fetch market reference'
     )
+  })
+})
+
+describe('data API strict trader_id contract', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('passes full trader_id in query string for status, account and positions', async () => {
+    vi.mocked(httpClient.request).mockResolvedValue({
+      success: true,
+      data: { trader_id: 'full-trader-id-1' },
+    } as never)
+
+    await dataApi.getStatus('full-trader-id-1', true)
+    await dataApi.getAccount('full-trader-id-1', true)
+    await dataApi.getPositions('full-trader-id-1', true)
+
+    expect(httpClient.request).toHaveBeenNthCalledWith(
+      1,
+      '/api/status?trader_id=full-trader-id-1',
+      { silent: true }
+    )
+    expect(httpClient.request).toHaveBeenNthCalledWith(
+      2,
+      '/api/account?trader_id=full-trader-id-1',
+      { silent: true }
+    )
+    expect(httpClient.request).toHaveBeenNthCalledWith(
+      3,
+      '/api/positions?trader_id=full-trader-id-1',
+      { silent: true }
+    )
+  })
+
+  it('refuses to issue requests without a non-empty trader_id so backend cannot fall back', async () => {
+    await expect(dataApi.getStatus()).rejects.toThrow('trader_id is required')
+    await expect(dataApi.getStatus('')).rejects.toThrow('trader_id is required')
+    await expect(dataApi.getPositions()).rejects.toThrow('trader_id is required')
+    await expect(dataApi.getPositions('')).rejects.toThrow('trader_id is required')
+    await expect(dataApi.getAccount()).rejects.toThrow('trader_id is required')
+    await expect(dataApi.getAccount('')).rejects.toThrow('trader_id is required')
+    await expect(dataApi.getDecisions('')).rejects.toThrow('trader_id is required')
+    await expect(dataApi.getLatestDecisions()).rejects.toThrow(
+      'trader_id is required'
+    )
+    expect(httpClient.request).not.toHaveBeenCalled()
+    expect(httpClient.get).not.toHaveBeenCalled()
   })
 })
 

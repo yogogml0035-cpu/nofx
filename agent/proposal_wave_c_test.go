@@ -149,20 +149,24 @@ func TestWaveC_ProposalCopyLocalizationAndAffectedRuntimeFields(t *testing.T) {
 
 	pEn := oneProposalLang(t, env, "en", "manage_strategy",
 		`{"action":"update","strategy_id":"strat-single-run","config":{"risk_control":{"btc_eth_max_leverage":8}}}`)
-	joined := strings.Join(pEn.Warnings, " ")
+	joined := t08WarningsText(pEn.Warnings, "en")
 	assert.NotContains(t, strings.ToLower(joined), "next cycle")
 	assert.Contains(t, strings.ToLower(joined), "next explicit start")
-	assert.NotContains(t, pEn.DataReliability, "本地", "en proposal DataReliability must be localized")
+	assert.NotContains(t, joined, "Local saved config", "no generic local-config reliability text in warnings")
+	for _, w := range pEn.Warnings {
+		assert.NotEmpty(t, w.Code)
+	}
 	require.Len(t, pEn.AffectedTraders, 1)
 	assert.Equal(t, store.TraderDesiredRunning, pEn.AffectedTraders[0].DesiredState)
 	assert.Equal(t, store.TraderRuntimeRunning, pEn.AffectedTraders[0].RuntimeStatus)
 
 	stopEn := oneProposalLang(t, env, "en", "manage_trader", `{"action":"stop","trader_id":"trader-a-running"}`)
-	assert.NotContains(t, strings.ToLower(stopEn.DataReliability), "ticket 13")
-	assert.NotContains(t, stopEn.DataReliability, "停止说明")
+	stopEnWarn := t08WarningsText(stopEn.Warnings, "en")
+	assert.NotContains(t, strings.ToLower(stopEnWarn), "ticket 13")
+	assert.Contains(t, stopEnWarn, "cannot be recalled")
 
 	stopZh := oneProposalLang(t, env, "zh", "manage_trader", `{"action":"stop","trader_id":"trader-a-running"}`)
-	assert.NotContains(t, strings.ToLower(stopZh.DataReliability), "ticket 13")
+	assert.NotContains(t, strings.ToLower(t08WarningsText(stopZh.Warnings, "zh")), "ticket 13")
 }
 
 func oneProposalLang(t *testing.T, env *proposalTestEnv, lang, toolName, argsJSON string) ActionProposal {

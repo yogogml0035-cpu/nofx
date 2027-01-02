@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -790,6 +791,24 @@ func classifyModelCallError(callErr, wallErr error) string {
 		return "wall_timeout"
 	}
 	if callErr == nil {
+		return "model_error"
+	}
+	var upstreamErr *mcp.UpstreamError
+	if errors.As(callErr, &upstreamErr) {
+		switch {
+		case upstreamErr.StatusCode == 429:
+			return "rate_limit"
+		case upstreamErr.StatusCode >= 500:
+			return "upstream_5xx"
+		default:
+			return "model_error"
+		}
+	}
+	var transportErr *mcp.TransportError
+	if errors.As(callErr, &transportErr) {
+		if transportErr.Code == mcp.CodeModelUpstreamTimeout {
+			return "upstream_timeout"
+		}
 		return "model_error"
 	}
 	lower := strings.ToLower(callErr.Error())

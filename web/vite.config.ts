@@ -6,6 +6,11 @@ const devPort = Number(process.env.VITE_DEV_PORT) || 3000
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      '@': new URL('./src', import.meta.url).pathname,
+    },
+  },
   server: {
     host: '0.0.0.0',
     port: devPort,

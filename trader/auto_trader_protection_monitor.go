@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"nofx/canonical"
 	"nofx/logger"
 	"nofx/store"
 	"nofx/trader/gate"
@@ -361,6 +362,7 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 	var readErrors []string
 	var warningMessages []string
 	var criticalMessages []string
+	alertReasons := []types.ProtectionIssue{}
 	incidentTriggered := false
 
 	for _, pos := range positions {
@@ -384,6 +386,7 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 		protection, err := manager.PositionProtection(symbol, side)
 		if err != nil {
 			reason := fmt.Sprintf("status unavailable: %v", err)
+			alertReasons = append(alertReasons, protectionReadFailedReason(symbol, side))
 			at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 				Status:        types.ProtectionStatusUnreadable,
 				CoverageValid: false,
@@ -414,7 +417,7 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 				Reason:            "",
 				CapturedAtMs:      nowMs,
 				StaleAfterMs:      staleAfterMs,
-			})
+			}.withProtection(protection))
 
 		case types.ProtectionStatusSLOnly:
 			at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
@@ -429,15 +432,17 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 				Reason:            protection.Reason,
 				CapturedAtMs:      nowMs,
 				StaleAfterMs:      staleAfterMs,
-			})
+			}.withProtection(protection))
 			msg := fmt.Sprintf("%s %s missing take profit (stop loss active at %v)", strings.ToUpper(side), symbol, protection.StopLoss)
 			warningMessages = append(warningMessages, msg)
 			at.logWarnf("⚠️ [%s] Protection monitor warning: %s", at.name, msg)
+			alertReasons = append(alertReasons, protectionPositionAlertReasons(symbol, side, protection, status)...)
 
 		case types.ProtectionStatusTPOnly, types.ProtectionStatusMissing:
 			second, secondErr := manager.PositionProtection(symbol, side)
 			if secondErr != nil {
 				reason := fmt.Sprintf("second protection read failed: %v", secondErr)
+				alertReasons = append(alertReasons, protectionReadFailedReason(symbol, side))
 				at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 					Status:        types.ProtectionStatusUnreadable,
 					CoverageValid: false,
@@ -453,6 +458,7 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 				secondStatus = types.EvaluateProtectionStatus(second.StopLoss > 0, second.TakeProfit > 0)
 			}
 			if secondStatus == types.ProtectionStatusUnreadable || secondStatus == types.ProtectionStatusNotCaptured {
+				alertReasons = append(alertReasons, protectionReadFailedReason(symbol, side))
 				reason := second.Reason
 				if reason == "" {
 					reason = fmt.Sprintf("second protection read returned %s", secondStatus)
@@ -482,9 +488,10 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 					Reason:            second.Reason,
 					CapturedAtMs:      nowMs,
 					StaleAfterMs:      staleAfterMs,
-				})
+				}.withProtection(second))
 				if secondStatus == types.ProtectionStatusSLOnly {
 					warningMessages = append(warningMessages, fmt.Sprintf("%s %s missing take profit (stop loss active at %v)", strings.ToUpper(side), symbol, second.StopLoss))
+					alertReasons = append(alertReasons, protectionPositionAlertReasons(symbol, side, second, secondStatus)...)
 				}
 				continue
 			}
@@ -526,28 +533,31 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 				incidentTriggered = true
 				msg := fmt.Sprintf("%s %s lost stop loss and emergency close FAILED: %v", strings.ToUpper(side), symbol, closeErr)
 				criticalMessages = append(criticalMessages, msg)
+				alertReasons = append(alertReasons, positionCodeReason("emergency_close_failed", symbol, side))
 				at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 					Status:        secondStatus,
 					CoverageValid: false,
 					Reason:        msg,
 					CapturedAtMs:  nowMs,
 					StaleAfterMs:  staleAfterMs,
-				})
+				}.withProtection(second))
 			} else {
 				incidentTriggered = true
 				at.ClearPeakPnLCache(symbol, side)
 				delete(ownKeys, posKey)
 				criticalMessages = append(criticalMessages, fmt.Sprintf("%s %s lost stop loss and was emergency-closed", strings.ToUpper(side), symbol))
+				alertReasons = append(alertReasons, positionCodeReason("stop_loss_emergency_closed", symbol, side))
 			}
 
 		default:
+			alertReasons = append(alertReasons, protectionReadFailedReason(symbol, side))
 			at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 				Status:        types.ProtectionStatusUnreadable,
 				CoverageValid: false,
 				Reason:        protection.Reason,
 				CapturedAtMs:  nowMs,
 				StaleAfterMs:  staleAfterMs,
-			})
+			}.withProtection(protection))
 			readErrors = append(readErrors, fmt.Sprintf("%s %s: unexpected status %q", strings.ToUpper(side), symbol, status))
 		}
 	}
@@ -557,46 +567,48 @@ func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.Prot
 	at.protectionMonitorMu.Lock()
 	h := at.protectionMonitorHealth
 	h.ReconcileIntervalMs = at.reconcileInterval().Milliseconds()
+	h.PositionSnapshotAtMs = nowMs
 	if incidentTriggered && len(criticalMessages) > 0 {
 		at.monitorIncidentOpenBlock = strings.Join(criticalMessages, "; ")
 	}
 	if len(readErrors) > 0 {
 		h.ConsecutiveReadErrors++
 		h.LastReconcileError = strings.Join(readErrors, "; ")
-		h.State = "degraded"
-		h.AlertLevel = "critical"
-		h.AlertMessage = h.LastReconcileError
 		at.monitorOpenBlockReason = "protection unreadable: " + h.LastReconcileError
 	} else {
 		h.ConsecutiveReadErrors = 0
 		h.LastReconcileAtMs = nowMs
 		h.LastReconcileError = ""
 		at.monitorOpenBlockReason = ""
-		switch {
-		case len(criticalMessages) > 0 || at.monitorIncidentOpenBlock != "":
+	}
+	if hasWS && h.WSState != "connected" {
+		alertReasons = append(alertReasons, types.ProtectionIssue{Code: "push_disconnected", Params: map[string]string{}})
+	}
+	h.AlertReasons = dedupProtectionIssues(alertReasons)
+	messages := append([]string{}, criticalMessages...)
+	messages = append(messages, readErrors...)
+	messages = append(messages, warningMessages...)
+	if len(criticalMessages) == 0 && at.monitorIncidentOpenBlock != "" {
+		messages = append(messages, at.monitorIncidentOpenBlock)
+	}
+	h.AlertMessage = strings.Join(dedupNonEmptyStrings(messages), "; ")
+	switch {
+	case len(criticalMessages) > 0 || at.monitorIncidentOpenBlock != "" || len(readErrors) > 0:
+		h.State = "degraded"
+		h.AlertLevel = "critical"
+	case len(warningMessages) > 0:
+		h.AlertLevel = "warning"
+		if hasWS && h.WSState != "connected" {
 			h.State = "degraded"
-			h.AlertLevel = "critical"
-			if len(criticalMessages) > 0 {
-				h.AlertMessage = strings.Join(criticalMessages, "; ")
-			} else {
-				h.AlertMessage = at.monitorIncidentOpenBlock
-			}
-		case len(warningMessages) > 0:
-			h.AlertLevel = "warning"
-			h.AlertMessage = strings.Join(warningMessages, "; ")
-			if hasWS && h.WSState != "connected" {
-				h.State = "degraded"
-			} else {
-				h.State = "running"
-			}
-		default:
-			h.AlertLevel = ""
-			h.AlertMessage = ""
-			if hasWS && h.WSState != "connected" {
-				h.State = "degraded"
-			} else {
-				h.State = "running"
-			}
+		} else {
+			h.State = "running"
+		}
+	default:
+		h.AlertLevel = ""
+		if hasWS && h.WSState != "connected" {
+			h.State = "degraded"
+		} else {
+			h.State = "running"
 		}
 	}
 	if incidentTriggered {
@@ -628,7 +640,9 @@ func (at *AutoTrader) recordProtectionReadFailure(msg string) {
 	at.protectionMonitorMu.Lock()
 	h := at.protectionMonitorHealth
 	h.ConsecutiveReadErrors++
+	h.PositionSnapshotAtMs = 0
 	h.LastReconcileError = msg
+	h.AlertReasons = []types.ProtectionIssue{{Code: "position_read_failed", Params: map[string]string{}}}
 	h.State = "degraded"
 	h.AlertLevel = "critical"
 	h.AlertMessage = msg
@@ -645,6 +659,70 @@ func (at *AutoTrader) recordProtectionReadFailure(msg string) {
 	if notify {
 		at.notifyHighPriorityDecisionEvent("protection_unreadable")
 	}
+}
+
+func positionCodeReason(code, symbol, side string) types.ProtectionIssue {
+	return types.ProtectionIssue{
+		Code: code,
+		Params: map[string]string{
+			"symbol": canonical.Symbol(symbol),
+			"side":   strings.ToLower(strings.TrimSpace(side)),
+		},
+	}
+}
+
+func protectionReadFailedReason(symbol, side string) types.ProtectionIssue {
+	return positionCodeReason("protection_read_failed", symbol, side)
+}
+
+func protectionPositionAlertReasons(symbol, side string, p types.PositionProtection, status types.ProtectionStatus) []types.ProtectionIssue {
+	out := make([]types.ProtectionIssue, 0, len(p.Issues))
+	for _, iss := range p.Issues {
+		params := make(map[string]string, len(iss.Params)+2)
+		for k, v := range iss.Params {
+			params[k] = v
+		}
+		params["symbol"] = canonical.Symbol(symbol)
+		params["side"] = strings.ToLower(strings.TrimSpace(side))
+		out = append(out, types.ProtectionIssue{Code: iss.Code, Params: params})
+	}
+	if len(out) == 0 && status == types.ProtectionStatusSLOnly {
+		r := positionCodeReason("missing", symbol, side)
+		r.Params["kind"] = "take_profit"
+		out = append(out, r)
+	}
+	return out
+}
+
+func dedupProtectionIssues(in []types.ProtectionIssue) []types.ProtectionIssue {
+	out := make([]types.ProtectionIssue, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, iss := range in {
+		params := iss.Params
+		if params == nil {
+			params = map[string]string{}
+		}
+		key := iss.Code + "\x1f" + params["kind"] + "\x1f" + params["symbol"] + "\x1f" + params["side"] + "\x1f" + params["reason"]
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, types.ProtectionIssue{Code: iss.Code, Params: params})
+	}
+	return out
+}
+
+func dedupNonEmptyStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 // emergencyClosePositionWith closes one own position through the given adapter.
@@ -686,7 +764,7 @@ func (at *AutoTrader) StartStopKeeper(adapter Trader, stop <-chan struct{}) {
 
 // StartStopKeeperWithDone is StartStopKeeper with a channel closed when the
 // keeper goroutine exits, so a removal can wait for its last pass.
-func (at *AutoTrader) StartStopKeeperWithDone(adapter Trader, stop <-chan struct{}, done chan struct{}) {
+func (at *AutoTrader) StartStopKeeperWithDone(adapter Trader, stop <-chan struct{}, done chan struct{}, onCheck ...func(error)) {
 	if at == nil || adapter == nil || stop == nil {
 		return
 	}
@@ -707,12 +785,21 @@ func (at *AutoTrader) StartStopKeeperWithDone(adapter Trader, stop <-chan struct
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	syncOnce := func() {
-		if !hasSync || at.store == nil {
-			return
+	runPass := func() {
+		var checkErr error
+		if hasSync && at.store != nil {
+			if err := syncer.SyncOrdersFromGate(at.id, at.exchangeID, at.exchange, at.store); err != nil {
+				at.logWarnf("⚠️ [%s] Stopped-trader order sync failed: %v", at.name, err)
+				checkErr = err
+			}
 		}
-		if err := syncer.SyncOrdersFromGate(at.id, at.exchangeID, at.exchange, at.store); err != nil {
-			at.logWarnf("⚠️ [%s] Stopped-trader order sync failed: %v", at.name, err)
+		if hasManager && at.store != nil {
+			if at.reconcileProtectionOnce(adapter, manager, false) == nil && checkErr == nil {
+				checkErr = errors.New("keeper position read failed")
+			}
+		}
+		if len(onCheck) > 0 && onCheck[0] != nil {
+			onCheck[0](checkErr)
 		}
 	}
 	at.monitorWg.Add(1)
@@ -723,10 +810,7 @@ func (at *AutoTrader) StartStopKeeperWithDone(adapter Trader, stop <-chan struct
 		}
 		// One immediate pass so a fill that happened before the stop is not
 		// left for the first tick.
-		syncOnce()
-		if hasManager && at.store != nil {
-			at.reconcileProtectionOnce(adapter, manager, false)
-		}
+		runPass()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -735,10 +819,7 @@ func (at *AutoTrader) StartStopKeeperWithDone(adapter Trader, stop <-chan struct
 				logger.Infof("⏹ [%s] Stopped post-stop protection keeper", at.name)
 				return
 			case <-ticker.C:
-				if hasManager && at.store != nil {
-					at.reconcileProtectionOnce(adapter, manager, false)
-				}
-				syncOnce()
+				runPass()
 			}
 		}
 	}()

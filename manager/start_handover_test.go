@@ -18,7 +18,7 @@ func handoverEnvTrader(t *testing.T) (*authorityEnv, *TraderManager, *store.Trad
 	env := newAuthorityEnv(t)
 	ex := env.addExchange("key-handover", 58000903, "gate")
 	env.addTrader("trader-handover", ex.ID, false)
-	tm := NewTraderManager()
+	tm := newStoppedOnCleanupManager(t)
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	return env, tm, mustTrader(t, env, "trader-handover")
 }

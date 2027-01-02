@@ -11,26 +11,27 @@ export function ModelStepIndicator({
   labels,
 }: ModelStepIndicatorProps) {
   return (
-    <div className="flex items-center justify-center gap-2 mb-6">
+    <div className="mb-4 flex items-center justify-center gap-2">
       {labels.map((label, index) => (
         <React.Fragment key={index}>
           <div className="flex items-center gap-2">
             <div
-              className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all ${
+              aria-current={index === currentStep ? 'step' : undefined}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
                 index < currentStep
-                  ? 'bg-nofx-success text-white'
+                  ? 'bg-primary text-primary-foreground'
                   : index === currentStep
-                    ? 'bg-nofx-gold text-white'
-                    : 'bg-nofx-bg-deeper text-nofx-text-muted'
+                    ? 'bg-primary text-primary-foreground ring-2 ring-ring/30'
+                    : 'bg-muted text-muted-foreground'
               }`}
             >
               {index < currentStep ? <Check className="w-4 h-4" /> : index + 1}
             </div>
             <span
-              className={`text-xs font-medium hidden sm:block ${
+              className={`text-xs font-medium ${
                 index === currentStep
-                  ? 'text-nofx-text'
-                  : 'text-nofx-text-muted'
+                  ? 'font-semibold text-foreground'
+                  : 'text-muted-foreground'
               }`}
             >
               {label}
@@ -38,8 +39,8 @@ export function ModelStepIndicator({
           </div>
           {index < labels.length - 1 && (
             <div
-              className={`w-8 h-0.5 mx-1 ${
-                index < currentStep ? 'bg-nofx-success' : 'bg-nofx-bg-deeper'
+              className={`mx-1 h-0.5 w-5 ${
+                index < currentStep ? 'bg-primary' : 'bg-border'
               }`}
             />
           )}

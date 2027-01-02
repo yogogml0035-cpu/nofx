@@ -34,9 +34,7 @@ func TestStaleRevokeDoesNotReleaseTheNewerGrant(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	t.Setenv("NOFX_EXECUTION_VOLUME", dir)
-	t.Setenv("NOFX_DEPLOYMENT_ID", "main")
-	require.NoError(t, accountlock.InitVolume(dir, "vol-test", "main", "peer"))
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", dir)
 
 	st, err := store.New(filepath.Join(t.TempDir(), "stale.db"))
 	require.NoError(t, err)

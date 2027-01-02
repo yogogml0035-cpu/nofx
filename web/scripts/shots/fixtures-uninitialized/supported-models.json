@@ -1,0 +1,29 @@
+[
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "provider": "openai",
+    "defaultModel": "gpt-5.1",
+    "default_api_protocol": "openai_responses",
+    "contextWindow": 1000000,
+    "maxOutputTokens": 65536
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "provider": "deepseek",
+    "defaultModel": "deepseek-chat",
+    "default_api_protocol": "openai_chat_completions",
+    "contextWindow": 1000000,
+    "maxOutputTokens": 65536
+  },
+  {
+    "id": "claude",
+    "name": "Claude",
+    "provider": "claude",
+    "defaultModel": "claude-opus-4-6",
+    "default_api_protocol": "anthropic_messages",
+    "contextWindow": 200000,
+    "maxOutputTokens": 32000
+  }
+]

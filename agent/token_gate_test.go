@@ -15,6 +15,7 @@ import (
 	"nofx/manager"
 	"nofx/mcp"
 	"nofx/store"
+	"nofx/trader"
 	"nofx/trader/gate/gatefake"
 )
 
@@ -41,6 +42,39 @@ func adoptAgentTrader(t *testing.T, st *store.Store, traderID string) {
 	require.NoError(t, err)
 	require.NoError(t, st.Trader().MarkStartedAdopted(row.UserID, traderID,
 		store.RunStrategyRef{ID: row.StrategyID, Version: snapshot.Version}))
+}
+
+func drainAgentTraderManager(tm *manager.TraderManager, known ...*trader.AutoTrader) {
+	tm.StopAll()
+	seen := make(map[*trader.AutoTrader]bool)
+	stop := func(at *trader.AutoTrader) {
+		if at != nil && !seen[at] {
+			seen[at] = true
+			at.Stop()
+		}
+	}
+	for _, at := range tm.GetAllTraders() {
+		stop(at)
+	}
+	for _, at := range known {
+		stop(at)
+	}
+}
+
+func revokeAgentTraderAuthorities(tm *manager.TraderManager, extraIDs ...string) {
+	seen := make(map[string]bool)
+	revoke := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			_ = tm.RevokeExecution(id, "test_cleanup")
+		}
+	}
+	for _, id := range tm.GetTraderIDs() {
+		revoke(id)
+	}
+	for _, id := range extraIDs {
+		revoke(id)
+	}
 }
 
 func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool) (*Agent, *store.Store) {
@@ -87,7 +121,16 @@ func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool)
 		InitialBalance: 100, ScanIntervalMinutes: 3,
 	}))
 
-	return New(manager.NewTraderManager(), st, DefaultConfig(), slog.Default()), st
+	tm := manager.NewTraderManager()
+	a := New(tm, st, DefaultConfig(), slog.Default())
+	// Registered after st.Close so LIFO drains loops, keepers and reload work
+	// before the store closes and t.TempDir removes the database directory.
+	t.Cleanup(func() {
+		a.modelReloadWg.Wait()
+		drainAgentTraderManager(tm)
+		revokeAgentTraderAuthorities(tm, "trader-1")
+	})
+	return a, st
 }
 
 func TestAgentStartTraderReusesTokenGate(t *testing.T) {
@@ -246,6 +289,8 @@ func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
 	adoptAgentTrader(t, st, "trader-1")
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	waitAgentTraderRunning(t, a, "trader-1")
+	startedInstance, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
 
 	// Stop joins the loop and its monitors, but the restore goroutine writes the
 	// run-exited revoke only after Run returns. Under a loaded -race run that
@@ -254,6 +299,8 @@ func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
 	// restarted the trader under a new instance and epoch, so the current one
 	// is resolved at cleanup time.
 	t.Cleanup(func() {
+		a.modelReloadWg.Wait()
+		drainAgentTraderManager(a.traderManager, startedInstance)
 		instance, err := a.traderManager.GetTrader("trader-1")
 		if err != nil {
 			return
@@ -285,9 +332,13 @@ func TestAgentUpdateTraderScanIntervalDoesNotBypassLoadGate(t *testing.T) {
 	require.Equal(t, false, traderPayload["is_running"], "Agent must report the persisted stopped state: %s", result)
 	require.Equal(t, true, res.Result["start_blocked"], "%+v", res.Result)
 	require.Contains(t, res.Result["last_stop_reason"], store.TraderStopReasonTokenGate, "%+v", res.Result)
-	warning, ok := res.Result["warning"].(string)
-	require.True(t, ok, "%+v", res.Result)
-	require.Contains(t, res.Warnings, warning, "%+v", res)
+	foundBlockedWarning := false
+	for _, w := range res.Warnings {
+		if w.Code == "trader_update_start_blocked" {
+			foundBlockedWarning = true
+		}
+	}
+	require.True(t, foundBlockedWarning, "start-blocked update must report structured warning code: %+v", res.Warnings)
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
@@ -743,15 +794,22 @@ func TestAgentForceWriteFailureReportsStoppedTraders(t *testing.T) {
 		`CREATE TRIGGER fail_ai_model_update BEFORE UPDATE ON ai_models BEGIN SELECT RAISE(ABORT, 'injected model write failure'); END;`).Error)
 
 	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":12000,"force":true}`)
+	require.NotContains(t, result, "injected model write failure")
+	require.NotContains(t, result, "desired_state")
+	require.NotContains(t, result, "runtime_status")
 	var payload struct {
 		Code           string `json:"code"`
 		StoppedTraders int    `json:"stopped_traders"`
-		Warning        string `json:"warning"`
+		Warning        struct {
+			Code   string         `json:"code"`
+			Params map[string]int `json:"params"`
+		} `json:"warning"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
 	require.Equal(t, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS", payload.Code)
 	require.Equal(t, 1, payload.StoppedTraders)
-	require.NotEmpty(t, payload.Warning)
+	require.Equal(t, "MODEL_FORCED_STOP_WRITE_FAILED", payload.Warning.Code)
+	require.Equal(t, 1, payload.Warning.Params["stopped_traders"])
 
 	model, err := st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)

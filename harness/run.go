@@ -576,6 +576,9 @@ func redactReason(err error) string {
 	if scan := ScanCredentials(err.Error()); scan.Detected {
 		return credentialDetectedMarker
 	}
+	if code, ok := safeModelErrorCode(err); ok {
+		return code
+	}
 	return err.Error()
 }
 

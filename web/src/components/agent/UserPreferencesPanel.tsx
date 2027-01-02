@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { httpClient, ApiError } from '../../lib/httpClient'
 
 interface Preference {
@@ -18,6 +18,7 @@ export function UserPreferencesPanel({ token, language }: Props) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const composingRef = useRef(false)
 
   const loadPreferences = async () => {
     if (!token) {
@@ -110,13 +111,13 @@ export function UserPreferencesPanel({ token, language }: Props) {
   return (
     <div
       id="agent-preferences-panel"
-      className="rounded-xl border border-[var(--line)] bg-white p-2.5"
+      className="flex flex-col bg-transparent text-xs text-foreground"
     >
       <div className="mb-2">
-        <div className="text-xs font-semibold text-nofx-text">
+        <div className="text-xs font-semibold text-foreground">
           {language === 'zh' ? '长期偏好' : 'Persistent Preferences'}
         </div>
-        <div className="mt-1 text-[11px] leading-relaxed text-nofx-text-muted">
+        <div className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
           {language === 'zh'
             ? '把长期偏好固定下来，比如“默认用中文回答”或“优先关注 BTC 和 ETH”。'
             : 'Pin durable preferences the agent should keep in mind, like answering in Chinese or focusing on BTC and ETH.'}
@@ -128,38 +129,61 @@ export function UserPreferencesPanel({ token, language }: Props) {
           data-agent-preferences-input="true"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false
+          }}
+          onBlur={() => {
+            composingRef.current = false
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') void addPreference()
+            const imeActive =
+              composingRef.current ||
+              e.nativeEvent.isComposing ||
+              e.keyCode === 229 ||
+              e.nativeEvent.keyCode === 229
+            if (e.key === 'Enter' && !imeActive) {
+              e.preventDefault()
+              void addPreference()
+            }
           }}
           placeholder={
             language === 'zh'
               ? '例如：默认用中文回答，优先关注 BTC、ETH'
               : 'Example: Answer in Chinese and focus on BTC, ETH'
           }
-          className="min-w-0 flex-1 rounded-lg border border-[var(--line)] bg-white px-2.5 py-2 text-xs text-nofx-text outline-none focus:border-[#91acf2]"
+          aria-label={language === 'zh' ? '新增长期偏好' : 'New persistent preference'}
+          className="min-w-0 flex-1 rounded-lg border border-border bg-card px-2.5 py-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
         <button
+          type="button"
           onClick={() => void addPreference()}
           disabled={!canAdd}
           className={`rounded-lg px-2.5 text-xs transition ${
             canAdd
-              ? 'bg-nofx-gold text-white hover:bg-[#204bc4]'
-              : 'border border-[var(--line)] bg-nofx-bg-deeper text-nofx-text-muted'
+              ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+              : 'border border-border bg-muted text-muted-foreground'
           } ${canAdd ? 'cursor-pointer' : 'cursor-default'}`}
         >
           {language === 'zh' ? '添加' : 'Add'}
         </button>
       </div>
 
-      {error && <div className="mb-2 text-[11px] text-[#d6433a]">{error}</div>}
+      {error && (
+        <div role="alert" className="mb-2 text-[11px] text-foreground">
+          {error}
+        </div>
+      )}
 
       <div className="flex flex-col gap-1.5">
         {loading ? (
-          <div className="text-[11px] text-nofx-text-muted">
+          <div className="text-[11px] text-muted-foreground">
             {language === 'zh' ? '加载中...' : 'Loading...'}
           </div>
         ) : preferences.length === 0 ? (
-          <div className="text-[11px] leading-relaxed text-nofx-text-muted">
+          <div className="text-[11px] leading-relaxed text-muted-foreground">
             {language === 'zh'
               ? '还没有长期偏好。你可以把关注标的、风险倾向、回答习惯放在这里。'
               : 'No persistent preferences yet. Add watchlists, risk preferences, or response habits here.'}
@@ -168,15 +192,16 @@ export function UserPreferencesPanel({ token, language }: Props) {
           preferences.map((pref) => (
             <div
               key={pref.id}
-              className="flex items-start gap-2 rounded-[10px] border border-[var(--line)] bg-[#f8faff] px-2 py-2"
+              className="flex items-start gap-2 rounded-lg border border-border bg-muted px-2 py-2"
             >
-              <div className="flex-1 text-xs leading-relaxed text-nofx-text">
+              <div className="min-w-0 flex-1 break-words text-xs leading-relaxed text-foreground">
                 {pref.text}
               </div>
               <button
+                type="button"
                 onClick={() => void removePreference(pref.id)}
                 disabled={saving}
-                className="border-none bg-transparent p-0 text-[11px] text-nofx-text-muted transition hover:text-[#d6433a] disabled:cursor-default"
+                className="shrink-0 rounded bg-transparent p-0 text-[11px] text-muted-foreground transition hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default"
               >
                 {language === 'zh' ? '删除' : 'Delete'}
               </button>

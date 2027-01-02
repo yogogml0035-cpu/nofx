@@ -1,0 +1,25 @@
+@import 'tw-animate-css';
+
+@theme {
+  --color-primary: #295be8;
+  --color-primary-foreground: #ffffff;
+  --color-background: #f6f8fc;
+  --color-foreground: #192434;
+  --color-card: #ffffff;
+  --color-card-foreground: #192434;
+  --color-popover: #ffffff;
+  --color-popover-foreground: #192434;
+  --color-secondary: #edf1f7;
+  --color-secondary-foreground: #192434;
+  --color-muted: #f3f5fa;
+  --color-muted-foreground: #637087;
+  --color-accent: #edf2ff;
+  --color-accent-foreground: #295be8;
+  --color-border: #e3e8f1;
+  --color-input: #e3e8f1;
+  --color-ring: #295be8;
+  --color-destructive: #d6433a;
+  --color-destructive-foreground: #000000;
+  --color-success: #2e8b57;
+  --color-success-foreground: #000000;
+}

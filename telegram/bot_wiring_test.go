@@ -85,14 +85,16 @@ func TestWithManualTradeExecutorWiring(t *testing.T) {
 		)
 	}()
 
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 77}, From: &tgbotapi.User{UserName: "wire"}, Text: "/start"}}
+	bindTokW, _, tokErrW := st.TelegramConfig().IssueBindToken("user-w")
+	require.NoError(t, tokErrW)
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 77, Type: "private"}, From: &tgbotapi.User{ID: 77, UserName: "wire"}, Text: "/start " + bindTokW}}
 	require.Eventually(t, func() bool {
 		return len(fake.snapshot()) >= 1
 	}, 5*time.Second, 10*time.Millisecond)
 
 	llm.set(botToolCall("t1", "draft_manual_trade", `{"action":"open_long","symbol":"BTCUSDT","exchange_id":"ex-w","notional_usd":100,"stop_loss":90000,"take_profit":105000}`),
 		&mcp.LLMResponse{Content: "已起草"})
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 77}, Text: "手动开多"}}
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 77, Type: "private"}, From: &tgbotapi.User{ID: 77, UserName: "wire"}, Text: "手动开多"}}
 	var card recordedSend
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {
@@ -105,8 +107,8 @@ func TestWithManualTradeExecutorWiring(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
-		ID: "cb-trade-ok", Data: *card.Buttons[0].CallbackData,
-		Message: &tgbotapi.Message{MessageID: card.MessageID, Chat: &tgbotapi.Chat{ID: 77}},
+		ID: "cb-trade-ok", Data: *card.Buttons[0].CallbackData, From: &tgbotapi.User{ID: 77},
+		Message: &tgbotapi.Message{MessageID: card.MessageID, Chat: &tgbotapi.Chat{ID: 77, Type: "private"}, From: &tgbotapi.User{ID: fake.SelfID()}},
 	}}
 	require.Eventually(t, func() bool { return spy.calls.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
 
@@ -160,14 +162,16 @@ func TestDefaultEquityFetcherWiringReadsStatesMap(t *testing.T) {
 		)
 	}()
 
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 88}, From: &tgbotapi.User{UserName: "eq"}, Text: "/start"}}
+	bindTokE, _, tokErrE := st.TelegramConfig().IssueBindToken("user-eq")
+	require.NoError(t, tokErrE)
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 88, Type: "private"}, From: &tgbotapi.User{ID: 88, UserName: "eq"}, Text: "/start " + bindTokE}}
 	require.Eventually(t, func() bool {
 		return len(fake.snapshot()) >= 1
 	}, 5*time.Second, 10*time.Millisecond)
 
 	llm.set(botToolCall("t1", "draft_manual_trade", `{"action":"open_long","symbol":"BTCUSDT","exchange_id":"ex-w","notional_usd":100,"stop_loss":90000,"take_profit":105000}`),
 		&mcp.LLMResponse{Content: "已起草"})
-	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 88}, Text: "手动开多"}}
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 88, Type: "private"}, From: &tgbotapi.User{ID: 88, UserName: "eq"}, Text: "手动开多"}}
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {
 			if s.Kind == "message" && len(s.Buttons) == 2 && strings.Contains(s.Text, "BTCUSDT") && strings.Contains(s.Text, "1000.00") {

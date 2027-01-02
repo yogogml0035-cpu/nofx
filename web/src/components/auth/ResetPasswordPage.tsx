@@ -5,6 +5,8 @@ import { t } from '../../i18n/translations'
 import { Header } from '../common/Header'
 import { ArrowLeft, KeyRound, Copy, Check } from 'lucide-react'
 import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
 
 const RESET_PASSWORD_COMMAND = 'nofx reset-password --email you@example.com'
 
@@ -25,84 +27,59 @@ export function ResetPasswordPage() {
   }
 
   return (
-    <div className="min-h-screen" style={{ background: '#f6f8fc' }}>
+    <div className="min-h-screen bg-background text-foreground">
       <Header simple />
 
-      <div
-        className="flex items-center justify-center"
-        style={{ minHeight: 'calc(100vh - 80px)' }}
-      >
+      <div className="flex min-h-[calc(100vh-80px)] items-center justify-center px-4 py-10">
         <div className="w-full max-w-md">
-          {/* Back to Login */}
-          <button
+          <Button
+            type="button"
+            variant="ghost"
             onClick={() => navigate('/login')}
-            className="flex items-center gap-2 mb-6 text-sm hover:text-[#295be8] transition-colors"
-            style={{ color: '#707e92' }}
+            className="mb-6 px-2 text-muted-foreground"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             {t('backToLogin', language)}
-          </button>
+          </Button>
 
-          {/* Logo */}
-          <div className="text-center mb-8">
-            <div
-              className="w-16 h-16 mx-auto mb-4 flex items-center justify-center rounded-full"
-              style={{ background: 'rgba(41,91,232, 0.1)' }}
-            >
-              <KeyRound className="w-8 h-8" style={{ color: '#295be8' }} />
+          <div className="mb-8 text-center">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-accent">
+              <KeyRound className="h-8 w-8 text-primary" aria-hidden="true" />
             </div>
-            <h1 className="text-2xl font-bold" style={{ color: '#192434' }}>
+            <h1 className="text-2xl font-bold text-foreground">
               {t('resetPasswordTitle', language)}
             </h1>
           </div>
 
-          {/* CLI recovery instructions */}
-          <div
-            className="rounded-lg p-6"
-            style={{
-              background: '#ffffff',
-              border: '1px solid rgba(25,36,52,0.14)',
-            }}
-          >
-            <p
-              className="text-sm leading-relaxed mb-4"
-              style={{ color: '#192434' }}
-            >
+          <Card className="border-border bg-card p-6">
+            <p className="mb-4 text-sm leading-relaxed text-card-foreground">
               {t('resetPasswordCliIntro', language)}
             </p>
 
-            <div
-              className="flex items-center justify-between gap-3 rounded-sm px-3 py-3 font-mono text-xs"
-              style={{
-                background: '#edf1f7',
-                border: '1px solid rgba(25,36,52,0.14)',
-              }}
-            >
-              <code className="break-all" style={{ color: '#295be8' }}>
+            <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-secondary px-3 py-3 font-mono text-xs">
+              <code className="break-all text-primary">
                 {RESET_PASSWORD_COMMAND}
               </code>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={handleCopy}
-                className="shrink-0 btn-icon"
-                style={{ color: '#707e92' }}
+                className="h-8 w-8 shrink-0 text-muted-foreground"
                 aria-label={t('copy', language)}
               >
                 {copied ? (
-                  <Check className="w-4 h-4" style={{ color: '#2E8B57' }} />
+                  <Check className="h-4 w-4" aria-hidden="true" />
                 ) : (
-                  <Copy className="w-4 h-4" />
+                  <Copy className="h-4 w-4" aria-hidden="true" />
                 )}
-              </button>
+              </Button>
             </div>
 
-            <p
-              className="text-xs leading-relaxed mt-4"
-              style={{ color: '#707e92' }}
-            >
+            <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
               {t('resetPasswordCliSecurityNote', language)}
             </p>
-          </div>
+          </Card>
         </div>
       </div>
     </div>

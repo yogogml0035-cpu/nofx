@@ -1,3 +1,4 @@
+import '@/components/ui/test-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrategyStudioPage } from './StrategyStudioPage'
@@ -204,5 +205,72 @@ describe('StrategyStudioPage strategy version', () => {
       )
     ).toBeTruthy()
     expect(h.toastSuccess).not.toHaveBeenCalled()
+  })
+})
+
+describe('C8 version conflict truthful reload and reviewed retry', () => {
+  it('reloads server winner, clears dirty, never blind retries, then saves reviewed edit with new version', async () => {
+    const v2: Strategy = { ...pendingStrategy, name: 'Shared v2', version: 2 }
+    const v4: Strategy = {
+      ...pendingStrategy,
+      name: 'Concurrent Save v4',
+      version: 4,
+      affected_traders: [],
+    }
+    let serverList: Strategy[] = [v2]
+    let putCount = 0
+    const bodies: Array<Record<string, unknown>> = []
+    const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.endsWith('/api/strategies') && method === 'GET') {
+        return jsonResponse({ strategies: serverList })
+      }
+      if (url.includes('/api/strategies/') && method === 'PUT') {
+        putCount += 1
+        const body = JSON.parse(String(init?.body || '{}'))
+        bodies.push(body)
+        if (putCount === 1) {
+          serverList = [v4]
+          return jsonResponse(
+            { error: 'conflict', code: 'STRATEGY_VERSION_CONFLICT', current_version: 4 },
+            409
+          )
+        }
+        serverList = [{ ...v4, name: String(body.name), version: 5 }]
+        return jsonResponse({ message: 'ok', version: 5, affected_traders: [] })
+      }
+      return jsonResponse({}, 404)
+    })
+    vi.stubGlobal('fetch', fn)
+    renderPage()
+    await screen.findByDisplayValue('Shared v2')
+    fireEvent.change(screen.getByDisplayValue('Shared v2'), {
+      target: { value: 'Stale local edit' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(
+      await screen.findByText(
+        'This strategy was saved elsewhere. The latest version has been reloaded; review it and save again.'
+      )
+    ).toBeInTheDocument()
+    await screen.findByDisplayValue('Concurrent Save v4')
+    expect(screen.queryByDisplayValue('Stale local edit')).toBeNull()
+    expect(screen.queryByText(/●\s*Unsaved/)).toBeNull()
+    const disabledSave = screen.getByRole('button', { name: 'Save' })
+    expect(disabledSave).toBeDisabled()
+    fireEvent.click(disabledSave)
+    await waitFor(() => expect(putCount).toBe(1))
+
+    fireEvent.change(screen.getByDisplayValue('Concurrent Save v4'), {
+      target: { value: 'Reviewed edit' },
+    })
+    const enabledSave = screen.getByRole('button', { name: 'Save' })
+    expect(enabledSave).toBeEnabled()
+    fireEvent.click(enabledSave)
+    await waitFor(() => expect(putCount).toBe(2))
+    expect(bodies[1].expected_version).toBe(4)
+    expect(bodies[1].name).toBe('Reviewed edit')
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1)
   })
 })

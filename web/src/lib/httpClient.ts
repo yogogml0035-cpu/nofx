@@ -12,6 +12,7 @@
 import axios, { AxiosInstance, AxiosError, AxiosResponse } from 'axios'
 import { toast } from 'sonner'
 import { normalizeLanguage } from '../i18n/translations'
+import { useAgentChatStore } from '../stores/agentChatStore'
 
 /**
  * Business response format - only business errors reach the caller
@@ -144,6 +145,7 @@ export class HttpClient {
 
     // Handle 401 Unauthorized
     if (status === 401) {
+      useAgentChatStore.getState().clearAllSessionMemory()
       if (HttpClient.isHandling401) {
         throw new Error('Session expired')
       }

@@ -12,6 +12,8 @@
 //   --email trader@example.test --password '<password>' \
 //   --mock scripts/shots/fixtures \
 //   --pages landing,login,traders,dashboard
+// --zoom z (default 1) uses effective CSS viewport (width/z x height/z) and deviceScaleFactor z.
+// --config-state initialized|uninitialized (default initialized) selects config mock expectations.
 
 import { chromium } from 'playwright'
 import { parseArgs } from 'node:util'
@@ -34,10 +36,39 @@ const PAGES = [
     auth: 'guest',
     expected: '/setup',
     mockExpected: '/login',
+    mockUninitializedExpected: '/setup',
+    uninitializedRequireSelectors: [
+      '[data-testid="setup-form"]',
+      'input[type="email"]',
+    ],
+    uninitializedForbidSelectors: [
+      '[data-testid="registration-closed"]',
+    ],
   },
-  { key: 'landing', path: '/', auth: 'guest', expected: '/' },
+  {
+    key: 'landing',
+    path: '/',
+    auth: 'guest',
+    expected: '/',
+    forbidSelectors: ['a[href="/register"]'],
+  },
   { key: 'login', path: '/login', auth: 'guest', expected: '/login' },
-  { key: 'register', path: '/register', auth: 'guest', expected: '/register' },
+  {
+    key: 'register',
+    path: '/register',
+    auth: 'guest',
+    expected: '/register',
+    requireSelectors: ['[data-testid="registration-closed"]'],
+    forbidSelectors: ['input[type="password"]'],
+    mockUninitializedExpected: '/register',
+    uninitializedRequireSelectors: [
+      'input[type="email"]',
+      'input[type="password"]',
+    ],
+    uninitializedForbidSelectors: [
+      '[data-testid="registration-closed"]',
+    ],
+  },
   {
     key: 'reset-password',
     path: '/reset-password',
@@ -55,7 +86,8 @@ const PAGES = [
     key: 'dashboard-guest',
     path: '/dashboard',
     auth: 'guest',
-    expected: '/workspace',
+    expected: '/dashboard',
+    expectedHeading: '404',
   },
   {
     key: 'strategy-guest',
@@ -67,7 +99,8 @@ const PAGES = [
     key: 'competition-guest',
     path: '/competition',
     auth: 'guest',
-    expected: '/workspace',
+    expected: '/competition',
+    expectedHeading: '404',
   },
   {
     key: 'settings-guest',
@@ -75,13 +108,20 @@ const PAGES = [
     auth: 'guest',
     expected: '/login',
   },
-  { key: 'not-found', path: '/t01-page-not-found', auth: 'guest' },
+  {
+    key: 'not-found',
+    path: '/t01-page-not-found',
+    auth: 'guest',
+    expected: '/t01-page-not-found',
+    expectedHeading: '404',
+  },
   { key: 'traders', path: '/traders', auth: 'user', expected: '/traders' },
   {
     key: 'dashboard',
     path: '/dashboard',
     auth: 'user',
-    expected: '/workspace',
+    expected: '/dashboard',
+    expectedHeading: '404',
   },
   { key: 'strategy', path: '/strategy', auth: 'user', expected: '/strategy' },
   {
@@ -95,7 +135,8 @@ const PAGES = [
     key: 'competition',
     path: '/competition',
     auth: 'user',
-    expected: '/workspace',
+    expected: '/competition',
+    expectedHeading: '404',
   },
   { key: 'settings', path: '/settings', auth: 'user', expected: '/settings' },
   {
@@ -172,6 +213,34 @@ const PAGES = [
     auth: 'user',
     expected: '/workspace',
     action: 'open-notouch-modal',
+  },
+  {
+    key: 'agent-guest-404',
+    path: '/agent',
+    auth: 'guest',
+    expected: '/agent',
+    expectedHeading: '404',
+  },
+  {
+    key: 'data-guest-404',
+    path: '/data',
+    auth: 'guest',
+    expected: '/data',
+    expectedHeading: '404',
+  },
+  {
+    key: 'agent-user-404',
+    path: '/agent',
+    auth: 'user',
+    expected: '/agent',
+    expectedHeading: '404',
+  },
+  {
+    key: 'data-user-404',
+    path: '/data',
+    auth: 'user',
+    expected: '/data',
+    expectedHeading: '404',
   },
 ]
 
@@ -382,11 +451,16 @@ const ACTIONS = {
     return null
   },
   async 'open-notouch-modal'(page) {
-    const btn = page
-      .getByRole('button', { name: /^(No-touch|限时禁动)$/i })
+    const trigger = page
+      .getByRole('button', { name: /^(更多操作|More actions)$/i })
       .first()
-    await btn.waitFor({ state: 'visible', timeout: 5000 })
-    await btn.click()
+    await trigger.waitFor({ state: 'visible', timeout: 5000 })
+    await trigger.click()
+    const item = page
+      .getByRole('menuitem', { name: /^(No-touch|限时禁动)$/i })
+      .first()
+    await item.waitFor({ state: 'visible', timeout: 5000 })
+    await item.click()
     await page.getByTestId('notouch-dialog').waitFor({
       state: 'visible',
       timeout: 5000,
@@ -455,7 +529,25 @@ async function listFixtureFiles(dir, prefix = '') {
   return out.sort()
 }
 
-async function capture(page, spec, baseUrl, outDir, lang, isMock) {
+async function countVisible(page, selector) {
+  const loc = page.locator(selector)
+  const n = Math.min(await loc.count(), 50)
+  let vis = 0
+  for (let i = 0; i < n; i++) {
+    if (await loc.nth(i).isVisible()) vis += 1
+  }
+  return vis
+}
+
+async function capture(
+  page,
+  spec,
+  baseUrl,
+  outDir,
+  lang,
+  isMock,
+  configState = 'initialized'
+) {
   const consoleErrors = []
   const pageErrors = []
   const onConsole = (message) => {
@@ -521,7 +613,11 @@ async function capture(page, spec, baseUrl, outDir, lang, isMock) {
   const screenshotBytes = (await stat(filePath)).size
 
   const expectedFinalPath =
-    (isMock && spec.mockExpected ? spec.mockExpected : spec.expected) ?? null
+    (isMock && configState === 'uninitialized'
+      ? (spec.mockUninitializedExpected ?? spec.expected)
+      : isMock && spec.mockExpected
+        ? spec.mockExpected
+        : spec.expected) ?? null
   if (expectedFinalPath && finalPath !== expectedFinalPath) {
     warnings.push(`expected ${expectedFinalPath}, got ${finalPath}`)
   }
@@ -546,6 +642,32 @@ async function capture(page, spec, baseUrl, outDir, lang, isMock) {
   if (consoleErrors.length) warnings.push(`${consoleErrors.length} console.error`)
   if (pageErrors.length) warnings.push(`${pageErrors.length} pageerror`)
 
+  if (
+    spec.expectedHeading &&
+    heading.trim() !== spec.expectedHeading
+  ) {
+    warnings.push(
+      `expected heading ${spec.expectedHeading}, got ${heading.trim()}`
+    )
+  }
+  const uninit = configState === 'uninitialized'
+  const reqSelectors = uninit
+    ? (spec.uninitializedRequireSelectors ?? [])
+    : (spec.requireSelectors ?? [])
+  const forbidSelectors = uninit
+    ? (spec.uninitializedForbidSelectors ?? [])
+    : (spec.forbidSelectors ?? [])
+  for (const sel of reqSelectors) {
+    if ((await countVisible(page, sel)) === 0) {
+      warnings.push(`required selector not visible: ${sel}`)
+    }
+  }
+  for (const sel of forbidSelectors) {
+    if ((await countVisible(page, sel)) > 0) {
+      warnings.push(`forbidden selector visible: ${sel}`)
+    }
+  }
+
   return {
     key: spec.key,
     requestedPath: spec.path,
@@ -559,6 +681,7 @@ async function capture(page, spec, baseUrl, outDir, lang, isMock) {
     screenshotBytes,
     dom,
     expectedFinalPath,
+    expectedHeading: spec.expectedHeading ?? null,
     warnings,
     consoleErrors,
     pageErrors,
@@ -619,6 +742,8 @@ async function main() {
       mock: { type: 'string' },
       pages: { type: 'string' },
       viewport: { type: 'string' },
+      zoom: { type: 'string' },
+      'config-state': { type: 'string', default: 'initialized' },
     },
   })
 
@@ -629,24 +754,41 @@ async function main() {
   if (values.register && (!values.email || !values.password)) {
     throw new Error('--register requires --email and --password')
   }
+  const z = values.zoom === undefined ? 1 : Number(values.zoom)
+  if (!Number.isFinite(z) || z <= 0 || z > 4) {
+    throw new Error('--zoom must be a number in (0, 4]')
+  }
+  const configState = values['config-state']
+  if (configState !== 'initialized' && configState !== 'uninitialized') {
+    throw new Error('--config-state must be initialized or uninitialized')
+  }
 
   const baseUrl = values['base-url'].replace(/\/$/, '')
   const outDir = path.resolve(values.out)
   const mockDir = values.mock ? path.resolve(values.mock) : null
   const viewport = parseViewport(values.viewport)
+  const effectiveViewport = {
+    width: Math.max(1, Math.round(viewport.width / z)),
+    height: Math.max(1, Math.round(viewport.height / z)),
+  }
   const selected = parsePages(values.pages)
   const specs = PAGES.filter((page) => selected.includes(page.key))
   const guestSpecs = specs.filter((page) => page.auth === 'guest')
   const userSpecs = specs.filter((page) => page.auth === 'user')
   const network = []
   const captures = []
+  const externalFulfilled = []
   const apiOrigin = new URL(baseUrl).origin
 
   await mkdir(outDir, { recursive: true })
-  const browser = await chromium.launch()
+  const browser = await chromium.launch({
+    args: [
+      '--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1,EXCLUDE localhost',
+    ],
+  })
   const contextOptions = {
-    viewport,
-    deviceScaleFactor: 1,
+    viewport: effectiveViewport,
+    deviceScaleFactor: z,
     locale: values.lang === 'zh' ? 'zh-CN' : 'en-US',
     extraHTTPHeaders: {
       'Accept-Language': values.lang === 'zh' ? 'zh-CN' : 'en-US',
@@ -658,7 +800,31 @@ async function main() {
       (lang) => window.localStorage.setItem('language', lang),
       values.lang
     )
-    if (mockDir) await installMock(context, mockDir, network, apiOrigin)
+    if (mockDir) {
+      await context.route('**/*', async (route) => {
+        const url = new URL(route.request().url())
+        const isLoopback =
+          ['127.0.0.1', 'localhost'].includes(url.hostname) ||
+          url.origin === apiOrigin
+        if (isLoopback) {
+          await route.fallback()
+          return
+        }
+        const isCss =
+          route.request().resourceType() === 'stylesheet' ||
+          url.pathname.endsWith('.css')
+        externalFulfilled.push({
+          origin: url.origin,
+          resourceType: route.request().resourceType(),
+        })
+        await route.fulfill({
+          status: 200,
+          contentType: isCss ? 'text/css' : 'application/javascript',
+          body: '',
+        })
+      })
+      await installMock(context, mockDir, network, apiOrigin)
+    }
     else {
       context.on('response', (response) => {
         const url = new URL(response.url())
@@ -690,7 +856,8 @@ async function main() {
           baseUrl,
           outDir,
           values.lang,
-          Boolean(mockDir)
+          Boolean(mockDir),
+          configState
         )
       )
       await setupContext.close()
@@ -714,7 +881,8 @@ async function main() {
           baseUrl,
           outDir,
           values.lang,
-          Boolean(mockDir)
+          Boolean(mockDir),
+          configState
         )
       )
     }
@@ -726,7 +894,8 @@ async function main() {
           baseUrl,
           outDir,
           values.lang,
-          Boolean(mockDir)
+          Boolean(mockDir),
+          configState
         )
       )
     }
@@ -743,7 +912,8 @@ async function main() {
           baseUrl,
           outDir,
           values.lang,
-          Boolean(mockDir)
+          Boolean(mockDir),
+          configState
         )
       )
     }
@@ -763,7 +933,8 @@ async function main() {
             baseUrl,
             outDir,
             values.lang,
-            Boolean(mockDir)
+            Boolean(mockDir),
+            configState
           )
         )
       }
@@ -799,7 +970,13 @@ async function main() {
     baseUrl,
     lang: values.lang,
     mock: mockDir,
-    viewport: { ...viewport, deviceScaleFactor: 1 },
+    viewport: { ...effectiveViewport, deviceScaleFactor: z, zoom: z },
+    zoom: z,
+    configState,
+    externalFulfilledCount: externalFulfilled.length,
+    externalFulfilledOrigins: [
+      ...new Set(externalFulfilled.map((entry) => entry.origin)),
+    ].sort(),
     expectedCaptureCount: specs.length,
     actualCaptureCount: captures.length,
     authNote,

@@ -1,110 +1,185 @@
+import * as React from 'react'
+import * as SelectPrimitive from '@radix-ui/react-select'
+import { Check, ChevronDown, ChevronUp } from 'lucide-react'
+
+import { cn } from '@/lib/cn'
+import { Input } from '@/components/ui/input'
 import {
-  useRef,
-  useState,
-  useLayoutEffect,
-  useEffect,
-  useCallback,
-  useId,
-} from 'react'
-import { createPortal } from 'react-dom'
-import { Check, ChevronDown } from 'lucide-react'
-import { cn } from '../../lib/cn'
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+
+const Select = SelectPrimitive.Root
+const SelectGroup = SelectPrimitive.Group
+const SelectValue = SelectPrimitive.Value
+
+const SelectTrigger = React.forwardRef<
+  React.ElementRef<typeof SelectPrimitive.Trigger>,
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> & {
+    size?: 'sm' | 'default'
+  }
+>(({ className, size = 'default', children, ...props }, ref) => (
+  <SelectPrimitive.Trigger
+    ref={ref}
+    className={cn(
+      'flex w-full items-center justify-between gap-2 whitespace-nowrap rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 data-[placeholder]:text-muted-foreground [&>span]:min-w-0 [&>span]:truncate [&_svg]:pointer-events-none [&_svg]:shrink-0',
+      size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 py-2',
+      className
+    )}
+    {...props}
+  >
+    {children}
+    <SelectPrimitive.Icon asChild>
+      <ChevronDown className="h-4 w-4 opacity-50" aria-hidden="true" />
+    </SelectPrimitive.Icon>
+  </SelectPrimitive.Trigger>
+))
+SelectTrigger.displayName = SelectPrimitive.Trigger.displayName
+
+const SelectScrollUpButton = React.forwardRef<
+  React.ElementRef<typeof SelectPrimitive.ScrollUpButton>,
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.ScrollUpButton>
+>(({ className, ...props }, ref) => (
+  <SelectPrimitive.ScrollUpButton
+    ref={ref}
+    className={cn(
+      'flex cursor-default items-center justify-center py-1 text-muted-foreground',
+      className
+    )}
+    {...props}
+  >
+    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+  </SelectPrimitive.ScrollUpButton>
+))
+SelectScrollUpButton.displayName = SelectPrimitive.ScrollUpButton.displayName
+
+const SelectScrollDownButton = React.forwardRef<
+  React.ElementRef<typeof SelectPrimitive.ScrollDownButton>,
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.ScrollDownButton>
+>(({ className, ...props }, ref) => (
+  <SelectPrimitive.ScrollDownButton
+    ref={ref}
+    className={cn(
+      'flex cursor-default items-center justify-center py-1 text-muted-foreground',
+      className
+    )}
+    {...props}
+  >
+    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+  </SelectPrimitive.ScrollDownButton>
+))
+SelectScrollDownButton.displayName =
+  SelectPrimitive.ScrollDownButton.displayName
+
+const SelectContent = React.forwardRef<
+  React.ElementRef<typeof SelectPrimitive.Content>,
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
+>(({ className, children, position = 'popper', ...props }, ref) => (
+  <SelectPrimitive.Portal>
+    <SelectPrimitive.Content
+      ref={ref}
+      position={position}
+      className={cn(
+        'relative z-50 max-h-96 min-w-[8rem] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2',
+        position === 'popper' &&
+          'data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1',
+        className
+      )}
+      {...props}
+    >
+      <SelectScrollUpButton />
+      <SelectPrimitive.Viewport
+        className={cn(
+          'p-1',
+          position === 'popper' &&
+            'h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)]'
+        )}
+      >
+        {children}
+      </SelectPrimitive.Viewport>
+      <SelectScrollDownButton />
+    </SelectPrimitive.Content>
+  </SelectPrimitive.Portal>
+))
+SelectContent.displayName = SelectPrimitive.Content.displayName
+
+const SelectLabel = React.forwardRef<
+  React.ElementRef<typeof SelectPrimitive.Label>,
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Label>
+>(({ className, ...props }, ref) => (
+  <SelectPrimitive.Label
+    ref={ref}
+    className={cn('px-2 py-1.5 text-sm font-semibold', className)}
+    {...props}
+  />
+))
+SelectLabel.displayName = SelectPrimitive.Label.displayName
+
+const SelectItem = React.forwardRef<
+  React.ElementRef<typeof SelectPrimitive.Item>,
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Item>
+>(({ className, children, ...props }, ref) => (
+  <SelectPrimitive.Item
+    ref={ref}
+    className={cn(
+      'relative flex w-full cursor-default select-none items-center rounded-sm py-1.5 pl-2 pr-8 text-sm outline-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+      className
+    )}
+    {...props}
+  >
+    <span className="absolute right-2 flex h-3.5 w-3.5 items-center justify-center">
+      <SelectPrimitive.ItemIndicator>
+        <Check className="h-4 w-4" aria-hidden="true" />
+      </SelectPrimitive.ItemIndicator>
+    </span>
+    <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+  </SelectPrimitive.Item>
+))
+SelectItem.displayName = SelectPrimitive.Item.displayName
+
+const SelectSeparator = React.forwardRef<
+  React.ElementRef<typeof SelectPrimitive.Separator>,
+  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Separator>
+>(({ className, ...props }, ref) => (
+  <SelectPrimitive.Separator
+    ref={ref}
+    className={cn('-mx-1 my-1 h-px bg-border', className)}
+    {...props}
+  />
+))
+SelectSeparator.displayName = SelectPrimitive.Separator.displayName
 
 export interface SelectOption {
-  value: string | number
+  value: string
   label: string
   disabled?: boolean
   description?: string
 }
 
-export interface NofxSelectProps {
-  value: string | number
-  onChange: (value: string) => void
+export interface ComboboxProps {
   options: SelectOption[]
-  disabled?: boolean
-  className?: string
-  style?: React.CSSProperties
-  id?: string
+  value?: string
+  onValueChange: (value: string) => void
   placeholder?: string
+  searchPlaceholder?: string
+  emptyText?: string
+  disabled?: boolean
+  size?: 'sm' | 'default'
+  className?: string
   'aria-label'?: string
-  'aria-labelledby'?: string
   'data-testid'?: string
-  size?: 'sm' | 'md'
 }
 
-type PopupPosition =
-  | {
-      placement: 'bottom'
-      left: number
-      top: number
-      minWidth: number
-      maxHeight: number
-    }
-  | {
-      placement: 'top'
-      left: number
-      bottom: number
-      minWidth: number
-      maxHeight: number
-    }
-
-const MAX_LIST_HEIGHT = 240
-const MIN_LIST_HEIGHT = 48
-const POPUP_GAP = 4
-const VIEWPORT_MARGIN = 8
-const ESTIMATED_OPTION_HEIGHT = 36
-const LIST_PADDING = 8
-
-function computePopupPosition(
-  rect: DOMRect,
-  viewportWidth: number,
-  viewportHeight: number,
-  optionCount: number
-): PopupPosition {
-  const spaceBelow = viewportHeight - rect.bottom - VIEWPORT_MARGIN - POPUP_GAP
-  const spaceAbove = rect.top - VIEWPORT_MARGIN - POPUP_GAP
-  const desiredHeight = Math.min(
-    MAX_LIST_HEIGHT,
-    Math.max(
-      ESTIMATED_OPTION_HEIGHT + LIST_PADDING,
-      optionCount * ESTIMATED_OPTION_HEIGHT + LIST_PADDING
-    )
+function filterOptions(options: SelectOption[], query: string): SelectOption[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return options
+  return options.filter(
+    (opt) =>
+      opt.label.toLowerCase().includes(q) ||
+      opt.value.toLowerCase().includes(q) ||
+      opt.description?.toLowerCase().includes(q)
   )
-  const flipUp = spaceBelow < desiredHeight && spaceAbove > spaceBelow
-  const left =
-    viewportWidth > 0
-      ? Math.max(
-          VIEWPORT_MARGIN,
-          Math.min(
-            rect.left,
-            Math.max(
-              VIEWPORT_MARGIN,
-              viewportWidth - rect.width - VIEWPORT_MARGIN
-            )
-          )
-        )
-      : rect.left
-
-  if (flipUp) {
-    return {
-      placement: 'top',
-      left,
-      bottom: viewportHeight - rect.top + POPUP_GAP,
-      minWidth: rect.width,
-      maxHeight: Math.min(
-        MAX_LIST_HEIGHT,
-        Math.max(MIN_LIST_HEIGHT, spaceAbove)
-      ),
-    }
-  }
-
-  return {
-    placement: 'bottom',
-    left,
-    top: rect.bottom + POPUP_GAP,
-    minWidth: rect.width,
-    maxHeight: Math.min(MAX_LIST_HEIGHT, Math.max(MIN_LIST_HEIGHT, spaceBelow)),
-  }
 }
 
 function findFirstEnabledIndex(options: SelectOption[]): number {
@@ -124,335 +199,269 @@ function findNextEnabledIndex(
   step: 1 | -1
 ): number {
   if (options.length === 0) return -1
-  if (fromIndex < 0 || fromIndex >= options.length) {
-    return step === 1
-      ? findFirstEnabledIndex(options)
-      : findLastEnabledIndex(options)
-  }
   for (let i = fromIndex + step; i >= 0 && i < options.length; i += step) {
     if (!options[i].disabled) return i
   }
-  if (!options[fromIndex].disabled) return fromIndex
-  return step === 1
-    ? findFirstEnabledIndex(options)
-    : findLastEnabledIndex(options)
-}
-
-function resolveInitialActiveIndex(
-  options: SelectOption[],
-  value: string | number,
-  fallback: 'first' | 'last' = 'first'
-): number {
-  const selectedIndex = options.findIndex(
-    (opt) => String(opt.value) === String(value) && !opt.disabled
-  )
-  if (selectedIndex >= 0) return selectedIndex
-  return fallback === 'last'
-    ? findLastEnabledIndex(options)
+  return fromIndex >= 0 && !options[fromIndex].disabled
+    ? fromIndex
     : findFirstEnabledIndex(options)
 }
 
-export function NofxSelect({
-  value,
-  onChange,
+export function Combobox({
   options,
-  disabled,
-  className,
-  style,
-  id,
+  value,
+  onValueChange,
   placeholder,
+  searchPlaceholder = 'Search…',
+  emptyText = 'No matching options',
+  disabled,
+  size = 'default',
+  className,
   'aria-label': ariaLabel,
-  'aria-labelledby': ariaLabelledBy,
   'data-testid': dataTestId,
-  size = 'md',
-}: NofxSelectProps) {
-  const [open, setOpen] = useState(false)
-  const [activeIndex, setActiveIndex] = useState(-1)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const dropdownRef = useRef<HTMLDivElement>(null)
-  const listboxId = useId()
-  const getOptionId = (index: number) => `${listboxId}-option-${index}`
-  const [pos, setPos] = useState<PopupPosition>({
-    placement: 'bottom',
-    left: 0,
-    top: 0,
-    minWidth: 0,
-    maxHeight: MAX_LIST_HEIGHT,
-  })
+}: ComboboxProps) {
+  const [open, setOpen] = React.useState(false)
+  const [query, setQuery] = React.useState('')
+  const [activeIndex, setActiveIndex] = React.useState(-1)
+  const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const listboxId = React.useId()
 
-  const selected = options.find((o) => String(o.value) === String(value))
-  const displayText = selected ? selected.label : (placeholder ?? String(value))
-  const showingPlaceholder = !selected && placeholder !== undefined
-
-  const updatePos = useCallback(() => {
-    if (!triggerRef.current) return
-    const rect = triggerRef.current.getBoundingClientRect()
-    setPos(
-      computePopupPosition(
-        rect,
-        window.innerWidth,
-        window.innerHeight,
-        options.length
-      )
-    )
-  }, [options.length])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    updatePos()
-    const handleClose = (e: MouseEvent) => {
-      const target = e.target
-      if (target instanceof Node) {
-        if (triggerRef.current?.contains(target)) return
-        if (dropdownRef.current?.contains(target)) return
-      }
-      setOpen(false)
-    }
-    const handleScroll = (e: Event) => {
-      if (e.target instanceof Node && dropdownRef.current?.contains(e.target)) {
-        return
-      }
-      setOpen(false)
-    }
-    document.addEventListener('mousedown', handleClose)
-    window.addEventListener('scroll', handleScroll, true)
-    window.addEventListener('resize', updatePos)
-    return () => {
-      document.removeEventListener('mousedown', handleClose)
-      window.removeEventListener('scroll', handleScroll, true)
-      window.removeEventListener('resize', updatePos)
-    }
-  }, [open, updatePos])
-
-  useEffect(() => {
-    if (disabled && open) {
-      setOpen(false)
-    }
-  }, [disabled, open])
-
-  useEffect(() => {
-    if (!open || activeIndex < 0) return
-    const optionEl = document.getElementById(getOptionId(activeIndex))
-    optionEl?.scrollIntoView?.({ block: 'nearest' })
-  }, [open, activeIndex, listboxId])
-
-  const openMenu = (initialIndex?: number) => {
-    if (disabled) return
-    setActiveIndex(
-      initialIndex ?? resolveInitialActiveIndex(options, value, 'first')
-    )
-    setOpen(true)
-  }
-
-  const closeMenu = (restoreFocus: boolean) => {
-    setOpen(false)
-    if (restoreFocus) {
-      triggerRef.current?.focus()
-    }
-  }
-
-  const selectOption = (opt: SelectOption) => {
-    if (opt.disabled) return
-    onChange(String(opt.value))
-    closeMenu(true)
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (disabled) return
-    switch (e.key) {
-      case 'ArrowDown':
-        e.preventDefault()
-        if (!open) {
-          openMenu(resolveInitialActiveIndex(options, value, 'first'))
-        } else {
-          setActiveIndex((prev) => findNextEnabledIndex(options, prev, 1))
-        }
-        break
-      case 'ArrowUp':
-        e.preventDefault()
-        if (!open) {
-          openMenu(resolveInitialActiveIndex(options, value, 'last'))
-        } else {
-          setActiveIndex((prev) => findNextEnabledIndex(options, prev, -1))
-        }
-        break
-      case 'Home':
-        e.preventDefault()
-        if (!open) {
-          openMenu(findFirstEnabledIndex(options))
-        } else {
-          setActiveIndex(findFirstEnabledIndex(options))
-        }
-        break
-      case 'End':
-        e.preventDefault()
-        if (!open) {
-          openMenu(findLastEnabledIndex(options))
-        } else {
-          setActiveIndex(findLastEnabledIndex(options))
-        }
-        break
-      case 'Enter':
-      case ' ':
-        e.preventDefault()
-        if (!open) {
-          openMenu(resolveInitialActiveIndex(options, value, 'first'))
-        } else if (activeIndex >= 0 && activeIndex < options.length) {
-          selectOption(options[activeIndex])
-        } else {
-          closeMenu(true)
-        }
-        break
-      case 'Escape':
-        if (open) {
-          e.preventDefault()
-          e.stopPropagation()
-          closeMenu(true)
-        }
-        break
-      case 'Tab':
-        if (open) {
-          closeMenu(false)
-        }
-        break
-    }
-  }
-
+  const filteredOptions = React.useMemo(
+    () => filterOptions(options, query),
+    [options, query]
+  )
+  const selected = options.find((opt) => opt.value === value)
   const activeOption =
-    activeIndex >= 0 && activeIndex < options.length
-      ? options[activeIndex]
+    activeIndex >= 0 && activeIndex < filteredOptions.length
+      ? filteredOptions[activeIndex]
       : undefined
   const activeDescendantId =
     open && activeOption && !activeOption.disabled
-      ? getOptionId(activeIndex)
+      ? `${listboxId}-option-${activeIndex}`
       : undefined
 
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (disabled && nextOpen) return
+      setOpen(nextOpen)
+      setQuery('')
+      if (nextOpen) setActiveIndex(-1)
+    },
+    [disabled]
+  )
+
+  React.useEffect(() => {
+    if (disabled && open) {
+      setOpen(false)
+      setQuery('')
+    }
+  }, [disabled, open])
+
+  React.useEffect(() => {
+    if (!open || activeIndex < 0) return
+    document
+      .getElementById(`${listboxId}-option-${activeIndex}`)
+      ?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, activeIndex, listboxId])
+
+  const selectOption = (opt: SelectOption | undefined) => {
+    if (!opt || opt.disabled) return
+    onValueChange(opt.value)
+    handleOpenChange(false)
+  }
+
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229 ||
+      event.keyCode === 229
+    ) {
+      return
+    }
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault()
+        setActiveIndex((prev) => findNextEnabledIndex(filteredOptions, prev, 1))
+        break
+      case 'ArrowUp':
+        event.preventDefault()
+        setActiveIndex((prev) =>
+          findNextEnabledIndex(filteredOptions, prev, -1)
+        )
+        break
+      case 'Home':
+        event.preventDefault()
+        setActiveIndex(findFirstEnabledIndex(filteredOptions))
+        break
+      case 'End':
+        event.preventDefault()
+        setActiveIndex(findLastEnabledIndex(filteredOptions))
+        break
+      case 'Enter':
+        event.preventDefault()
+        selectOption(
+          activeOption && !activeOption.disabled
+            ? activeOption
+            : filteredOptions[findFirstEnabledIndex(filteredOptions)]
+        )
+        break
+      case 'Escape':
+        event.preventDefault()
+        event.stopPropagation()
+        handleOpenChange(false)
+        break
+      case 'Tab':
+        handleOpenChange(false)
+        break
+    }
+  }
+
   return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        id={id}
-        role="combobox"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={listboxId}
-        aria-activedescendant={activeDescendantId}
-        aria-label={ariaLabel}
-        aria-labelledby={ariaLabelledBy}
-        data-testid={dataTestId}
-        disabled={disabled}
-        style={style}
-        className={cn(
-          'inline-flex max-w-full items-center justify-between gap-1.5 border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter font-normal text-nofx-text shadow-[0_1px_2px_rgba(25,36,52,0.03)] transition-colors duration-150 cursor-pointer hover:border-[rgba(41,91,232,0.38)] hover:filter-none focus-visible:outline-hidden focus-visible:border-nofx-gold focus-visible:ring-2 focus-visible:ring-nofx-gold/25 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-[rgba(25,36,52,0.14)]',
-          size === 'sm'
-            ? 'rounded-md px-2.5 py-1 text-xs'
-            : 'rounded-lg px-3 py-2 text-sm',
-          className,
-          open && 'border-nofx-gold ring-2 ring-nofx-gold/15'
-        )}
-        onClick={(e) => {
-          e.stopPropagation()
-          if (disabled) return
-          if (open) {
-            setOpen(false)
-          } else {
-            openMenu()
-          }
-        }}
-        onKeyDown={handleKeyDown}
-      >
-        <span
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={open ? listboxId : undefined}
+          aria-label={ariaLabel}
+          data-testid={dataTestId}
+          disabled={disabled}
+          onKeyDown={(event) => {
+            if (disabled) return
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              if (!open) handleOpenChange(true)
+            } else if (event.key === 'Escape' && open) {
+              event.preventDefault()
+              event.stopPropagation()
+              handleOpenChange(false)
+            }
+          }}
           className={cn(
-            'min-w-0 flex-1 truncate text-left',
-            showingPlaceholder && 'text-nofx-text-muted'
+            'flex w-full items-center justify-between gap-2 whitespace-nowrap rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+            size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 py-2',
+            !selected && 'text-muted-foreground',
+            className
           )}
         >
-          {displayText}
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={cn(
-            'shrink-0 text-nofx-text-muted transition-transform duration-150',
-            size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4',
-            open && 'rotate-180 text-nofx-gold'
-          )}
-        />
-      </button>
-      {open &&
-        createPortal(
-          <div
-            ref={dropdownRef}
-            id={listboxId}
-            role="listbox"
-            aria-label={ariaLabel}
-            aria-labelledby={ariaLabelledBy}
-            data-placement={pos.placement}
-            className="fixed z-[9999] overflow-y-auto rounded-xl border border-[rgba(25,36,52,0.12)] bg-nofx-bg-lighter p-1 shadow-[0_12px_32px_rgba(25,36,52,0.12),0_2px_6px_rgba(25,36,52,0.06)]"
-            style={{
-              left: pos.left,
-              minWidth: pos.minWidth,
-              maxHeight: pos.maxHeight,
-              ...(pos.placement === 'top'
-                ? { bottom: pos.bottom }
-                : { top: pos.top }),
+          <span className="min-w-0 flex-1 truncate text-left">
+            {selected ? selected.label : (placeholder ?? value ?? '')}
+          </span>
+          <ChevronDown className="h-4 w-4 opacity-50" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={4}
+        aria-label={ariaLabel}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          searchInputRef.current?.focus()
+        }}
+        onEscapeKeyDown={(event) => {
+          event.stopPropagation()
+        }}
+        className="w-[var(--radix-popover-trigger-width)] min-w-[12rem] max-w-[calc(100vw-2rem)] p-1"
+      >
+        <div className="p-1">
+          <Input
+            ref={searchInputRef}
+            type="text"
+            value={query}
+            onChange={(event) => {
+              const nextQuery = event.target.value
+              setQuery(nextQuery)
+              setActiveIndex(-1)
             }}
-          >
-            {options.map((opt, index) => {
-              const isSelected = String(opt.value) === String(value)
+            onKeyDown={handleInputKeyDown}
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-activedescendant={activeDescendantId}
+            aria-label={searchPlaceholder || ariaLabel}
+            aria-controls={listboxId}
+            placeholder={searchPlaceholder}
+            className="h-8 text-sm"
+            autoComplete="off"
+          />
+        </div>
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label={ariaLabel}
+          className="mt-1 max-h-60 overflow-y-auto p-0.5"
+        >
+          {filteredOptions.length === 0 ? (
+            <div
+              role="status"
+              className="px-2 py-3 text-center text-xs text-muted-foreground"
+            >
+              {emptyText}
+            </div>
+          ) : (
+            filteredOptions.map((opt, index) => {
+              const isSelected = opt.value === value
               const isActive = index === activeIndex && !opt.disabled
               return (
                 <div
-                  key={String(opt.value)}
-                  id={getOptionId(index)}
+                  key={opt.value}
+                  id={`${listboxId}-option-${index}`}
                   role="option"
                   aria-selected={isSelected}
                   aria-disabled={opt.disabled || undefined}
+                  data-highlighted={isActive ? '' : undefined}
                   className={cn(
-                    'flex select-none items-center justify-between gap-2 whitespace-nowrap rounded-lg px-2.5 py-1.5 transition-colors',
-                    size === 'sm' ? 'text-xs' : 'text-sm',
+                    'flex cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-sm outline-none focus:bg-accent focus:text-accent-foreground',
+                    size === 'sm' && 'py-1 text-xs',
                     opt.disabled
-                      ? 'cursor-not-allowed text-nofx-text-muted opacity-45'
-                      : isSelected
-                        ? cn(
-                            'cursor-pointer font-medium text-nofx-gold',
-                            isActive ? 'bg-nofx-gold/15' : 'bg-nofx-gold/10'
-                          )
-                        : cn(
-                            'cursor-pointer text-nofx-text',
-                            isActive ? 'bg-[#f0f4fb]' : 'hover:bg-[#f0f4fb]'
-                          )
+                      ? 'cursor-not-allowed text-muted-foreground opacity-50'
+                      : isActive
+                        ? 'bg-accent text-accent-foreground'
+                        : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground'
                   )}
                   onMouseEnter={() => {
                     if (!opt.disabled) setActiveIndex(index)
                   }}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (opt.disabled) return
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation()
                     selectOption(opt)
                   }}
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{opt.label}</span>
                     {opt.description && (
-                      <span className="block truncate text-xs font-normal text-nofx-text-muted">
+                      <span className="block truncate text-xs text-muted-foreground">
                         {opt.description}
                       </span>
                     )}
                   </span>
                   {isSelected && (
                     <Check
+                      className="h-3.5 w-3.5 shrink-0 text-primary"
                       aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0 text-nofx-gold"
                     />
                   )}
                 </div>
               )
-            })}
-          </div>,
-          document.body
-        )}
-    </>
+            })
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
   )
+}
+
+export {
+  Select,
+  SelectGroup,
+  SelectValue,
+  SelectTrigger,
+  SelectContent,
+  SelectLabel,
+  SelectItem,
+  SelectSeparator,
+  SelectScrollUpButton,
+  SelectScrollDownButton,
 }

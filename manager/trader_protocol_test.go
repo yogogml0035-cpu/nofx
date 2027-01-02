@@ -50,7 +50,7 @@ func TestLoadUserTradersFromStoreKeepsPersistedProtocol(t *testing.T) {
 				InitialBalance: 100, ScanIntervalMinutes: 3,
 			}))
 
-			tm := NewTraderManager()
+			tm := newStoppedOnCleanupManager(t)
 			require.NoError(t, tm.LoadUserTradersFromStore(st, "user-1"))
 			instance, err := tm.GetTrader("trader-restart")
 			require.NoError(t, err)

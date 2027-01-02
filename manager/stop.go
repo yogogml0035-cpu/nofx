@@ -412,15 +412,42 @@ func (tm *TraderManager) startStopKeeperLocked(at *trader.AutoTrader, st *store.
 	if err != nil || row == nil || row.UserID != userID {
 		return
 	}
+	interval := trader.StopKeeperSyncInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	intervalMs := interval.Milliseconds()
+
 	tm.mu.RLock()
 	factory := tm.adapterFactory
-	_, already := tm.keepers[traderID]
+	existing, already := tm.keepers[traderID]
 	tm.mu.RUnlock()
-	if already || factory == nil {
+	if already && existing.at == at {
+		return
+	}
+
+	tm.mu.Lock()
+	if current, running := tm.keepers[traderID]; running && current.at == at {
+		tm.mu.Unlock()
+		return
+	}
+	if _, running := tm.keepers[traderID]; running {
+		tm.stopKeeperLocked(traderID)
+	}
+	gen := tm.nextKeeperGenerationLocked()
+	tm.keeperTelemetry[traderID] = keeperTelemetryRecord{
+		instanceGeneration: gen, state: KeeperStateUnknown, checkIntervalMs: intervalMs, reason: "not_checked_yet",
+	}
+	tm.mu.Unlock()
+
+	if factory == nil {
+		tm.setKeeperStateForGeneration(traderID, gen, KeeperStateInterrupted, "probe_factory_unavailable")
+		logger.Warnf("⚠️ Stop keeper for %s not started: probe adapter factory unavailable", traderID)
 		return
 	}
 	ex, err := st.Exchange().GetByID(userID, row.ExchangeID)
 	if err != nil || ex == nil || !ex.Enabled {
+		tm.setKeeperStateForGeneration(traderID, gen, KeeperStateInterrupted, "exchange_unavailable")
 		logger.Warnf("⚠️ Stop keeper for %s not started: exchange configuration is unavailable", traderID)
 		return
 	}
@@ -428,25 +455,33 @@ func (tm *TraderManager) startStopKeeperLocked(at *trader.AutoTrader, st *store.
 	if accountKey != "" {
 		grant, grantErr := st.AccountExecution().Get(accountKey)
 		if grantErr != nil {
+			tm.setKeeperStateForGeneration(traderID, gen, KeeperStateUnknown, "account_authority_unreadable")
 			logger.Warnf("⚠️ Stop keeper for %s not started: account execution lookup failed for %s: %v", traderID, accountKey, grantErr)
 			return
 		}
 		if grant != nil && grant.Status == store.AccountExecutionGranted && grant.TraderID != traderID {
+			tm.setKeeperStateForGeneration(traderID, gen, KeeperStateInterrupted, "account_held_by_another_trader")
 			logger.Warnf("⚠️ Stop keeper for %s not started: account %s is held by trader %s", traderID, accountKey, grant.TraderID)
 			return
 		}
 		tm.mu.RLock()
+		heldInProcess := false
 		for otherID, auth := range tm.authorities {
 			if otherID != traderID && auth != nil && strings.TrimSpace(auth.AccountKey()) == accountKey {
-				tm.mu.RUnlock()
-				logger.Warnf("⚠️ Stop keeper for %s not started: account %s is held in-process by trader %s", traderID, accountKey, otherID)
-				return
+				heldInProcess = true
+				break
 			}
 		}
 		tm.mu.RUnlock()
+		if heldInProcess {
+			tm.setKeeperStateForGeneration(traderID, gen, KeeperStateInterrupted, "account_held_by_another_trader")
+			logger.Warnf("⚠️ Stop keeper for %s not started: account %s is held in-process by another trader", traderID, accountKey)
+			return
+		}
 	}
 	adapter, err := factory(ex, userID)
 	if err != nil {
+		tm.setKeeperStateForGeneration(traderID, gen, KeeperStateInterrupted, "probe_adapter_start_failed")
 		logger.Warnf("⚠️ Stop keeper for %s not started: cannot build the probe adapter: %v", traderID, err)
 		return
 	}
@@ -456,13 +491,11 @@ func (tm *TraderManager) startStopKeeperLocked(at *trader.AutoTrader, st *store.
 	if tm.keepers == nil {
 		tm.keepers = make(map[string]stopKeeper)
 	}
-	if _, running := tm.keepers[traderID]; running {
-		tm.mu.Unlock()
-		return
-	}
 	tm.keepers[traderID] = stopKeeper{at: at, accountKey: accountKey, stop: stop, done: done}
 	tm.mu.Unlock()
-	at.StartStopKeeperWithDone(adapter, stop, done)
+	at.StartStopKeeperWithDone(adapter, stop, done, func(checkErr error) {
+		tm.recordKeeperCheck(traderID, gen, checkErr)
+	})
 	logger.Infof("🛡️ [%s] Protection keeper started for the stopped trader", at.GetName())
 }
 
@@ -484,9 +517,9 @@ func (tm *TraderManager) stopAccountKeepers(accountKey string) []chan struct{} {
 		if keeperKey != accountKey {
 			continue
 		}
-		delete(tm.keepers, id)
-		close(keeper.stop)
-		dones = append(dones, keeper.done)
+		if done := tm.stopKeeperLocked(id); done != nil {
+			dones = append(dones, done)
+		}
 	}
 	return dones
 }
@@ -511,8 +544,25 @@ func waitKeeperDones(doneChs []chan struct{}) {
 // channel; the caller holds tm.mu.
 func (tm *TraderManager) stopKeeperLocked(traderID string) chan struct{} {
 	if keeper, ok := tm.keepers[traderID]; ok {
+		prev := tm.keeperTelemetry[traderID]
 		delete(tm.keepers, traderID)
 		close(keeper.stop)
+		gen := tm.nextKeeperGenerationLocked()
+		checkIntervalMs := prev.checkIntervalMs
+		if checkIntervalMs <= 0 {
+			interval := trader.StopKeeperSyncInterval
+			if interval <= 0 {
+				interval = 30 * time.Second
+			}
+			checkIntervalMs = interval.Milliseconds()
+		}
+		tm.keeperTelemetry[traderID] = keeperTelemetryRecord{
+			instanceGeneration: gen,
+			state:              KeeperStateInterrupted,
+			lastCheckedAtMs:    prev.lastCheckedAtMs,
+			checkIntervalMs:    checkIntervalMs,
+			reason:             "keeper_stopped",
+		}
 		return keeper.done
 	}
 	return nil

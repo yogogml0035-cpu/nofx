@@ -1208,6 +1208,8 @@ func TestHandoverStaleMarkRefetchesAndClosesPredecessorWhenStillUnusable(t *test
 		protection: types.PositionProtection{
 			StopLoss: 49000, TakeProfit: 52000, CoverageValid: true, Known: true,
 			Status: types.ProtectionStatusBothActive, PositionQuantity: 1, StopLossCoveredQuantity: 1,
+			TakeProfitCoveredQuantity: 1, ObservedStopLossPrice: 49000, ObservedTakeProfitPrice: 52000,
+			ObservedStopLossQuantity: 1, ObservedTakeProfitQuantity: 1,
 		},
 		placed: true,
 	}

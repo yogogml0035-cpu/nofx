@@ -226,6 +226,24 @@ func LossAtStop(notional, entry, stop float64) float64 {
 	return notional * math.Abs(entry-stop) / entry
 }
 
+// LossAtStopCapError 是本金止损亏损上限拒绝错误：消息只含固定模板与数值参数，可安全展示。
+type LossAtStopCapError struct {
+	Loss       float64
+	CapPercent float64
+	CapUSDT    float64
+	Notional   float64
+	Entry      float64
+	Stop       float64
+}
+
+func (e *LossAtStopCapError) Error() string {
+	return fmt.Sprintf(
+		"loss at stop %.4f USDT exceeds %.0f%% of principal (%.4f USDT): notional %.4f USDT, entry %.6f, stop %.6f",
+		e.Loss, e.CapPercent, e.CapUSDT, e.Notional, e.Entry, e.Stop)
+}
+
+func (e *LossAtStopCapError) UserSafeMessage() string { return e.Error() }
+
 // ValidateStopLossLoss 校验价格到止损价时的亏损不超过本金的 2%（D34）。
 // 开仓时入场价还不可知，用当前价（模型看到的现价）作为最接近的估计。
 // 等于上限允许；比较带极小相对容差，只吸收浮点噪声。
@@ -246,9 +264,10 @@ func ValidateStopLossLoss(notional, entry, stop, principal float64) error {
 	loss := LossAtStop(notional, entry, stop)
 	limit := principal * MaxLossPercentOfPrincipal / 100
 	if loss > limit*(1+1e-12) {
-		return fmt.Errorf(
-			"loss at stop %.4f USDT exceeds %.0f%% of principal (%.4f USDT): notional %.4f USDT, entry %.6f, stop %.6f",
-			loss, MaxLossPercentOfPrincipal, limit, notional, entry, stop)
+		return &LossAtStopCapError{
+			Loss: loss, CapPercent: MaxLossPercentOfPrincipal, CapUSDT: limit,
+			Notional: notional, Entry: entry, Stop: stop,
+		}
 	}
 	return nil
 }
@@ -322,9 +341,10 @@ func ValidatePositionStopLossLoss(pos PositionInfo, stop, principal float64) err
 	loss := LossAtPositionStop(pos, stop)
 	limit := principal * MaxLossPercentOfPrincipal / 100
 	if loss > limit*(1+1e-12) {
-		return fmt.Errorf(
-			"loss at stop %.4f USDT exceeds %.0f%% of principal (%.4f USDT): position %s %s quantity %.8f, entry %.6f, stop %.6f",
-			loss, MaxLossPercentOfPrincipal, limit, pos.Symbol, pos.Side, math.Abs(pos.Quantity), pos.EntryPrice, stop)
+		return &LossAtStopCapError{
+			Loss: loss, CapPercent: MaxLossPercentOfPrincipal, CapUSDT: limit,
+			Notional: math.Abs(pos.Quantity) * pos.EntryPrice, Entry: pos.EntryPrice, Stop: stop,
+		}
 	}
 	return nil
 }

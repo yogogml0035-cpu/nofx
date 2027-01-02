@@ -2,17 +2,13 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"nofx/accountlock"
 )
 
 // The same cases back the CLI self-test that make infra-check runs, so a
 // failing contract cannot pass the gate either way.
 func TestSelfTestCases(t *testing.T) {
-	t.Cleanup(cleanupTempDirs)
 	for _, tc := range selfTestCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.fn(); err != nil {
@@ -49,21 +45,6 @@ func TestCompareCompatibility(t *testing.T) {
 				t.Fatalf("want error mentioning %q, got %v", tc.wantErr, err)
 			}
 		})
-	}
-}
-
-func TestCheckVolumeRejectsStaleDeployment(t *testing.T) {
-	dir := mustTempDir()
-	if err := accountlock.InitVolume(dir, "vol-test", "main", "dev"); err != nil {
-		t.Fatal(err)
-	}
-	// A record for a deployment the operator no longer expects is stale.
-	stale := `{"deployment_id":"old-stack","volume_id":"vol-test","registered_at":"2026-01-01T00:00:00Z"}`
-	if err := os.WriteFile(filepath.Join(dir, "deployments", "old-stack.json"), []byte(stale), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckVolume(dir, "vol-test", []string{"main", "dev"}); err == nil {
-		t.Fatal("stale deployment record passed")
 	}
 }
 

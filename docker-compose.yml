@@ -20,19 +20,11 @@ services:
       - ./.env:/app/.env
       - ./data:/app/data
       - ${NOFX_SERVICE_CERT_DIR:-./certs}/backend:/certs:ro
-      # Shared execution lock volume. The main and dev-offline stacks mount the
-      # same controlled volume so one real account has one writer.
-      - execution:/execution
       - /etc/localtime:/etc/localtime:ro
     env_file:
       - .env
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      # Deployment identity written into the lock volume's ownership record.
-      - NOFX_DEPLOYMENT_ID=${NOFX_DEPLOYMENT_ID:-nofx-local}
-      # Empty keeps the legacy data/execution-locks beside the database; a
-      # shared volume path enables the marker-checked cross-environment mode.
-      - NOFX_EXECUTION_VOLUME=${NOFX_EXECUTION_VOLUME:-}
       # Backend half of the Harness mTLS protocol (internal network only).
       - NOFX_HARNESS_URL=${NOFX_HARNESS_URL:-https://nofx-harness:8787}
       - NOFX_HARNESS_SERVER_NAME=${NOFX_HARNESS_SERVER_NAME:-nofx-harness}
@@ -54,8 +46,8 @@ services:
       start_period: 60s
 
   # Independent Harness service (model loops). It never mounts the backend
-  # .env, the business data volume or the execution lock volume, and it has no
-  # host port: the backend reaches it on the internal network.
+  # .env or the business data volume, and it has no host port: the backend
+  # reaches it on the internal network.
   nofx-harness:
     build:
       context: .
@@ -111,4 +103,3 @@ networks:
 
 volumes:
   nofx-harness-data:
-  execution:

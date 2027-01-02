@@ -17,7 +17,7 @@ export function InsecureOriginWarning({
   return (
     <div
       role="alert"
-      className="mb-5 text-xs bg-nofx-danger/10 border border-nofx-danger/30 text-nofx-danger px-3 py-2 rounded-lg font-sans leading-relaxed"
+      className="mb-5 text-xs bg-destructive/10 border border-destructive/30 text-foreground px-3 py-2 rounded-lg font-sans leading-relaxed"
     >
       <strong>{t('insecureOriginTitle', language)}</strong>{' '}
       {t('insecureOriginBody', language)}

@@ -4,7 +4,9 @@ import { AdvancedChart } from './AdvancedChart'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 import { strategyApi } from '../../lib/api/strategies'
-import { NofxSelect } from '../ui/select'
+import { Combobox } from '@/components/ui/select'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { BarChart3, CandlestickChart } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 
@@ -107,7 +109,7 @@ export function ChartTabs({
 
   return (
     <div
-      className={`rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter relative z-10 w-full flex flex-col transition-all duration-300 ${
+      className={`relative z-10 flex w-full min-w-0 flex-col rounded-lg border border-border bg-card text-card-foreground transition-all duration-300 ${
         activeTab === 'kline'
           ? 'h-[460px] lg:h-full lg:min-h-0'
           : 'min-h-[460px] lg:h-full lg:min-h-0'
@@ -119,68 +121,74 @@ export function ChartTabs({
         Desktop: Standard flex-wrap/nowrap
       */}
       <div
-        className="relative z-20 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-3 py-2 shrink-0 backdrop-blur-md bg-nofx-bg/80 rounded-t-lg"
-        style={{ borderBottom: '1px solid rgba(25, 36, 52, 0.14)' }}
+        className="relative z-20 flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 rounded-t-lg border-b border-border bg-muted/50 px-3 py-2"
       >
         <div className="flex flex-nowrap items-center gap-1 shrink-0">
-          <button
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'equity' ? 'secondary' : 'ghost'}
+            aria-pressed={activeTab === 'equity'}
             onClick={() => setActiveTab('equity')}
-            className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
-              activeTab === 'equity'
-                ? 'bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20'
-                : 'text-nofx-text-muted hover:text-nofx-text-main hover:bg-black/5'
-            }`}
+            className={`h-7 gap-1.5 px-2.5 text-[11px] ${activeTab === 'equity' ? 'border border-primary/30 bg-accent text-accent-foreground' : 'text-muted-foreground'}`}
           >
-            <BarChart3 className="w-3.5 h-3.5" />
+            <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden md:inline">
               {t('accountEquityCurve', language)}
             </span>
             <span className="md:hidden">Eq</span>
-          </button>
+          </Button>
 
-          <button
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'kline' ? 'secondary' : 'ghost'}
+            aria-pressed={activeTab === 'kline'}
             onClick={() => {
               setActiveTab('kline')
               onSymbolChange?.(chartSymbol)
             }}
-            className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
-              activeTab === 'kline'
-                ? 'bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20'
-                : 'text-nofx-text-muted hover:text-nofx-text-main hover:bg-black/5'
-            }`}
+            className={`h-7 gap-1.5 px-2.5 text-[11px] ${activeTab === 'kline' ? 'border border-primary/30 bg-accent text-accent-foreground' : 'text-muted-foreground'}`}
           >
-            <CandlestickChart className="w-3.5 h-3.5" />
+            <CandlestickChart className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden md:inline">
               {t('marketChart', language)}
             </span>
             <span className="md:hidden">Kline</span>
-          </button>
+          </Button>
         </div>
 
         {activeTab === 'kline' && (
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-            <NofxSelect
+            <Combobox
               value={chartSymbol}
-              onChange={(val) => updateChartSymbol(val)}
+              onValueChange={(val) => updateChartSymbol(val)}
               options={symbolOptions.map((s) => ({ value: s, label: s }))}
               size="sm"
               aria-label={t('symbol', language)}
-              className="shrink-0 max-w-[140px] bg-nofx-bg-deeper px-2 py-1 text-[11px] font-bold text-nofx-text-main font-mono"
+              searchPlaceholder={t('symbol', language)}
+              emptyText={
+                language === 'zh' ? '无匹配交易对' : 'No matching symbols'
+              }
+              className="w-auto shrink-0 max-w-[140px] font-mono font-bold"
             />
 
-            <div className="flex items-center shrink-0 bg-nofx-bg-deeper rounded border border-[rgba(25,36,52,0.14)] overflow-x-auto no-scrollbar max-w-[200px] md:max-w-none">
+            <div className="no-scrollbar flex max-w-[200px] shrink-0 items-center overflow-x-auto rounded border border-border bg-muted md:max-w-none">
               {INTERVALS.map((int) => (
-                <button
+                <Button
                   key={int.value}
+                  type="button"
+                  variant="ghost"
                   onClick={() => setInterval(int.value)}
-                  className={`px-2 py-1 text-[10px] font-medium transition-all ${
+                  aria-pressed={interval === int.value}
+                  className={`h-6 shrink-0 rounded-none px-2 text-[10px] ${
                     interval === int.value
-                      ? 'bg-nofx-gold/20 text-nofx-gold'
-                      : 'text-nofx-text-muted hover:text-nofx-text-main hover:bg-black/5'
+                      ? 'bg-accent font-semibold text-accent-foreground hover:bg-accent'
+                      : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
                   }`}
                 >
                   {int.label}
-                </button>
+                </Button>
               ))}
             </div>
 
@@ -189,26 +197,28 @@ export function ChartTabs({
               onSubmit={handleSymbolSubmit}
               className="hidden md:flex items-center shrink-0"
             >
-              <input
+              <Input
                 type="text"
+                aria-label={t('symbol', language)}
                 value={symbolInput}
                 onChange={(e) => setSymbolInput(e.target.value)}
                 placeholder="Sym"
-                className="w-16 px-2 py-1 bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] rounded-l text-[10px] text-nofx-text-main placeholder-nofx-text-muted focus:outline-hidden focus:border-nofx-gold/50 font-mono transition-colors"
+                className="h-6 w-16 rounded-r-none border-border bg-card px-2 py-1 font-mono text-[10px]"
               />
-              <button
+              <Button
                 type="submit"
-                className="px-2 py-1 bg-black/5 border border-[rgba(25,36,52,0.14)] border-l-0 rounded-r text-[10px] text-nofx-text-muted hover:text-nofx-text-main hover:bg-black/10 transition-all"
+                variant="outline"
+                className="h-6 rounded-l-none border-border border-l-0 px-2 text-[10px] text-muted-foreground hover:text-foreground"
               >
                 Go
-              </button>
+              </Button>
             </form>
           </div>
         )}
       </div>
 
       {/* Tab Content - Chart autosizes to this container */}
-      <div className="relative flex-1 bg-nofx-bg/50 rounded-b-lg overflow-hidden h-full min-h-0">
+      <div className="relative h-full min-h-0 flex-1 overflow-hidden rounded-b-lg bg-card">
         <AnimatePresence mode="wait">
           {activeTab === 'equity' ? (
             <motion.div

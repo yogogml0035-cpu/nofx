@@ -61,24 +61,21 @@ func runCompose(args []string) error {
 
 // renderData is every value the out-of-repo Compose templates need.
 type renderData struct {
-	SHA                   string
-	Timezone              string
-	MainPort              int
-	DevPort               int
-	MainDeploymentID      string
-	DevDeploymentID       string
-	LockVolume            string
-	CertDir               string
-	DevCertDir            string
-	EnvFile               string
-	DevEnvFile            string
-	MainDataDir           string
-	DevDataVolume         string
-	HarnessDataVolume     string
-	DevHarnessDataVolume  string
-	BackendImage          string
-	FrontendImage         string
-	HarnessImage          string
+	SHA                  string
+	Timezone             string
+	MainPort             int
+	DevPort              int
+	CertDir              string
+	DevCertDir           string
+	EnvFile              string
+	DevEnvFile           string
+	MainDataDir          string
+	DevDataVolume        string
+	HarnessDataVolume    string
+	DevHarnessDataVolume string
+	BackendImage         string
+	FrontendImage        string
+	HarnessImage         string
 }
 
 func runComposeRender(args []string) error {
@@ -88,9 +85,6 @@ func runComposeRender(args []string) error {
 	timezone := fs.String("timezone", "Asia/Shanghai", "container timezone")
 	mainPort := fs.Int("main-port", 8888, "main stack frontend port")
 	devPort := fs.Int("dev-port", 1188, "dev-offline frontend port")
-	mainID := fs.String("main-deployment-id", "nofx-main", "main stack deployment ID")
-	devID := fs.String("dev-deployment-id", "nofx-dev-offline", "dev-offline deployment ID")
-	lockVolume := fs.String("lock-volume", "nofx-execution", "shared execution lock volume")
 	certDir := fs.String("cert-dir", "", "main stack certificate directory")
 	devCertDir := fs.String("dev-cert-dir", "", "dev-offline certificate directory")
 	envFile := fs.String("env-file", "", "main stack backend .env path")
@@ -114,15 +108,11 @@ func runComposeRender(args []string) error {
 			return fmt.Errorf("--%s is required", name)
 		}
 	}
-	if *mainID == *devID {
-		return fmt.Errorf("deployment IDs must be unique: both are %q", *mainID)
-	}
 	if strings.Contains(filepath.Clean(*out), ".nofx-local") {
 		return fmt.Errorf("--out must not be inside .nofx-local; render to a temp directory and copy deliberately")
 	}
 	data := renderData{
 		SHA: *sha, Timezone: *timezone, MainPort: *mainPort, DevPort: *devPort,
-		MainDeploymentID: *mainID, DevDeploymentID: *devID, LockVolume: *lockVolume,
 		CertDir: *certDir, DevCertDir: *devCertDir, EnvFile: *envFile, DevEnvFile: *devEnvFile,
 		MainDataDir: *mainDataDir, DevDataVolume: *devDataVolume,
 		HarnessDataVolume: *harnessData, DevHarnessDataVolume: *devHarnessData,
@@ -156,8 +146,7 @@ func runComposeRender(args []string) error {
 	if err := checkHarnessIsolation(false, "docker-compose.yml", devPath); err != nil {
 		return fmt.Errorf("dev-offline override: %w", err)
 	}
-	fmt.Printf("rendered %s and %s; deployment IDs %s / %s are unique\n",
-		mainPath, devPath, data.MainDeploymentID, data.DevDeploymentID)
+	fmt.Printf("rendered %s and %s\n", mainPath, devPath)
 	return nil
 }
 

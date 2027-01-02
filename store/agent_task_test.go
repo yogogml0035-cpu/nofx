@@ -534,9 +534,8 @@ func TestAgentTaskCompressionIsDeterministicAndDedupSurvives(t *testing.T) {
 	assert.Equal(t, 3, first.PromptTokens)
 	assert.Equal(t, 4, first.CompletionTokens)
 	require.Len(t, first.Tools, 1)
-	assert.Equal(t, "get_positions", first.Tools[0].Name)
-	require.NotNil(t, first.Tools[0].OK)
-	assert.True(t, *first.Tools[0].OK)
+	assert.Equal(t, "positions", first.Tools[0].Kind)
+	assert.Equal(t, "completed", first.Tools[0].State)
 
 	ok, err := tasks.CommitTerminal(ctx, task.ID, 1, AgentTaskCompleted, "")
 	require.NoError(t, err)

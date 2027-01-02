@@ -1,11 +1,19 @@
-import React, { createContext, useContext, useState, useEffect } from 'react'
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useCallback,
+} from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
+import { useSWRConfig } from 'swr'
 import { getSystemConfig, invalidateSystemConfig } from '../lib/config'
 import { reset401Flag, httpClient } from '../lib/httpClient'
 import { normalizeLanguage } from '../i18n/translations'
 import { ROUTES } from '../router/paths'
 import { useLanguage } from './LanguageContext'
+import { useAgentChatStore } from '../stores/agentChatStore'
 
 interface User {
   id: string
@@ -44,6 +52,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [token, setToken] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const { cache } = useSWRConfig()
+  const clearPrivateClientState = useCallback(() => {
+    localStorage.removeItem('auth_token')
+    localStorage.removeItem('auth_user')
+    localStorage.removeItem('user_id')
+    for (const key of Array.from(cache.keys())) {
+      cache.delete(key)
+    }
+  }, [cache])
 
   useEffect(() => {
     // Reset 401 flag on page load to allow fresh 401 handling
@@ -62,8 +79,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         setIsLoading(false)
       })
-      .catch((err) => {
-        console.error('Failed to fetch system config:', err)
+      .catch(() => {
         // On error, continue checking local storage
         const savedToken = localStorage.getItem('auth_token')
         const savedUser = localStorage.getItem('auth_user')
@@ -79,11 +95,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Listen for unauthorized events from httpClient (401 responses)
   useEffect(() => {
     const handleUnauthorized = () => {
-      console.log('Unauthorized event received - clearing auth state')
-      // Clear auth state when 401 is detected
+      clearPrivateClientState()
+      useAgentChatStore.getState().clearAllSessionMemory()
       setUser(null)
       setToken(null)
-      // Note: localStorage cleanup is already done in httpClient
     }
 
     window.addEventListener('unauthorized', handleUnauthorized)
@@ -91,11 +106,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       window.removeEventListener('unauthorized', handleUnauthorized)
     }
-  }, [])
+  }, [clearPrivateClientState])
 
   const handlePostAuthSuccess = (authToken: string, userInfo: User) => {
+    if (useAgentChatStore.getState().activeUserId !== userInfo.id) {
+      useAgentChatStore.getState().clearAllSessionMemory()
+    }
     reset401Flag()
 
+    clearPrivateClientState()
     localStorage.setItem('auth_token', authToken)
     localStorage.setItem('auth_user', JSON.stringify(userInfo))
     localStorage.setItem('user_id', userInfo.id)
@@ -105,10 +124,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })
 
     const returnUrl = sessionStorage.getItem('returnUrl')
-    const nextPath = returnUrl || ROUTES.workspace
     if (returnUrl) {
       sessionStorage.removeItem('returnUrl')
     }
+    const nextPath =
+      returnUrl &&
+      returnUrl.startsWith('/') &&
+      !returnUrl.startsWith('//')
+        ? returnUrl
+        : ROUTES.workspace
 
     navigate(nextPath)
   }
@@ -165,6 +189,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           id: data.user_id || 'admin',
           email: data.email || 'admin@localhost',
         }
+        if (useAgentChatStore.getState().activeUserId !== userInfo.id) {
+          useAgentChatStore.getState().clearAllSessionMemory()
+        }
+        clearPrivateClientState()
         localStorage.setItem('auth_token', data.token)
         localStorage.setItem('auth_user', JSON.stringify(userInfo))
         flushSync(() => {
@@ -176,7 +204,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const returnUrl = sessionStorage.getItem('returnUrl')
         if (returnUrl) {
           sessionStorage.removeItem('returnUrl')
-          navigate(returnUrl)
+          navigate(
+            returnUrl.startsWith('/') && !returnUrl.startsWith('//')
+              ? returnUrl
+              : ROUTES.workspace
+          )
         } else {
           navigate(ROUTES.workspace)
         }
@@ -250,6 +282,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // remotely. The reset-password page shows the operator how to run it.
 
   const logout = () => {
+    useAgentChatStore.getState().clearAllSessionMemory()
     const savedToken = localStorage.getItem('auth_token')
     if (savedToken) {
       fetch('/api/logout', {
@@ -259,10 +292,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         /* ignore network errors on logout */
       })
     }
+    clearPrivateClientState()
+    sessionStorage.removeItem('returnUrl')
     setUser(null)
     setToken(null)
-    localStorage.removeItem('auth_token')
-    localStorage.removeItem('auth_user')
     invalidateSystemConfig()
     navigate(ROUTES.home)
   }

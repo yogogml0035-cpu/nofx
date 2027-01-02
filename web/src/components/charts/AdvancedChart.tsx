@@ -1100,8 +1100,8 @@ export function AdvancedChart({
         <div className="flex items-center gap-4">
           {/* Symbol & Interval */}
           <div className="flex items-center gap-2">
-            <span className="text-sm font-bold text-nofx-text">{symbol}</span>
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-nofx-gold/10 text-nofx-gold">
+            <span className="text-sm font-bold text-foreground">{symbol}</span>
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent text-accent-foreground">
               {interval}
             </span>
           </div>
@@ -1135,23 +1135,23 @@ export function AdvancedChart({
               </span>
 
               {/* Compact H/L */}
-              <div className="flex items-center gap-2 text-[11px] text-nofx-text-muted">
+              <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                 <span>
                   H{' '}
-                  <span className="text-nofx-text">
+                  <span className="text-foreground">
                     {marketStats.high.toFixed(2)}
                   </span>
                 </span>
                 <span>
                   L{' '}
-                  <span className="text-nofx-text">
+                  <span className="text-foreground">
                     {marketStats.low.toFixed(2)}
                   </span>
                 </span>
                 {marketStats.quoteVolume > 0 && (
                   <span>
                     Vol(USDT){' '}
-                    <span className="text-nofx-text">
+                    <span className="text-foreground">
                       {formatVolume(marketStats.quoteVolume)}
                     </span>
                   </span>
@@ -1164,7 +1164,7 @@ export function AdvancedChart({
         {/* Right: Controls */}
         <div className="flex items-center gap-1.5">
           {loading && (
-            <span className="text-[10px] text-nofx-gold animate-pulse mr-2">
+            <span className="text-[10px] text-primary animate-pulse mr-2">
               {t('advancedChart.updating', language)}
             </span>
           )}
@@ -1223,7 +1223,7 @@ export function AdvancedChart({
             }}
           >
             {openOrdersError ? (
-              <span className="font-semibold text-nofx-danger" role="alert">
+              <span className="font-semibold text-foreground" role="alert">
                 ⚠ {t('advancedChart.protectionUnreadable', language)}:{' '}
                 {openOrdersError}
               </span>
@@ -1236,8 +1236,8 @@ export function AdvancedChart({
                     key={order.order_id}
                     className={`rounded-sm px-1.5 py-0.5 font-semibold ${
                       isSL
-                        ? 'bg-nofx-danger/10 text-nofx-danger'
-                        : 'bg-nofx-success/10 text-nofx-success'
+                        ? 'bg-destructive/10 text-foreground'
+                        : 'bg-success/10 text-foreground'
                     }`}
                   >
                     {isSL
@@ -1270,14 +1270,14 @@ export function AdvancedChart({
             style={{ borderColor: 'rgba(25,36,52, 0.14)' }}
           >
             <div className="flex items-center gap-2">
-              <BarChart2 className="w-4 h-4 text-nofx-gold" />
-              <h4 className="text-sm font-bold text-nofx-text">
+              <BarChart2 className="w-4 h-4 text-primary" aria-hidden="true" />
+              <h4 className="text-sm font-bold text-foreground">
                 {t('advancedChart.technicalIndicators', language)}
               </h4>
             </div>
             <button
               onClick={() => setShowIndicatorPanel(false)}
-              className="text-nofx-text-muted hover:text-nofx-text transition-colors"
+            className="text-muted-foreground hover:text-foreground transition-colors"
             >
               <span className="text-lg">×</span>
             </button>
@@ -1295,18 +1295,18 @@ export function AdvancedChart({
                     type="checkbox"
                     checked={indicator.enabled}
                     onChange={() => toggleIndicator(indicator.id)}
-                    className="w-4 h-4 rounded border-[rgba(25,36,52,0.3)] text-nofx-gold focus:ring-2 focus:ring-nofx-gold/50"
+                    className="w-4 h-4 rounded accent-primary border-input focus:ring-2 focus:ring-ring"
                   />
                 </div>
                 <div
                   className="w-8 h-3 rounded-sm border border-[rgba(25,36,52,0.14)]"
                   style={{ backgroundColor: indicator.color }}
                 ></div>
-                <span className="text-sm text-nofx-text-muted group-hover:text-nofx-text transition-colors flex-1">
+                <span className="text-sm text-muted-foreground group-hover:text-foreground transition-colors flex-1">
                   {indicator.name}
                 </span>
                 {indicator.enabled && (
-                  <span className="text-xs text-nofx-gold">●</span>
+                  <span className="text-xs text-primary">●</span>
                 )}
               </label>
             ))}
@@ -1314,7 +1314,7 @@ export function AdvancedChart({
 
           {/* Bottom hint */}
           <div
-            className="px-4 py-2 text-xs text-nofx-text-muted border-t"
+            className="px-4 py-2 text-xs text-muted-foreground border-t"
             style={{ borderColor: 'rgba(25,36,52, 0.14)' }}
           >
             {t('advancedChart.clickToToggle', language)}
@@ -1328,16 +1328,6 @@ export function AdvancedChart({
           ref={chartContainerRef}
           style={{ height: '100%', width: '100%' }}
         />
-
-        {/* TradingView Lightweight Charts 页面归属（上游许可的链接要求，替代已关闭的 attributionLogo） */}
-        <a
-          href="https://www.tradingview.com/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="absolute bottom-1 right-2 z-10 text-[9px] text-nofx-text-muted/60 transition-colors hover:text-nofx-text-muted"
-        >
-          Charts by TradingView Lightweight Charts™
-        </a>
 
         {/* OHLC Tooltip */}
         {tooltipData && (
@@ -1460,7 +1450,7 @@ export function AdvancedChart({
         >
           <div className="text-center">
             <div className="text-2xl mb-2">⚠️</div>
-            <div style={{ color: '#D6433A' }}>{error}</div>
+            <div className="text-sm font-semibold text-foreground">{error}</div>
           </div>
         </div>
       )}

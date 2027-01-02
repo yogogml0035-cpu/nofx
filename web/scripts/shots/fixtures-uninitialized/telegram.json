@@ -1,0 +1,5 @@
+{
+  "token_masked": "123456:ABC***XYZ",
+  "is_bound": false,
+  "model_id": "t01_model"
+}

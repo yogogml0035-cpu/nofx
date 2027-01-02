@@ -90,10 +90,10 @@ func TestStopPersistenceMigrationsPostgres(t *testing.T) {
 		Where("id = ?", stopPersistenceMigrationID).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
 
-	// The stop-pending mark is the same shared-volume contract on this database.
+	// The stop-pending mark lives beside the locks in the configured directory.
 	dir := filepath.Join(t.TempDir(), "execution")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	t.Setenv("NOFX_EXECUTION_VOLUME", dir)
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", dir)
 	path, err := WriteStopPending(StopPendingMark{OperationID: "op-pg", TraderID: "trader-pg", UserID: "user-pg", AccountKey: "acct-pg", RunID: 3})
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(dir, "stop-pending", "acct-pg", "op-pg.json"), path)

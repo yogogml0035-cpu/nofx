@@ -1,6 +1,7 @@
 import { ConfirmDialogProvider } from './components/common/ConfirmDialog'
 import { AuthProvider } from './contexts/AuthContext'
 import { LanguageProvider } from './contexts/LanguageContext'
+import { TooltipProvider } from './components/ui/tooltip'
 import { AppRoutes } from './router/AppRoutes'
 
 export default function App() {
@@ -8,7 +9,9 @@ export default function App() {
     <LanguageProvider>
       <AuthProvider>
         <ConfirmDialogProvider>
-          <AppRoutes />
+          <TooltipProvider delayDuration={300}>
+            <AppRoutes />
+          </TooltipProvider>
         </ConfirmDialogProvider>
       </AuthProvider>
     </LanguageProvider>

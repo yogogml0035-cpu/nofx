@@ -42,7 +42,7 @@ export function BoardTable({
     <div className="data-card">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <h3 className="text-[15px] font-semibold text-nofx-text">{title}</h3>
+          <h3 className="text-[15px] font-semibold text-foreground">{title}</h3>
           {help && (
             <HelpTip label={title}>
               <p>{help.desc}</p>
@@ -57,15 +57,15 @@ export function BoardTable({
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-muted-foreground">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-foreground">
           {error}
         </div>
       ) : rows.length === 0 ? (
-        <div className="py-6 text-center text-xs text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-muted-foreground">
           {emptyText || t('dataPage.noData', language)}
         </div>
       ) : (
@@ -74,13 +74,13 @@ export function BoardTable({
             scrollable ? 'max-h-[480px] overflow-auto' : 'overflow-x-auto'
           }
         >
-          <table className="w-full nofx-panel-table text-xs">
+          <table className="w-full text-xs">
             <thead>
               <tr>
                 {columns.map((col) => (
                   <th
                     key={col.key}
-                    className={`sticky top-0 z-10 bg-nofx-bg-lighter whitespace-nowrap ${
+                    className={`sticky top-0 z-10 bg-card px-2.5 py-2 text-xs font-medium text-muted-foreground normal-case tracking-normal whitespace-nowrap ${
                       col.align === 'right' ? 'text-right' : 'text-left'
                     }`}
                   >
@@ -91,11 +91,11 @@ export function BoardTable({
             </thead>
             <tbody>
               {rows.map((row, i) => (
-                <tr key={i} className="text-nofx-text">
+                <tr key={i} className="text-foreground">
                   {columns.map((col) => (
                     <td
                       key={col.key}
-                      className={`font-mono whitespace-nowrap ${
+                      className={`font-mono px-2.5 py-2 whitespace-nowrap ${
                         col.align === 'right' ? 'text-right' : 'text-left'
                       }`}
                     >

@@ -1,371 +1,459 @@
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { NofxSelect, type SelectOption } from './select'
+import './test-dom'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import { useState } from 'react'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Combobox,
+  type SelectOption,
+} from './select'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from './dialog'
 
-const BASE_OPTIONS: SelectOption[] = [
-  { value: 'btc', label: 'BTC/USDT' },
-  { value: 'eth', label: 'ETH/USDT' },
-  { value: 'sol', label: 'SOL/USDT' },
+afterEach(cleanup)
+
+const PAIR_OPTIONS: SelectOption[] = [
+  { value: 'btc', label: 'Bitcoin (BTC)', description: 'BTC perpetual' },
+  { value: 'eth', label: 'Ethereum (ETH)', disabled: true },
+  { value: 'sol', label: 'Solana (SOL)' },
+  { value: 'arb', label: 'Arbitrum (ARB)' },
 ]
 
-describe('NofxSelect', () => {
-  it('renders an accessible combobox trigger, opens a portal listbox on click, marks the selected option, and selects on click', () => {
-    const onChange = vi.fn()
-    render(
-      <NofxSelect
-        id="symbol-select"
-        value="btc"
-        onChange={onChange}
-        options={BASE_OPTIONS}
+function PlainPairSelect({
+  onValueChange = vi.fn(),
+  disabled,
+}: {
+  onValueChange?: (value: string) => void
+  disabled?: boolean
+}) {
+  const [value, setValue] = useState('btc')
+  return (
+    <Select
+      value={value}
+      onValueChange={(next) => {
+        setValue(next)
+        onValueChange(next)
+      }}
+      disabled={disabled}
+    >
+      <SelectTrigger
         aria-label="Trading pair"
-        data-testid="pair-select"
-      />
-    )
+        data-testid="pair-trigger"
+        className="w-56"
+      >
+        <SelectValue placeholder="Choose a pair" />
+      </SelectTrigger>
+      <SelectContent>
+        {PAIR_OPTIONS.map((opt) => (
+          <SelectItem key={opt.value} value={opt.value} disabled={opt.disabled}>
+            {opt.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+describe('Select (shadcn compound)', () => {
+  it('renders an ARIA combobox button trigger, opens a listbox, shows selected label, and selects on click', async () => {
+    const onValueChange = vi.fn()
+    render(<PlainPairSelect onValueChange={onValueChange} />)
 
     const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
     expect(trigger.tagName).toBe('BUTTON')
-    expect(trigger).toHaveAttribute('type', 'button')
-    expect(trigger).toHaveAttribute('id', 'symbol-select')
-    expect(trigger).toHaveAttribute('data-testid', 'pair-select')
-    expect(trigger).toHaveAttribute('aria-haspopup', 'listbox')
+    expect(trigger).toHaveAttribute('data-testid', 'pair-trigger')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    expect(trigger).toHaveTextContent('BTC/USDT')
+    expect(trigger).toHaveTextContent('Bitcoin (BTC)')
     expect(screen.queryByRole('listbox')).toBeNull()
-
-    const listboxId = trigger.getAttribute('aria-controls')
-    expect(listboxId).toBeTruthy()
 
     fireEvent.click(trigger)
-
-    expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    const listbox = screen.getByRole('listbox')
-    expect(listbox).toHaveAttribute('id', listboxId)
-
-    const options = screen.getAllByRole('option')
-    expect(options).toHaveLength(3)
+    const listbox = await screen.findByRole('listbox')
+    await waitFor(() =>
+      expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    )
+    const options = within(listbox).getAllByRole('option')
+    expect(options).toHaveLength(4)
     expect(options[0]).toHaveAttribute('aria-selected', 'true')
     expect(options[1]).toHaveAttribute('aria-selected', 'false')
-    expect(options[0].querySelector('svg')).not.toBeNull()
-    expect(options[1].querySelector('svg')).toBeNull()
+    expect(options[2]).toHaveAttribute('aria-selected', 'false')
+    expect(options[1]).toHaveAttribute('data-disabled')
 
-    fireEvent.click(options[1])
-
-    expect(onChange).toHaveBeenCalledWith('eth')
-    expect(screen.queryByRole('listbox')).toBeNull()
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(options[2])
+    expect(onValueChange).toHaveBeenCalledWith('sol')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(trigger).toHaveTextContent('Solana (SOL)')
   })
 
-  it('shows placeholder when no option matches value', () => {
-    render(
-      <NofxSelect
-        value=""
-        onChange={vi.fn()}
-        options={BASE_OPTIONS}
-        placeholder="Choose a pair"
-        aria-label="Trading pair"
-      />
-    )
-
-    expect(
-      screen.getByRole('combobox', { name: 'Trading pair' })
-    ).toHaveTextContent('Choose a pair')
-  })
-
-  it('blocks opening when disabled and closes if disabled while open', () => {
-    const onChange = vi.fn()
+  it('shows placeholder when value is empty and blocks opening when disabled', () => {
     const { rerender } = render(
-      <NofxSelect
-        value="btc"
-        onChange={onChange}
-        options={BASE_OPTIONS}
-        disabled
-        aria-label="Trading pair"
-      />
+      <Select value="" onValueChange={vi.fn()}>
+        <SelectTrigger aria-label="Trading pair">
+          <SelectValue placeholder="Choose a pair" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="btc">Bitcoin (BTC)</SelectItem>
+        </SelectContent>
+      </Select>
     )
 
     const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
+    expect(trigger).toHaveTextContent('Choose a pair')
+
+    rerender(
+      <Select value="" onValueChange={vi.fn()} disabled>
+        <SelectTrigger aria-label="Trading pair">
+          <SelectValue placeholder="Choose a pair" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="btc">Bitcoin (BTC)</SelectItem>
+        </SelectContent>
+      </Select>
+    )
+    expect(trigger).toBeDisabled()
+    expect(trigger).toHaveAttribute('data-disabled')
+    fireEvent.click(trigger)
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('supports ArrowDown/ArrowUp skipping disabled items and Enter selection with focus return', async () => {
+    const onValueChange = vi.fn()
+    render(<PlainPairSelect onValueChange={onValueChange} />)
+    const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
+    trigger.focus()
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    const listbox = await screen.findByRole('listbox')
+    await waitFor(() =>
+      expect(listbox.contains(document.activeElement)).toBe(true)
+    )
+
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    await waitFor(() =>
+      expect(screen.getByRole('option', { name: 'Solana (SOL)' })).toHaveFocus()
+    )
+
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    await waitFor(() =>
+      expect(
+        screen.getByRole('option', { name: 'Arbitrum (ARB)' })
+      ).toHaveFocus()
+    )
+
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    await waitFor(() =>
+      expect(screen.getByRole('option', { name: 'Solana (SOL)' })).toHaveFocus()
+    )
+
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+    expect(onValueChange).toHaveBeenCalledWith('sol')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
+  it('closes on Escape, restores focus to trigger, and does not change value', async () => {
+    const onValueChange = vi.fn()
+    render(<PlainPairSelect onValueChange={onValueChange} />)
+    const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
+
+    fireEvent.click(trigger)
+    await screen.findByRole('listbox')
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(trigger).toHaveTextContent('Bitcoin (BTC)')
+  })
+})
+
+describe('Combobox (searchable shadcn pattern)', () => {
+  function ControlledCombobox({
+    onValueChange = vi.fn(),
+    disabled,
+    initialValue = 'btc',
+  }: {
+    onValueChange?: (value: string) => void
+    disabled?: boolean
+    initialValue?: string
+  }) {
+    const [value, setValue] = useState(initialValue)
+    return (
+      <Combobox
+        value={value}
+        onValueChange={(next) => {
+          setValue(next)
+          onValueChange(next)
+        }}
+        options={PAIR_OPTIONS}
+        disabled={disabled}
+        placeholder="Choose asset"
+        searchPlaceholder="Search assets"
+        emptyText="No matching assets"
+        aria-label="Asset"
+        data-testid="asset-combobox"
+      />
+    )
+  }
+
+  it('opens a combobox with an accessible search input and selects an option by click with focus returned to trigger', async () => {
+    const onValueChange = vi.fn()
+    render(<ControlledCombobox onValueChange={onValueChange} />)
+
+    const trigger = screen.getByTestId('asset-combobox')
+    expect(trigger.tagName).toBe('BUTTON')
+    expect(trigger).toHaveAttribute('data-testid', 'asset-combobox')
+    expect(trigger).toHaveTextContent('Bitcoin (BTC)')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger).not.toHaveAttribute('role', 'combobox')
+    expect(trigger).not.toHaveAttribute('aria-activedescendant')
+    expect(trigger).toHaveAttribute('aria-haspopup', 'listbox')
+
+    fireEvent.click(trigger)
+    const listbox = await screen.findByRole('listbox')
+    const input = screen.getByLabelText('Search assets')
+    await waitFor(() => expect(input).toHaveFocus())
+
+    expect(input).toHaveAttribute('role', 'combobox')
+    expect(input.tagName).toBe('INPUT')
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    expect(input).toHaveAttribute('aria-controls', listbox.id)
+    expect(input).toHaveAttribute('aria-autocomplete', 'list')
+    expect(document.getElementById(input.getAttribute('aria-controls')!)).toBe(
+      listbox
+    )
+    expect(listbox.id).toBeTruthy()
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
+    expect(screen.getByRole('combobox')).toBe(input)
+    expect(document.activeElement).toBe(input)
+    expect(screen.getByRole('button', { name: 'Asset' })).toBe(trigger)
+
+    const disabledOption = screen.getByRole('option', {
+      name: /Ethereum \(ETH\)/,
+    })
+    expect(disabledOption.id).toBeTruthy()
+    expect(disabledOption).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(disabledOption)
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBe(listbox)
+
+    fireEvent.click(screen.getByRole('option', { name: /Solana \(SOL\)/ }))
+    expect(onValueChange).toHaveBeenCalledWith('sol')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(trigger).toHaveTextContent('Solana (SOL)')
+  })
+
+  it('filters options by typed query case-insensitively and shows empty state for non-matching query', async () => {
+    const onValueChange = vi.fn()
+    render(<ControlledCombobox onValueChange={onValueChange} />)
+    fireEvent.click(screen.getByTestId('asset-combobox'))
+
+    const input = screen.getByLabelText('Search assets')
+    await screen.findAllByRole('option')
+    expect(screen.getAllByRole('option')).toHaveLength(4)
+    expect(input).toHaveAttribute('role', 'combobox')
+
+    fireEvent.change(input, { target: { value: 'sol' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(screen.getByRole('option')).toHaveTextContent('Solana (SOL)')
+    expect(screen.getByRole('option')).toHaveAttribute('aria-selected', 'false')
+    expect(screen.queryByText('No matching assets')).toBeNull()
+
+    fireEvent.change(input, { target: { value: 'ZZZ-NONE' } })
+    await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+    expect(screen.getByText('No matching assets')).toBeInTheDocument()
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+  })
+
+  it('moves highlight with ArrowDown/ArrowUp skipping disabled options and tracks input aria-activedescendant to the exact active option id', async () => {
+    const onValueChange = vi.fn()
+    render(<ControlledCombobox onValueChange={onValueChange} />)
+    const trigger = screen.getByTestId('asset-combobox')
+    fireEvent.click(trigger)
+
+    const input = screen.getByLabelText('Search assets')
+    await screen.findAllByRole('option')
+    await waitFor(() => expect(input).toHaveFocus())
+
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+    const btcOption = screen.getByRole('option', { name: /Bitcoin \(BTC\)/ })
+    const solOption = screen.getByRole('option', { name: /Solana \(SOL\)/ })
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    const firstActiveId = input.getAttribute('aria-activedescendant')
+    expect(firstActiveId).toBe(btcOption.id)
+    expect(btcOption.id).not.toBe('')
+    expect(document.getElementById(btcOption.id)).toBe(btcOption)
+    expect(btcOption).toHaveAttribute('role', 'option')
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    const secondActiveId = input.getAttribute('aria-activedescendant')
+    expect(secondActiveId).toBe(solOption.id)
+    expect(secondActiveId).not.toBe(firstActiveId)
+    expect(document.getElementById(solOption.id)).toBe(solOption)
+
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    expect(input.getAttribute('aria-activedescendant')).toBe(btcOption.id)
+    expect(input.getAttribute('aria-activedescendant')).not.toBe(solOption.id)
+    expect(trigger).not.toHaveAttribute('role', 'combobox')
+    expect(trigger).not.toHaveAttribute('aria-activedescendant')
+    expect(input).toHaveAttribute('role', 'combobox')
+
+    fireEvent.change(input, { target: { value: 'arbitrum' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect(onValueChange).toHaveBeenCalledWith('arb')
+    expect(onValueChange).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(trigger).toHaveTextContent('Arbitrum (ARB)')
+  })
+
+  it('closes on Escape without closing a parent Dialog and returns focus to Combobox trigger', async () => {
+    render(
+      <Dialog>
+        <DialogTrigger>Open settings</DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Strategy settings</DialogTitle>
+          <DialogDescription>Pick an asset</DialogDescription>
+          <ControlledCombobox initialValue="" />
+        </DialogContent>
+      </Dialog>
+    )
+
+    const dialogTrigger = screen.getByRole('button', { name: 'Open settings' })
+    fireEvent.click(dialogTrigger)
+    await screen.findByRole('dialog', { name: 'Strategy settings' })
+
+    const comboTrigger = screen.getByTestId('asset-combobox')
+    expect(comboTrigger).toHaveTextContent('Choose asset')
+    fireEvent.click(comboTrigger)
+
+    const input = screen.getByLabelText('Search assets')
+    await screen.findAllByRole('option')
+    expect(input).toHaveAttribute('role', 'combobox')
+    await waitFor(() => expect(document.activeElement).toBe(input))
+    fireEvent.change(input, { target: { value: 'sol' } })
+
+    fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(
+      screen.getByRole('dialog', { name: 'Strategy settings' })
+    ).toBeInTheDocument()
+    await waitFor(() => expect(comboTrigger).toHaveFocus())
+    expect(document.activeElement).not.toBe(document.body)
+
+    fireEvent.keyDown(comboTrigger, { key: 'ArrowDown' })
+    await screen.findByRole('listbox')
+    const searchAgain = screen.getByLabelText('Search assets')
+    await waitFor(() => expect(searchAgain).toHaveFocus())
+    expect(searchAgain).toHaveAttribute('role', 'combobox')
+    fireEvent.keyDown(searchAgain, { key: 'ArrowDown' })
+    expect(searchAgain.getAttribute('aria-activedescendant')).toBe(
+      screen.getByRole('option', { name: /Bitcoin \(BTC\)/ }).id
+    )
+    fireEvent.keyDown(searchAgain, { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(
+      screen.getByRole('dialog', { name: 'Strategy settings' })
+    ).toBeInTheDocument()
+    await waitFor(() => expect(comboTrigger).toHaveFocus())
+
+    fireEvent.keyDown(document.activeElement!, {
+      key: 'Escape',
+      code: 'Escape',
+    })
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    await waitFor(() => expect(dialogTrigger).toHaveFocus())
+  })
+
+  it('also keeps parent Dialog open when plain Select closes on Escape and returns focus to Select trigger', async () => {
+    render(
+      <Dialog>
+        <DialogTrigger>Open pair dialog</DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Pair dialog</DialogTitle>
+          <DialogDescription>Choose trading pair</DialogDescription>
+          <PlainPairSelect />
+        </DialogContent>
+      </Dialog>
+    )
+
+    const dialogTrigger = screen.getByRole('button', {
+      name: 'Open pair dialog',
+    })
+    fireEvent.click(dialogTrigger)
+    await screen.findByRole('dialog', { name: 'Pair dialog' })
+
+    const selectTrigger = screen.getByRole('combobox', { name: 'Trading pair' })
+    fireEvent.click(selectTrigger)
+    await screen.findByRole('listbox')
+
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(
+      screen.getByRole('dialog', { name: 'Pair dialog' })
+    ).toBeInTheDocument()
+    await waitFor(() => expect(selectTrigger).toHaveFocus())
+  })
+
+  it('blocks opening when disabled', () => {
+    render(<ControlledCombobox disabled />)
+    const trigger = screen.getByTestId('asset-combobox')
     expect(trigger).toBeDisabled()
     fireEvent.click(trigger)
     fireEvent.keyDown(trigger, { key: 'ArrowDown' })
     expect(screen.queryByRole('listbox')).toBeNull()
+  })
 
-    rerender(
-      <NofxSelect
-        value="btc"
-        onChange={onChange}
-        options={BASE_OPTIONS}
-        disabled={false}
-        aria-label="Trading pair"
-      />
-    )
+  it('ignores IME composition Enter without selecting or closing and selects on normal Enter', async () => {
+    const onValueChange = vi.fn()
+    render(<ControlledCombobox onValueChange={onValueChange} />)
+    const trigger = screen.getByTestId('asset-combobox')
     fireEvent.click(trigger)
+    const input = screen.getByLabelText('Search assets')
+    await screen.findAllByRole('option')
+    fireEvent.change(input, { target: { value: 'sol' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true, keyCode: 229 })
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    expect(trigger).toHaveTextContent('Bitcoin (BTC)')
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: false, keyCode: 229 })
+    expect(onValueChange).not.toHaveBeenCalled()
     expect(screen.getByRole('listbox')).toBeInTheDocument()
 
-    rerender(
-      <NofxSelect
-        value="btc"
-        onChange={onChange}
-        options={BASE_OPTIONS}
-        disabled
-        aria-label="Trading pair"
-      />
-    )
-    expect(screen.queryByRole('listbox')).toBeNull()
-  })
-
-  it('marks disabled options with aria-disabled, prevents clicking them, and renders option descriptions', () => {
-    const onChange = vi.fn()
-    const options: SelectOption[] = [
-      { value: 'btc', label: 'BTC/USDT', description: 'Bitcoin perpetual' },
-      { value: 'eth', label: 'ETH/USDT', disabled: true },
-      { value: 'sol', label: 'SOL/USDT' },
-    ]
-    render(
-      <NofxSelect
-        value="btc"
-        onChange={onChange}
-        options={options}
-        aria-label="Trading pair"
-      />
-    )
-
-    fireEvent.click(screen.getByRole('combobox', { name: 'Trading pair' }))
-    const renderedOptions = screen.getAllByRole('option')
-    expect(renderedOptions[0]).toHaveTextContent('Bitcoin perpetual')
-    expect(renderedOptions[1]).toHaveAttribute('aria-disabled', 'true')
-
-    fireEvent.click(renderedOptions[1])
-    expect(onChange).not.toHaveBeenCalled()
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
-  })
-
-  it('navigates options with ArrowDown/ArrowUp skipping disabled items and selects with Enter while restoring focus', () => {
-    const onChange = vi.fn()
-    const options: SelectOption[] = [
-      { value: 'btc', label: 'BTC/USDT' },
-      { value: 'eth', label: 'ETH/USDT', disabled: true },
-      { value: 'sol', label: 'SOL/USDT' },
-      { value: 'arb', label: 'ARB/USDT' },
-    ]
-    render(
-      <NofxSelect
-        value="btc"
-        onChange={onChange}
-        options={options}
-        aria-label="Trading pair"
-      />
-    )
-
-    const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
-    trigger.focus()
-
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
-    expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    const renderedOptions = screen.getAllByRole('option')
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      renderedOptions[0].id
-    )
-
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      renderedOptions[2].id
-    )
-
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      renderedOptions[3].id
-    )
-
-    fireEvent.keyDown(trigger, { key: 'ArrowUp' })
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      renderedOptions[2].id
-    )
-
-    fireEvent.keyDown(trigger, { key: 'Enter' })
-    expect(onChange).toHaveBeenCalledWith('sol')
-    expect(screen.queryByRole('listbox')).toBeNull()
-    expect(trigger).not.toHaveAttribute('aria-activedescendant')
-    expect(document.activeElement).toBe(trigger)
-  })
-
-  it('supports Space to open and select, plus Home and End jumping over disabled edge options', () => {
-    const onChange = vi.fn()
-    const options: SelectOption[] = [
-      { value: 'first-disabled', label: 'Disabled First', disabled: true },
-      { value: 'btc', label: 'BTC/USDT' },
-      { value: 'eth', label: 'ETH/USDT' },
-      { value: 'last-disabled', label: 'Disabled Last', disabled: true },
-    ]
-    render(
-      <NofxSelect
-        value="btc"
-        onChange={onChange}
-        options={options}
-        aria-label="Trading pair"
-      />
-    )
-
-    const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
-    trigger.focus()
-
-    fireEvent.keyDown(trigger, { key: ' ' })
-    const renderedOptions = screen.getAllByRole('option')
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      renderedOptions[1].id
-    )
-
-    fireEvent.keyDown(trigger, { key: 'End' })
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      renderedOptions[2].id
-    )
-
-    fireEvent.keyDown(trigger, { key: 'Home' })
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      renderedOptions[1].id
-    )
-
-    fireEvent.keyDown(trigger, { key: 'End' })
-    fireEvent.keyDown(trigger, { key: ' ' })
-    expect(onChange).toHaveBeenCalledWith('eth')
-    expect(screen.queryByRole('listbox')).toBeNull()
-    expect(document.activeElement).toBe(trigger)
-  })
-
-  it('closes on Escape (restoring focus and stopping propagation) and closes on Tab', () => {
-    const onChange = vi.fn()
-    const parentKeyDown = vi.fn()
-    render(
-      <div onKeyDown={parentKeyDown}>
-        <NofxSelect
-          value="btc"
-          onChange={onChange}
-          options={BASE_OPTIONS}
-          aria-label="Trading pair"
-        />
-      </div>
-    )
-
-    const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
-    fireEvent.keyDown(trigger, { key: 'ArrowUp' })
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
-
-    parentKeyDown.mockClear()
-    fireEvent.keyDown(trigger, { key: 'Escape' })
-    expect(screen.queryByRole('listbox')).toBeNull()
-    expect(onChange).not.toHaveBeenCalled()
-    expect(parentKeyDown).not.toHaveBeenCalled()
-    expect(document.activeElement).toBe(trigger)
-
-    fireEvent.click(trigger)
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
-    fireEvent.keyDown(trigger, { key: 'Tab' })
-    expect(screen.queryByRole('listbox')).toBeNull()
-    expect(onChange).not.toHaveBeenCalled()
-  })
-
-  it('closes on outside mousedown and external scroll, but stays open when scrolling inside the listbox', () => {
-    render(
-      <div>
-        <div data-testid="outside">outside</div>
-        <NofxSelect
-          value="btc"
-          onChange={vi.fn()}
-          options={BASE_OPTIONS}
-          aria-label="Trading pair"
-        />
-      </div>
-    )
-
-    const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
-    fireEvent.click(trigger)
-    const listbox = screen.getByRole('listbox')
-
-    fireEvent.scroll(listbox)
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
-
-    fireEvent.mouseDown(screen.getByTestId('outside'))
-    expect(screen.queryByRole('listbox')).toBeNull()
-
-    fireEvent.click(trigger)
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
-    fireEvent.scroll(window)
-    expect(screen.queryByRole('listbox')).toBeNull()
-  })
-
-  it('flips upward near the viewport bottom, clamps maxHeight, and repositions on resize', () => {
-    const originalInnerHeight = window.innerHeight
-    const originalInnerWidth = window.innerWidth
-    try {
-      Object.defineProperty(window, 'innerHeight', {
-        value: 200,
-        configurable: true,
-        writable: true,
-      })
-      Object.defineProperty(window, 'innerWidth', {
-        value: 800,
-        configurable: true,
-        writable: true,
-      })
-
-      render(
-        <NofxSelect
-          value="btc"
-          onChange={vi.fn()}
-          options={BASE_OPTIONS}
-          aria-label="Trading pair"
-        />
-      )
-
-      const trigger = screen.getByRole('combobox', { name: 'Trading pair' })
-      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
-        top: 150,
-        bottom: 186,
-        left: 20,
-        right: 180,
-        width: 160,
-        height: 36,
-        x: 20,
-        y: 150,
-        toJSON: () => ({}),
-      })
-
-      fireEvent.click(trigger)
-      const listbox = screen.getByRole('listbox')
-      expect(listbox).toHaveAttribute('data-placement', 'top')
-      expect(listbox.style.bottom).toBe('54px')
-      expect(listbox.style.top).toBe('')
-      expect(Number.parseInt(listbox.style.maxHeight, 10)).toBeLessThanOrEqual(
-        138
-      )
-
-      Object.defineProperty(window, 'innerHeight', {
-        value: 900,
-        configurable: true,
-        writable: true,
-      })
-      fireEvent(window, new Event('resize'))
-
-      expect(listbox).toHaveAttribute('data-placement', 'bottom')
-      expect(listbox.style.top).toBe('190px')
-      expect(listbox.style.bottom).toBe('')
-    } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        value: originalInnerHeight,
-        configurable: true,
-        writable: true,
-      })
-      Object.defineProperty(window, 'innerWidth', {
-        value: originalInnerWidth,
-        configurable: true,
-        writable: true,
-      })
-    }
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: false, keyCode: 13 })
+    expect(onValueChange).toHaveBeenCalledTimes(1)
+    expect(onValueChange).toHaveBeenCalledWith('sol')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(trigger).toHaveTextContent('Solana (SOL)')
   })
 })

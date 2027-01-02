@@ -13,12 +13,12 @@ func stopPendingVolume(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "execution")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	t.Setenv("NOFX_EXECUTION_VOLUME", dir)
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", dir)
 	return dir
 }
 
 // AC-08: the mark lives at stop-pending/<account_key>/<operation_id>.json under
-// the configured execution volume and survives a process restart.
+// the configured execution lock directory and survives a process restart.
 func TestStopPendingMarkRoundTrip(t *testing.T) {
 	dir := stopPendingVolume(t)
 	mark := StopPendingMark{OperationID: "op-1", TraderID: "trader-a", UserID: "user-a", AccountKey: "acct-a", RunID: 7, CreatedAt: 1000}

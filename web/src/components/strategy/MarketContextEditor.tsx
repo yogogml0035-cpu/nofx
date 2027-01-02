@@ -101,7 +101,7 @@ export function MarketContextEditor({
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter">
+    <div className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-card">
       <button
         type="button"
         onClick={() => setSectionOpen((prev) => !prev)}
@@ -109,15 +109,15 @@ export function MarketContextEditor({
         className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-[var(--panel-bg-hover)]"
       >
         <div className="flex items-center gap-2">
-          <Globe2 className="h-4 w-4 text-nofx-gold" />
-          <span className="text-sm font-medium text-nofx-text">
+          <Globe2 className="h-4 w-4 text-primary" />
+          <span className="text-sm font-medium text-foreground">
             {t('strategy.reference.title', language)}
           </span>
         </div>
         {sectionOpen ? (
-          <ChevronDown className="h-4 w-4 text-nofx-text-muted" />
+          <ChevronDown className="h-4 w-4 text-muted-foreground" />
         ) : (
-          <ChevronRight className="h-4 w-4 text-nofx-text-muted" />
+          <ChevronRight className="h-4 w-4 text-muted-foreground" />
         )}
       </button>
 
@@ -128,15 +128,15 @@ export function MarketContextEditor({
         >
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-              <p className="min-w-0 flex-1 text-xs leading-5 text-nofx-text-muted">
+              <p className="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
                 {t('strategy.reference.desc', language)}
               </p>
-              <span className="shrink-0 rounded-full bg-nofx-gold/10 px-2.5 py-0.5 text-[11px] font-medium text-nofx-gold">
+              <span className="shrink-0 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary">
                 {t('strategy.reference.selected', language)} {config.length}/12
               </span>
             </div>
 
-            <div className="divide-y divide-[rgba(25,36,52,0.08)] overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter">
+            <div className="divide-y divide-[rgba(25,36,52,0.08)] overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-card">
               {MARKET_REFERENCE_KEYS.map((key) => {
                 const selected = config.includes(key)
                 const expanded = expandedKey === key
@@ -146,7 +146,7 @@ export function MarketContextEditor({
                     <div
                       className={`flex items-center gap-3 px-3 py-2.5 transition-colors ${
                         selected
-                          ? 'bg-nofx-gold/5'
+                          ? 'bg-primary/5'
                           : 'hover:bg-[var(--panel-bg-hover)]'
                       }`}
                     >
@@ -156,7 +156,7 @@ export function MarketContextEditor({
                         disabled={disabled}
                         onChange={() => toggleSelected(key)}
                         aria-label={label}
-                        className="h-4 w-4 shrink-0 accent-nofx-gold disabled:cursor-not-allowed disabled:opacity-50"
+                        className="h-4 w-4 shrink-0 accent-primary disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <button
                         type="button"
@@ -166,15 +166,15 @@ export function MarketContextEditor({
                         className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
                       >
                         <span className="min-w-0">
-                          <span className="block text-sm font-medium leading-5 text-nofx-text">
+                          <span className="block text-sm font-medium leading-5 text-foreground">
                             {label}
                           </span>
-                          <span className="mt-0.5 block text-xs leading-5 text-nofx-text-muted">
+                          <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
                             {t(`strategy.reference.itemDesc.${key}`, language)}
                           </span>
                         </span>
                         <ChevronDown
-                          className={`h-4 w-4 shrink-0 text-nofx-text-muted transition-transform ${expanded ? 'rotate-180 text-nofx-gold' : ''}`}
+                          className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-180 text-primary' : ''}`}
                         />
                       </button>
                     </div>
@@ -182,7 +182,7 @@ export function MarketContextEditor({
                     {expanded && (
                       <div className="min-w-0 px-3 pb-2.5 sm:ml-7">
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-4 text-nofx-text-muted">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-4 text-muted-foreground">
                             <span className="break-all">
                               {t('strategy.reference.source', language)}:{' '}
                               {detail?.source ?? '—'}
@@ -201,7 +201,7 @@ export function MarketContextEditor({
                               type="button"
                               onClick={() => void load(key)}
                               disabled={loading}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-2.5 py-1 text-xs font-medium text-nofx-text transition-colors hover:border-nofx-gold/40 hover:text-nofx-gold disabled:cursor-not-allowed disabled:opacity-45"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[rgba(25,36,52,0.14)] bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-45"
                             >
                               <RefreshCw
                                 className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`}
@@ -214,11 +214,11 @@ export function MarketContextEditor({
                         </div>
 
                         {loading ? (
-                          <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter py-8 text-center text-xs text-nofx-text-muted">
+                          <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-card py-8 text-center text-xs text-muted-foreground">
                             {t('strategy.reference.loading', language)}
                           </div>
                         ) : error ? (
-                          <div className="rounded-lg border border-nofx-danger/20 bg-nofx-danger/5 py-4 text-center text-xs text-nofx-danger">
+                          <div className="rounded-lg border border-destructive/20 bg-destructive/5 py-4 text-center text-xs text-foreground">
                             {error}
                           </div>
                         ) : detail ? (
@@ -400,17 +400,17 @@ function ExtraBlock({
 }) {
   if (!extra) return null
   return (
-    <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-3">
+    <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-card p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-nofx-text">{title}</span>
+        <span className="text-xs font-semibold text-foreground">{title}</span>
         <StatusBadge status={extra.status} language={language} />
-        <span className="text-[11px] text-nofx-text-muted">
+        <span className="text-[11px] text-muted-foreground">
           {t('strategy.reference.asOf', language)}:{' '}
           {formatAsOf(extra.as_of, language)}
         </span>
       </div>
       {extra.status === 'failed' ? (
-        <p className="text-xs text-nofx-danger">
+        <p className="text-xs text-foreground">
           {extra.error || t('strategy.reference.extraFailed', language)}
         </p>
       ) : (
@@ -431,10 +431,10 @@ function StatusBadge({
   const label = t(`strategy.reference.status.${status}`, language)
   const tone =
     status === 'ok'
-      ? 'bg-nofx-success/10 text-nofx-success'
+      ? 'bg-success/10 text-foreground'
       : status === 'failed'
-        ? 'bg-nofx-danger/10 text-nofx-danger'
-        : 'bg-nofx-gold/10 text-nofx-gold'
+        ? 'bg-destructive/10 text-foreground'
+        : 'bg-primary/10 text-primary'
   return (
     <span
       className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${tone}`}
@@ -453,13 +453,13 @@ function MacroSummary({
 }) {
   if (!item) {
     return (
-      <p className="text-xs text-nofx-text-muted">
+      <p className="text-xs text-muted-foreground">
         {t('strategy.reference.noItems', language)}
       </p>
     )
   }
   return (
-    <div className="space-y-1.5 text-xs text-nofx-text-muted">
+    <div className="space-y-1.5 text-xs text-muted-foreground">
       {item.snapshot_time && (
         <div>
           {t('strategy.reference.snapshotTime', language)}:{' '}
@@ -471,13 +471,13 @@ function MacroSummary({
           key={`${event.event_name}-${event.event_date}`}
           className="flex flex-wrap items-center gap-2"
         >
-          <span className="font-medium text-nofx-text">{event.event_name}</span>
+          <span className="font-medium text-foreground">{event.event_name}</span>
           <span>
             {event.event_date}
             {event.event_time ? ` ${event.event_time}` : ''}
           </span>
           {event.imminent && (
-            <span className="rounded-sm bg-nofx-gold/10 px-1.5 py-0.5 text-[10px] font-semibold text-nofx-gold">
+            <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
               {t('strategy.reference.imminent', language)}
             </span>
           )}
@@ -496,7 +496,7 @@ function ReserveSummary({
 }) {
   if (!item) {
     return (
-      <p className="text-xs text-nofx-text-muted">
+      <p className="text-xs text-muted-foreground">
         {t('strategy.reference.noItems', language)}
       </p>
     )
@@ -523,7 +523,7 @@ function HotTopicsList({
 }) {
   if (items.length === 0) {
     return (
-      <p className="text-xs text-nofx-text-muted">
+      <p className="text-xs text-muted-foreground">
         {t('strategy.reference.noHotTopics', language)}
       </p>
     )
@@ -536,14 +536,14 @@ function HotTopicsList({
           className="text-xs"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-nofx-text">{topic.summary}</span>
+            <span className="font-medium text-foreground">{topic.summary}</span>
             {topic.direction && (
-              <span className="rounded-sm bg-nofx-bg-deeper px-1.5 py-0.5 text-[10px] text-nofx-text-muted">
+              <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 {topic.direction}
               </span>
             )}
           </div>
-          <div className="mt-0.5 text-[11px] text-nofx-text-muted">
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
             {t('strategy.reference.influence', language)}:{' '}
             {topic.influence_score?.toFixed(2) ?? '—'}
             {topic.post_count
@@ -565,7 +565,7 @@ function MentionBurstSummary({
 }) {
   if (!item) {
     return (
-      <p className="text-xs text-nofx-text-muted">
+      <p className="text-xs text-muted-foreground">
         {t('strategy.reference.noItems', language)}
       </p>
     )
@@ -599,8 +599,8 @@ function MentionBurstSummary({
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <div className="text-[11px] text-nofx-text-muted">{label}</div>
-      <div className="mt-0.5 font-mono text-sm text-nofx-text">{value}</div>
+      <div className="text-[11px] text-muted-foreground">{label}</div>
+      <div className="mt-0.5 font-mono text-sm text-foreground">{value}</div>
     </div>
   )
 }

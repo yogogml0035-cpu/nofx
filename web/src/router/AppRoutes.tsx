@@ -1,13 +1,10 @@
-import { type ReactNode, useEffect, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
-import useSWR from 'swr'
+import { type ReactNode, useState } from 'react'
 import {
   Navigate,
   Route,
   Routes,
   useLocation,
   useNavigate,
-  useSearchParams,
 } from 'react-router-dom'
 import HeaderBar from '../components/common/HeaderBar'
 import { SiteFooter } from '../components/common/SiteFooter'
@@ -27,12 +24,8 @@ import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useSystemConfig } from '../hooks/useSystemConfig'
 import { t } from '../i18n/translations'
-import { api } from '../lib/api'
-import type { TraderInfo } from '../types'
 import {
   buildWorkspacePath,
-  getTraderSlug,
-  LEGACY_HASH_ROUTES,
   ROUTES,
   type Page,
 } from './paths'
@@ -41,73 +34,25 @@ function LoadingScreen() {
   const { language } = useLanguage()
 
   return (
-    <div
-      className="min-h-screen flex items-center justify-center"
-      style={{ background: 'var(--canvas)' }}
-    >
+    <div className="min-h-screen flex items-center justify-center bg-background text-foreground">
       <div className="text-center">
         <img
           src="/icons/nofx-flow.svg"
           alt="NoFx Logo"
           className="w-16 h-16 mx-auto mb-4 animate-pulse"
         />
-        <p style={{ color: 'var(--ink)' }}>{t('loading', language)}</p>
+        <p>{t('loading', language)}</p>
       </div>
     </div>
   )
 }
 
-function resolveLegacyHashTarget(hash: string, search: string) {
-  const hashRoute = LEGACY_HASH_ROUTES[hash.slice(1)]
-  if (!hashRoute) return null
-  const [pathname, targetQuery] = hashRoute.split('?')
-  return {
-    pathname,
-    search: search || (targetQuery ? `?${targetQuery}` : ''),
-  }
-}
-
-function LegacyHashRedirect() {
-  const location = useLocation()
-  const navigate = useNavigate()
-
-  useEffect(() => {
-    const target = resolveLegacyHashTarget(location.hash, location.search)
-    if (!target) {
-      return
-    }
-
-    if (
-      target.pathname === location.pathname &&
-      target.search === location.search &&
-      location.hash === ''
-    ) {
-      return
-    }
-
-    navigate(target, { replace: true })
-  }, [location.hash, location.pathname, location.search, navigate])
-
-  return null
-}
-
 function HomeRoute({ isAuthenticated }: { isAuthenticated: boolean }) {
-  const location = useLocation()
-  const legacyTarget = resolveLegacyHashTarget(location.hash, location.search)
-  if (legacyTarget) {
-    return <Navigate to={legacyTarget} replace />
-  }
   return isAuthenticated ? (
-    <Navigate to={ROUTES.workspace} replace />
+    <Navigate to={buildWorkspacePath({ view: 'overview' })} replace />
   ) : (
     <LandingPage />
   )
-}
-
-function DashboardRedirect() {
-  const [searchParams] = useSearchParams()
-  const traderSlug = searchParams.get('trader') || undefined
-  return <Navigate to={buildWorkspacePath({ traderSlug })} replace />
 }
 
 interface AppChromeProps {
@@ -115,8 +60,6 @@ interface AppChromeProps {
   currentPage?: Page
   showFooter?: boolean
   wrapInMain?: boolean
-  animateContent?: boolean
-  extraContent?: ReactNode
 }
 
 function AppChrome({
@@ -124,10 +67,7 @@ function AppChrome({
   currentPage,
   showFooter = true,
   wrapInMain = true,
-  animateContent = false,
-  extraContent,
 }: AppChromeProps) {
-  const location = useLocation()
   const { language, setLanguage } = useLanguage()
   const { user, token, logout } = useAuth()
   const isAuthenticated = !!user && !!token
@@ -139,24 +79,8 @@ function AppChrome({
     setLoginOverlayOpen(true)
   }
 
-  const content = animateContent ? (
-    <AnimatePresence mode="wait">
-      <motion.div
-        key={`${location.pathname}${location.search}`}
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -8 }}
-        transition={{ duration: 0.15, ease: 'easeOut' }}
-      >
-        {children}
-      </motion.div>
-    </AnimatePresence>
-  ) : (
-    children
-  )
-
   return (
-    <div className="nofx-shell min-h-screen" style={{ color: 'var(--ink)' }}>
+    <div className="nofx-shell min-h-screen text-foreground">
       <HeaderBar
         isLoggedIn={isAuthenticated}
         currentPage={currentPage}
@@ -168,9 +92,9 @@ function AppChrome({
       />
 
       {wrapInMain ? (
-        <main className="min-h-screen pt-[72px]">{content}</main>
+        <main className="min-h-screen pt-[72px]">{children}</main>
       ) : (
-        content
+        children
       )}
 
       {showFooter ? <SiteFooter language={language} /> : null}
@@ -181,34 +105,19 @@ function AppChrome({
         featureName={loginOverlayFeature}
       />
 
-      {extraContent}
     </div>
   )
 }
 
 function TradersRoute() {
   const navigate = useNavigate()
-  const { user, token } = useAuth()
-  const { data: traders } = useSWR<TraderInfo[]>(
-    user && token ? 'traders-route' : null,
-    api.getTraders,
-    {
-      refreshInterval: 5000,
-      shouldRetryOnError: false,
-    }
-  )
 
   return (
-    <AppChrome currentPage="traders" animateContent>
+    <AppChrome currentPage="traders">
       <AITradersPage
-        onTraderSelect={(traderId) => {
-          const trader = traders?.find((item) => item.trader_id === traderId)
-          navigate(
-            buildWorkspacePath({
-              traderSlug: trader ? getTraderSlug(trader) : undefined,
-            })
-          )
-        }}
+        onTraderSelect={(traderId) =>
+          navigate(buildWorkspacePath({ traderId }))
+        }
       />
     </AppChrome>
   )
@@ -225,20 +134,21 @@ function WorkspaceRoute() {
 export function AppRoutes() {
   const { user, token, isLoading } = useAuth()
   const { config: systemConfig, loading: configLoading } = useSystemConfig()
+  const location = useLocation()
   const isAuthenticated = !!user && !!token
+  const setupKnownUninitialized = systemConfig?.initialized === false
+  const isFaqPath = location.pathname === ROUTES.faq
 
-  if (isLoading || configLoading) {
+  if (isLoading || (configLoading && !systemConfig)) {
     return <LoadingScreen />
   }
 
-  if (systemConfig && !systemConfig.initialized && !user) {
+  if (setupKnownUninitialized && !isAuthenticated && !isFaqPath) {
     return <SetupPage />
   }
 
   return (
-    <>
-      <LegacyHashRedirect />
-      <Routes>
+    <Routes>
         <Route
           path={ROUTES.home}
           element={<HomeRoute isAuthenticated={isAuthenticated} />}
@@ -247,15 +157,30 @@ export function AppRoutes() {
           path={ROUTES.workspace}
           element={isAuthenticated ? <WorkspaceRoute /> : <LandingPage />}
         />
-        <Route path={ROUTES.login} element={<LoginPage />} />
+        <Route
+          path={ROUTES.login}
+          element={
+            isAuthenticated ? (
+              <Navigate
+                to={buildWorkspacePath({ view: 'overview' })}
+                replace
+              />
+            ) : (
+              <LoginPage />
+            )
+          }
+        />
         <Route path={ROUTES.register} element={<RegisterPage />} />
         <Route path={ROUTES.resetPassword} element={<ResetPasswordPage />} />
         <Route
           path={ROUTES.setup}
           element={
-            user ? (
-              <Navigate to={ROUTES.workspace} replace />
-            ) : systemConfig?.initialized ? (
+            isAuthenticated ? (
+              <Navigate
+                to={buildWorkspacePath({ view: 'overview' })}
+                replace
+              />
+            ) : systemConfig?.initialized === true ? (
               <Navigate to={ROUTES.login} replace />
             ) : (
               <SetupPage />
@@ -283,21 +208,14 @@ export function AppRoutes() {
           }
         />
         <Route
-          path={ROUTES.competition}
-          element={
-            <Navigate to={buildWorkspacePath({ view: 'overview' })} replace />
-          }
-        />
-        <Route
           path={ROUTES.traders}
           element={isAuthenticated ? <TradersRoute /> : <LandingPage />}
         />
-        <Route path={ROUTES.dashboard} element={<DashboardRedirect />} />
         <Route
           path={ROUTES.strategy}
           element={
             isAuthenticated ? (
-              <AppChrome currentPage="strategy" animateContent>
+              <AppChrome currentPage="strategy">
                 <StrategyStudioPage />
               </AppChrome>
             ) : (
@@ -313,7 +231,6 @@ export function AppRoutes() {
             </AppChrome>
           }
         />
-      </Routes>
-    </>
+    </Routes>
   )
 }

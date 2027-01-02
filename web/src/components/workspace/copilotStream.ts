@@ -1,4 +1,11 @@
-import { parseActionProposal } from '../../lib/api/agent'
+import {
+  parseAccountChoices,
+  parseActionProposal,
+  parseProposalWarnings,
+  parseToolState,
+  sanitizeProposalParams,
+  sanitizeProposalResult,
+} from '../../lib/api/agent'
 import type {
   AgentMessage,
   AgentTaskConnectionState,
@@ -8,18 +15,25 @@ import type {
 } from '../../types/agent'
 import type {
   AgentToolCallTrace,
+  AgentToolState,
+  ManualAccountChoice,
   ManualAccountClarification,
   MessageActionProposal,
+  ProposalStatus,
 } from '../../types'
 
-export const MUTATING_AGENT_TOOLS = new Set<string>([
-  'manage_trader',
-  'manage_strategy',
-  'manage_exchange_config',
-  'manage_model_config',
-  'execute_trade',
-  'manage_watchpoints',
+export const MUTATING_TOOL_KINDS = new Set<string>([
+  'trader_write',
+  'strategy_write',
+  'exchange_write',
+  'model_write',
+  'trade_execute',
+  'watchpoints_write',
 ])
+
+export function isMutatingToolKind(kind: string): boolean {
+  return MUTATING_TOOL_KINDS.has((kind || '').trim())
+}
 
 export const WRITE_TOOL_REFRESH_SCOPES: string[] = [
   'workspace_summary',
@@ -32,10 +46,6 @@ export const WRITE_TOOL_REFRESH_SCOPES: string[] = [
   'positions',
   'decisions',
 ]
-
-export function isMutatingAgentTool(name: string): boolean {
-  return MUTATING_AGENT_TOOLS.has(name.trim().toLowerCase())
-}
 
 export function isTerminalTaskState(state?: AgentTaskState): boolean {
   return (
@@ -94,6 +104,63 @@ export interface TaskStreamState {
   ranMutatingTool: boolean
 }
 
+function clarificationKey(accounts: ManualAccountChoice[]): string {
+  return JSON.stringify(accounts.map((a) => a.exchange_id))
+}
+
+interface IncomingTool {
+  callId: string
+  kind: string
+  state: AgentToolState
+  targetLabel?: string
+  accountChoices?: ManualAccountChoice[]
+}
+
+function mergeToolInPlace(next: TaskStreamState, inc: IncomingTool) {
+  const callId = (inc.callId || '').trim()
+  if (!callId) return
+  let cur = next.toolsByCallId[callId]
+  if (!cur) {
+    cur = {
+      call_id: callId,
+      kind: inc.kind || 'other',
+      state: inc.state || 'unknown',
+    }
+    next.toolOrder.push(callId)
+    next.toolsByCallId[callId] = cur
+  }
+
+  const kind = (inc.kind || '').trim()
+  if (kind && (!cur.kind || (cur.kind === 'other' && kind !== 'other'))) {
+    cur.kind = kind
+  }
+  if (!cur.state || cur.state === 'running' || cur.state === 'unknown') {
+    if (!cur.state || inc.state !== 'running') {
+      cur.state = inc.state || 'unknown'
+    }
+  }
+  if (inc.targetLabel && inc.targetLabel.trim()) {
+    cur.target_label = inc.targetLabel.trim()
+  }
+  if (inc.accountChoices && inc.accountChoices.length > 0) {
+    cur.account_choices = inc.accountChoices
+    const key = clarificationKey(cur.account_choices)
+    if (!next.clarificationKeys.has(key)) {
+      next.clarificationKeys.add(key)
+      next.accountClarifications.push({
+        status: 'account_clarification_required',
+        requires_account_selection: true,
+        message: '',
+        accounts: cur.account_choices,
+      })
+    }
+  }
+
+  if (cur.state === 'completed' && isMutatingToolKind(cur.kind)) {
+    next.ranMutatingTool = true
+  }
+}
+
 export function createTaskStreamState(
   taskId: string,
   sessionVersion: number,
@@ -103,37 +170,7 @@ export function createTaskStreamState(
   existingProposals?: MessageActionProposal[],
   existingClarifications?: ManualAccountClarification[]
 ): TaskStreamState {
-  const toolOrder: string[] = []
-  const toolsByCallId: Record<string, AgentToolCallTrace> = {}
-  if (existingTools) {
-    existingTools.forEach((tool, idx) => {
-      const key = `existing-${idx}-${tool.name}`
-      toolOrder.push(key)
-      toolsByCallId[key] = { ...tool }
-    })
-  }
-  const proposals: MessageActionProposal[] = []
-  const proposalIds = new Set<string>()
-  if (existingProposals) {
-    for (const p of existingProposals) {
-      if (!proposalIds.has(p.proposal_id)) {
-        proposalIds.add(p.proposal_id)
-        proposals.push(p)
-      }
-    }
-  }
-  const accountClarifications: ManualAccountClarification[] = []
-  const clarificationKeys = new Set<string>()
-  if (existingClarifications) {
-    for (const item of existingClarifications) {
-      const key = JSON.stringify(item.accounts.map((a) => a.exchange_id))
-      if (!clarificationKeys.has(key)) {
-        clarificationKeys.add(key)
-        accountClarifications.push(item)
-      }
-    }
-  }
-  return {
+  const state: TaskStreamState = {
     taskId,
     sessionVersion,
     lastContiguousSeq: initialLastSeq,
@@ -141,17 +178,51 @@ export function createTaskStreamState(
     highestSeenSeq: initialLastSeq,
     buffered: new Map(),
     text: initialText,
-    toolOrder,
-    toolsByCallId,
-    proposals,
-    proposalIds,
-    accountClarifications,
-    clarificationKeys,
+    toolOrder: [],
+    toolsByCallId: {},
+    proposals: [],
+    proposalIds: new Set(),
+    accountClarifications: [],
+    clarificationKeys: new Set(),
     needsBackfill: false,
     connectionState: 'connecting',
     cancelPending: false,
     ranMutatingTool: false,
   }
+
+  if (existingTools) {
+    for (const tool of existingTools) {
+      if (!tool || typeof tool.call_id !== 'string' || !tool.call_id.trim()) {
+        continue
+      }
+      mergeToolInPlace(state, {
+        callId: tool.call_id,
+        kind: tool.kind || 'other',
+        state: parseToolState(tool.state),
+        targetLabel: tool.target_label,
+        accountChoices: tool.account_choices,
+      })
+    }
+  }
+
+  if (existingProposals) {
+    for (const p of existingProposals) {
+      if (!p.proposal_id || state.proposalIds.has(p.proposal_id)) continue
+      state.proposalIds.add(p.proposal_id)
+      state.proposals.push(p)
+    }
+  }
+
+  if (existingClarifications) {
+    for (const item of existingClarifications) {
+      const key = clarificationKey(item.accounts)
+      if (state.clarificationKeys.has(key)) continue
+      state.clarificationKeys.add(key)
+      state.accountClarifications.push(item)
+    }
+  }
+
+  return state
 }
 
 function cloneState(state: TaskStreamState): TaskStreamState {
@@ -159,50 +230,13 @@ function cloneState(state: TaskStreamState): TaskStreamState {
     ...state,
     buffered: new Map(state.buffered),
     toolOrder: [...state.toolOrder],
-    toolsByCallId: { ...state.toolsByCallId },
-    proposals: [...state.proposals],
+    toolsByCallId: Object.fromEntries(
+      Object.entries(state.toolsByCallId).map(([k, v]) => [k, { ...v }])
+    ),
+    proposals: state.proposals.map((p) => ({ ...p })),
     proposalIds: new Set(state.proposalIds),
     accountClarifications: [...state.accountClarifications],
     clarificationKeys: new Set(state.clarificationKeys),
-  }
-}
-
-function parseAccountClarification(
-  raw: unknown
-): ManualAccountClarification | null {
-  const obj = typeof raw === 'string' ? parseJSONObject(raw) : raw
-  if (
-    !obj ||
-    typeof obj !== 'object' ||
-    Array.isArray(obj) ||
-    (obj as Record<string, unknown>).status !==
-      'account_clarification_required' ||
-    (obj as Record<string, unknown>).requires_account_selection !== true
-  ) {
-    return null
-  }
-  const rec = obj as Record<string, unknown>
-  if (!Array.isArray(rec.accounts)) return null
-  const accounts = rec.accounts
-    .filter(
-      (item): item is Record<string, unknown> =>
-        typeof item === 'object' && item !== null && !Array.isArray(item)
-    )
-    .map((item) => ({
-      exchange_id: typeof item.exchange_id === 'string' ? item.exchange_id : '',
-      exchange: typeof item.exchange === 'string' ? item.exchange : '',
-      name: typeof item.name === 'string' ? item.name : '',
-      account_name:
-        typeof item.account_name === 'string' ? item.account_name : '',
-      testnet: item.testnet === true,
-    }))
-    .filter((acc) => acc.exchange_id.length > 0)
-  if (accounts.length === 0) return null
-  return {
-    status: 'account_clarification_required',
-    requires_account_selection: true,
-    message: typeof rec.message === 'string' ? rec.message : '',
-    accounts,
   }
 }
 
@@ -216,6 +250,67 @@ function parseJSONObject(raw: string): Record<string, unknown> | null {
       : null
   } catch {
     return null
+  }
+}
+
+const RESOLUTION_STATUSES = new Set([
+  'confirmed',
+  'cancelled',
+  'expired',
+  'superseded',
+  'failed',
+  'executing',
+])
+
+export function buildProposalResolvedPatch(
+  payload: Record<string, unknown>
+): Partial<MessageActionProposal> {
+  const rawStatus = payload.status
+  const validStatus =
+    typeof rawStatus === 'string' && RESOLUTION_STATUSES.has(rawStatus)
+      ? (rawStatus as ProposalStatus)
+      : undefined
+  const patch: Partial<MessageActionProposal> = {}
+  if (validStatus) {
+    patch.status = validStatus
+  } else {
+    patch.alreadyResolved = true
+    patch.reconcileRequired = true
+  }
+  if (typeof payload.option === 'string') patch.resolvedOption = payload.option
+  if (typeof payload.operation_id === 'string') {
+    patch.operationId = payload.operation_id
+  }
+  if (typeof payload.stage === 'string') patch.stage = payload.stage
+  const warnings = parseProposalWarnings(payload.warnings)
+  if (warnings) patch.resolutionWarnings = warnings
+  const result = sanitizeProposalResult(payload.result)
+  if (result && Object.keys(result).length > 0) patch.resultPayload = result
+  const code = typeof payload.code === 'string' ? payload.code.trim() : ''
+  const params = sanitizeProposalParams(payload.params)
+  if (code) {
+    patch.code = code
+    patch.params = params
+  }
+  if (validStatus === 'failed') {
+    patch.errorCode = code || 'PROPOSAL_EXECUTION_FAILED'
+    patch.reasonParams = params
+    patch.alreadyResolved = false
+    patch.reconcileRequired = false
+  } else if (validStatus) {
+    patch.errorCode = undefined
+    patch.reconcileRequired = false
+    patch.alreadyResolved = false
+  }
+  return patch
+}
+
+function completeToolsInPlace(next: TaskStreamState) {
+  for (const callId of next.toolOrder) {
+    const tool = next.toolsByCallId[callId]
+    if (tool && (!tool.state || tool.state === 'running')) {
+      next.toolsByCallId[callId] = { ...tool, state: 'unknown' }
+    }
   }
 }
 
@@ -235,7 +330,6 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
     case 'delta': {
       if (next.terminalState) return
       const payload = parseJSONObject(event.payload)
-      // Preserve whitespace, newlines, and repeated characters verbatim.
       if (payload && typeof payload.text === 'string') {
         next.text += payload.text
       }
@@ -243,47 +337,55 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
     }
     case 'tool_granted': {
       const payload = parseJSONObject(event.payload)
+      if (!payload) return
       const callId =
-        payload && typeof payload.call_id === 'string' ? payload.call_id : ''
-      const name =
-        payload && typeof payload.name === 'string' ? payload.name : ''
-      if (!callId || next.toolsByCallId[callId]) return
-      next.toolOrder.push(callId)
-      next.toolsByCallId[callId] = {
-        name: name || 'tool',
-        status: 'running',
-        count: 1,
-      }
+        typeof payload.call_id === 'string' ? payload.call_id.trim() : ''
+      if (!callId) return
+      const kind =
+        typeof payload.kind === 'string' && payload.kind.trim()
+          ? payload.kind.trim()
+          : 'other'
+      const state =
+        payload.state !== undefined
+          ? parseToolState(payload.state)
+          : ('running' as AgentToolState)
+      const choices = parseAccountChoices(payload.account_choices)
+      const targetLabel =
+        typeof payload.target_label === 'string'
+          ? payload.target_label
+          : undefined
+      mergeToolInPlace(next, {
+        callId,
+        kind,
+        state,
+        targetLabel,
+        accountChoices: choices,
+      })
       break
     }
     case 'tool_result': {
       const payload = parseJSONObject(event.payload)
+      if (!payload) return
       const callId =
-        payload && typeof payload.call_id === 'string' ? payload.call_id : ''
-      const name =
-        payload && typeof payload.name === 'string' ? payload.name : ''
+        typeof payload.call_id === 'string' ? payload.call_id.trim() : ''
       if (!callId) return
-      const prev = next.toolsByCallId[callId]
-      const resolvedName = name || prev?.name || 'tool'
-      if (!prev) {
-        next.toolOrder.push(callId)
-      }
-      next.toolsByCallId[callId] = {
-        name: resolvedName,
-        status: 'completed',
-        count: 1,
-      }
-      if (isMutatingAgentTool(resolvedName)) {
-        next.ranMutatingTool = true
-      }
-      const clarification = parseAccountClarification(payload?.result)
-      if (clarification) {
-        const key = `${callId}:${JSON.stringify(clarification.accounts.map((a) => a.exchange_id))}`
-        if (!next.clarificationKeys.has(key)) {
-          next.clarificationKeys.add(key)
-          next.accountClarifications.push(clarification)
-        }
-      }
+      const kind =
+        typeof payload.kind === 'string' && payload.kind.trim()
+          ? payload.kind.trim()
+          : next.toolsByCallId[callId]?.kind || 'other'
+      const state = parseToolState(payload.state)
+      const choices = parseAccountChoices(payload.account_choices)
+      const targetLabel =
+        typeof payload.target_label === 'string'
+          ? payload.target_label
+          : undefined
+      mergeToolInPlace(next, {
+        callId,
+        kind,
+        state,
+        targetLabel,
+        accountChoices: choices,
+      })
       break
     }
     case 'action_proposal': {
@@ -299,41 +401,10 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
         payload && typeof payload.proposal_id === 'string'
           ? payload.proposal_id
           : ''
-      if (!proposalId) return
+      if (!proposalId || !payload) return
+      const patch = buildProposalResolvedPatch(payload)
       next.proposals = next.proposals.map((p) =>
-        p.proposal_id === proposalId
-          ? {
-              ...p,
-              status:
-                payload?.status === 'confirmed' ||
-                payload?.status === 'cancelled' ||
-                payload?.status === 'expired' ||
-                payload?.status === 'superseded' ||
-                payload?.status === 'failed'
-                  ? payload.status
-                  : p.status,
-              resolvedOption:
-                typeof payload?.option === 'string'
-                  ? payload.option
-                  : p.resolvedOption,
-              resolutionMessage:
-                typeof payload?.message === 'string'
-                  ? payload.message
-                  : p.resolutionMessage,
-              operationId:
-                typeof payload?.operation_id === 'string'
-                  ? payload.operation_id
-                  : p.operationId,
-              stage:
-                typeof payload?.stage === 'string' ? payload.stage : p.stage,
-              resultPayload:
-                payload?.result &&
-                typeof payload.result === 'object' &&
-                !Array.isArray(payload.result)
-                  ? (payload.result as Record<string, unknown>)
-                  : p.resultPayload,
-            }
-          : p
+        p.proposal_id === proposalId ? { ...p, ...patch } : p
       )
       break
     }
@@ -368,15 +439,6 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
     }
     default:
       break
-  }
-}
-
-function completeToolsInPlace(next: TaskStreamState) {
-  for (const callId of next.toolOrder) {
-    const tool = next.toolsByCallId[callId]
-    if (tool && tool.status === 'running') {
-      next.toolsByCallId[callId] = { ...tool, status: 'completed' }
-    }
   }
 }
 
@@ -480,17 +542,22 @@ export function applyTaskSnapshot(
   }
   if (frame.snapshot.tools) {
     for (const tool of frame.snapshot.tools) {
-      const key = tool.call_id
-      if (!key) continue
-      if (!next.toolsByCallId[key]) {
-        next.toolOrder.push(key)
-      }
-      next.toolsByCallId[key] = {
-        name: tool.name || next.toolsByCallId[key]?.name || 'tool',
-        status: 'completed',
-        count: 1,
-      }
+      if (!tool.call_id) continue
+      mergeToolInPlace(next, {
+        callId: tool.call_id,
+        kind: tool.kind || 'other',
+        state: parseToolState(tool.state),
+        targetLabel: tool.target_label,
+        accountChoices: tool.account_choices,
+      })
     }
+  }
+  if (
+    isTerminalTaskState(frame.state) ||
+    isTerminalTaskState(frame.snapshot.state) ||
+    next.terminalState
+  ) {
+    completeToolsInPlace(next)
   }
   for (const seq of Array.from(next.buffered.keys())) {
     if (seq <= next.lastContiguousSeq) {
@@ -518,7 +585,6 @@ export function applyTaskTerminal(
   const hasGap =
     frame.seq > next.lastContiguousSeq + 1 || next.buffered.size > 0
   if (hasGap && !next.terminalState) {
-    // Keep the contiguous frontier intact so missing deltas/snapshots merge before sealing.
     if (!next.pendingTerminal) {
       next.pendingTerminal = frame
     } else if (
@@ -560,6 +626,46 @@ export function taskStreamToolCalls(
     .filter((item): item is AgentToolCallTrace => Boolean(item))
 }
 
+function definedFields<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Partial<T> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) (out as Record<string, unknown>)[k] = v
+  }
+  return out
+}
+
+export function mergeStreamProposals(
+  streamProposals: MessageActionProposal[],
+  existingProposals: MessageActionProposal[] | undefined
+): MessageActionProposal[] {
+  if (streamProposals.length === 0) return existingProposals ?? []
+  if (!existingProposals?.length) return streamProposals
+  const byId = new Map(existingProposals.map((p) => [p.proposal_id, p]))
+  const seen = new Set(streamProposals.map((p) => p.proposal_id))
+  const merged = streamProposals.map((p) => {
+    const existing = byId.get(p.proposal_id)
+    if (!existing) return p
+    if (p.status === 'pending') {
+      const locallyTouched =
+        existing.status !== 'pending' ||
+        Boolean(existing.alreadyResolved) ||
+        Boolean(existing.errorCode) ||
+        Boolean(existing.code) ||
+        Boolean(existing.invalidated) ||
+        Boolean(existing.reconcileRequired)
+      return locallyTouched ? { ...p, ...existing } : p
+    }
+    return {
+      ...existing,
+      ...definedFields(p as unknown as Record<string, unknown>),
+    } as MessageActionProposal
+  })
+  for (const existing of existingProposals) {
+    if (!seen.has(existing.proposal_id)) merged.push(existing)
+  }
+  return merged
+}
+
 export function applyTaskStreamStateToMessages(
   messages: AgentMessage[],
   botId: string,
@@ -599,39 +705,3 @@ export function applyTaskStreamStateToMessages(
   })
 }
 
-// mergeStreamProposals never lets a stale pending snapshot from original
-// action_proposal events overwrite a locally resolved card's terminal status
-// and outcome fields (e.g. a card that just failed confirmation).
-function mergeStreamProposals(
-  streamProposals: MessageActionProposal[],
-  existingProposals: MessageActionProposal[] | undefined
-): MessageActionProposal[] {
-  if (streamProposals.length === 0) return existingProposals ?? []
-  if (!existingProposals?.length) return streamProposals
-  const byId = new Map(existingProposals.map((p) => [p.proposal_id, p]))
-  const seen = new Set(streamProposals.map((p) => p.proposal_id))
-  const merged = streamProposals.map((p) => {
-    const existing = byId.get(p.proposal_id)
-    if (!existing) return p
-    if (p.status === 'pending') {
-      // Stream carries only the original creation snapshot. Preserve any
-      // local progress (terminal status, alreadyResolved, errorMessage or
-      // invalidation) that happened while the task kept streaming.
-      const locallyTouched =
-        existing.status !== 'pending' ||
-        Boolean(existing.alreadyResolved) ||
-        Boolean(existing.errorMessage) ||
-        Boolean(existing.invalidated)
-      return locallyTouched ? { ...p, ...existing } : p
-    }
-    // Stream carries a resolution snapshot: apply it while keeping local-only
-    // fields it does not carry (stop polling/outcome kind, etc.).
-    return { ...existing, ...p }
-  })
-  // Cards hydrated into this message that are not part of this task's event
-  // stream must not be dropped by a stream-state commit.
-  for (const existing of existingProposals) {
-    if (!seen.has(existing.proposal_id)) merged.push(existing)
-  }
-  return merged
-}

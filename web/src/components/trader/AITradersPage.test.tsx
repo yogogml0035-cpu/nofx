@@ -393,6 +393,22 @@ describe('AITradersPage trader toggle feedback', () => {
 })
 
 describe('AITradersPage handover modal entry', () => {
+  it('never starts or opens modal when start-context fails', async () => {
+    h.trader = { ...runningTrader, is_running: false }
+    vi.mocked(api.getStartContext).mockRejectedValue(
+      new Error('exchange unavailable')
+    )
+    render(<AITradersPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '启动' }))
+
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledTimes(1))
+    expect(h.toastError).toHaveBeenCalledWith(expect.stringContaining('exchange unavailable'))
+    expect(api.getStartContext).toHaveBeenCalledWith('trader-1', false)
+    expect(api.startTrader).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+  })
+
   it('opens StartHandoverModal when start-context reports positions, cancel sends zero start requests, confirm sends context_id and decisions', async () => {
     h.trader = { ...runningTrader, is_running: false }
     vi.mocked(api.getStartContext).mockResolvedValue({

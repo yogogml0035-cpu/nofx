@@ -16,8 +16,7 @@ import type {
   WorkspaceTraderSummary,
 } from '../../types'
 import { ComparisonChart } from '../charts/ComparisonChart'
-import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
-import { protectionView, type ProtectionTone } from '../trader/positionDisplay'
+import { formatMoment } from '../trader/positionDisplay'
 import { formatPrice, formatQuantity } from '../../utils/format'
 import { WorkspaceRecoveryPanel } from './WorkspaceRecoveryPanel'
 import {
@@ -25,6 +24,11 @@ import {
   getEffectiveRuntimeStatus,
   sortTradersRunningFirst,
 } from './workspaceRefresh'
+import { buildProtectionRuntimeDisplay } from './protectionRuntimeDisplay'
+import {
+  buildPositionCoverageDisplay,
+  type SideCoverageState,
+} from './positionCoverageDisplay'
 
 interface WorkspaceOverviewViewProps {
   summary: WorkspaceSummary
@@ -39,17 +43,20 @@ interface WorkspaceOverviewViewProps {
   ) => Promise<void> | void
 }
 
-function protectionToneClass(tone: ProtectionTone): string {
-  switch (tone) {
-    case 'ok':
-      return 'bg-nofx-success/10 text-nofx-success'
-    case 'warn':
-      return 'bg-amber-500/12 text-amber-700'
-    case 'danger':
-      return 'bg-nofx-danger/10 text-nofx-danger'
-    case 'muted':
+function coverageSideClass(state: SideCoverageState): string {
+  switch (state) {
+    case 'full':
+      return 'bg-secondary text-secondary-foreground border-border'
+    case 'short':
+    case 'missing':
+    case 'wrong_side':
+      return 'bg-destructive/10 text-foreground border-destructive/25'
+    case 'unreadable':
+    case 'stale':
+      return 'bg-amber-500/12 text-foreground border-amber-500/30'
+    case 'not_captured':
     default:
-      return 'bg-[#edf1f7] text-nofx-text-muted'
+      return 'bg-muted text-muted-foreground border-border'
   }
 }
 
@@ -61,33 +68,33 @@ function runtimeStatusStyle(status: TraderRuntimeStatus): {
   switch (status) {
     case 'running':
       return {
-        badgeClass: 'bg-nofx-success/10 text-nofx-success',
-        dotClass: 'bg-nofx-success',
+        badgeClass: 'bg-secondary text-secondary-foreground border-border',
+        dotClass: 'bg-success',
         labelKey: 'workspace.overview.statusRunning',
       }
     case 'recovering':
       return {
-        badgeClass: 'bg-sky-500/12 text-sky-700',
+        badgeClass: 'bg-muted text-foreground border-border',
         dotClass: 'bg-sky-600',
         labelKey: 'workspace.overview.statusRecovering',
       }
     case 'restricted':
       return {
-        badgeClass: 'bg-amber-500/15 text-amber-800',
+        badgeClass: 'bg-amber-500/15 text-foreground border-amber-500/30',
         dotClass: 'bg-amber-600',
         labelKey: 'workspace.overview.statusRestricted',
       }
     case 'failed':
       return {
-        badgeClass: 'bg-nofx-danger/12 text-nofx-danger',
-        dotClass: 'bg-nofx-danger',
+        badgeClass: 'bg-destructive/10 text-foreground border-destructive/25',
+        dotClass: 'bg-destructive',
         labelKey: 'workspace.overview.statusFailed',
       }
     case 'stopped':
     default:
       return {
-        badgeClass: 'bg-[#edf1f7] text-nofx-text-muted',
-        dotClass: 'bg-nofx-text-muted/60',
+        badgeClass: 'bg-muted text-foreground border-border',
+        dotClass: 'bg-muted-foreground/60',
         labelKey: 'workspace.overview.statusStopped',
       }
   }
@@ -158,101 +165,113 @@ function formatAccountCoverageSubtitle(
   return base
 }
 
-interface RiskItem {
-  key: string
-  label: string
-  reason?: string
-  tone: 'danger' | 'warn'
-  icon: 'shield' | 'alert'
-}
-
-function collectTraderRisks(
-  trader: WorkspaceTraderSummary,
-  language: Language
-): RiskItem[] {
-  const items: RiskItem[] = []
-  if (trader.safe_mode) {
-    items.push({
-      key: 'safe_mode',
-      label: t('workspace.overview.riskSafeMode', language),
-      reason: trader.safe_mode_reason,
-      tone: 'danger',
-      icon: 'shield',
-    })
-  }
-  if (trader.open_blocked) {
-    items.push({
-      key: 'open_blocked',
-      label: t('workspace.overview.riskOpensBlocked', language),
-      reason: trader.open_block_reason,
-      tone: 'danger',
-      icon: 'alert',
-    })
-  }
-  if (trader.protection_alert_level === 'critical') {
-    items.push({
-      key: 'prot_critical',
-      label: t('workspace.overview.riskCritical', language),
-      reason: trader.protection_alert_message,
-      tone: 'danger',
-      icon: 'alert',
-    })
-  } else if (trader.protection_alert_level === 'warning') {
-    items.push({
-      key: 'prot_warning',
-      label: t('workspace.overview.riskWarning', language),
-      reason: trader.protection_alert_message,
-      tone: 'warn',
-      icon: 'alert',
-    })
-  }
-  return items
-}
-
 function renderTraderRiskCell(
   trader: WorkspaceTraderSummary,
   language: Language
 ) {
-  const risks = collectTraderRisks(trader, language)
-  if (risks.length > 0) {
+  const runtimeStatus = getEffectiveRuntimeStatus(trader)
+  const view = buildProtectionRuntimeDisplay(
+    {
+      isRunning: runtimeStatus === 'running',
+      runtimeStatus,
+      quietStopped: trader.quiet_stopped,
+      positionSnapshotKnown: trader.position_snapshot_known,
+      positionCount: trader.position_count,
+      pendingIntents: trader.pending_intents,
+      pendingStopOps: trader.pending_stop_ops,
+      activeProtectionReplacements:
+        trader.active_protection_replacements,
+      keeperState: trader.keeper_state,
+      protectionMonitorState: trader.protection_monitor_state,
+      openBlocked: trader.open_blocked,
+      safeMode: trader.safe_mode,
+      alertReasons: trader.alert_reasons ?? [],
+    },
+    language
+  )
+
+  const badges: Array<{
+    key: string
+    label: string
+    className: string
+    icon: 'shield' | 'alert'
+  }> = []
+  if (view.safeModeLabel) {
+    badges.push({
+      key: 'safe_mode',
+      label: view.safeModeLabel,
+      className: 'border-destructive/30 bg-destructive/10 text-foreground',
+      icon: 'shield',
+    })
+  }
+  if (view.openBlockedLabel) {
+    badges.push({
+      key: 'open_blocked',
+      label: view.openBlockedLabel,
+      className: 'border-destructive/30 bg-destructive/10 text-foreground',
+      icon: 'alert',
+    })
+  }
+  for (const item of view.riskItems) {
+    badges.push({
+      key: item.key,
+      label: item.text,
+      className: 'border-border bg-secondary text-secondary-foreground',
+      icon: 'alert',
+    })
+  }
+  if (
+    trader.keeper_state &&
+    view.keeperLabel &&
+    view.keeperTone !== 'neutral' &&
+    !badges.some((b) => b.label === view.keeperLabel)
+  ) {
+    badges.push({
+      key: 'keeper',
+      label: view.keeperLabel,
+      className: 'border-amber-500/40 bg-amber-500/15 text-foreground',
+      icon: 'shield',
+    })
+  }
+
+  if (badges.length > 0) {
     return (
       <div
         data-testid="trader-risk-cell"
-        className="flex flex-col items-end gap-1"
+        className="flex flex-wrap items-center justify-end gap-1"
       >
-        {risks.map((risk) => (
-          <div key={risk.key} className="flex flex-col items-end">
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                risk.tone === 'danger'
-                  ? 'bg-nofx-danger/12 text-nofx-danger'
-                  : 'bg-amber-500/15 text-amber-800'
-              }`}
-            >
-              {risk.icon === 'shield' ? (
-                <ShieldAlert className="h-3 w-3 shrink-0" />
-              ) : (
-                <AlertTriangle className="h-3 w-3 shrink-0" />
-              )}
-              {risk.label}
-            </span>
-            {risk.reason && (
-              <span className="mt-0.5 max-w-[16rem] break-words text-right text-[11px] text-nofx-text-muted">
-                {risk.reason}
-              </span>
+        {badges.map((b) => (
+          <span
+            key={b.key}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${b.className}`}
+          >
+            {b.icon === 'shield' ? (
+              <ShieldAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
             )}
-          </div>
+            <span>{b.label}</span>
+          </span>
         ))}
       </div>
     )
   }
 
-  // Never render green "正常" / "OK" / "Normal"; keep no-reminder, unmonitored,
-  // and unknown visually distinct in neutral/amber tones.
+  // Never render green normal/OK; keep quiet-stopped, unmonitored, and unknown
+  // distinct with non-green neutral labels.
+  if (trader.quiet_stopped === true) {
+    return (
+      <div data-testid="trader-risk-cell" className="flex justify-end">
+        <span className="inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+          {t('workspace.overview.noReminders', language)}
+        </span>
+      </div>
+    )
+  }
   if (trader.protection_monitor_state === 'unknown') {
     return (
       <div data-testid="trader-risk-cell" className="flex justify-end">
-        <span className="inline-flex rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+        <span className="inline-flex rounded-full border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-foreground">
           {t('workspace.overview.statusUnknown', language)}
         </span>
       </div>
@@ -265,7 +284,7 @@ function renderTraderRiskCell(
   ) {
     return (
       <div data-testid="trader-risk-cell" className="flex justify-end">
-        <span className="inline-flex rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+        <span className="inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
           {t('workspace.overview.unmonitored', language)}
         </span>
       </div>
@@ -273,7 +292,7 @@ function renderTraderRiskCell(
   }
   return (
     <div data-testid="trader-risk-cell" className="flex justify-end">
-      <span className="inline-flex rounded-full bg-[#edf1f7] px-2 py-0.5 text-[11px] font-semibold text-nofx-text-muted">
+      <span className="inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
         {t('workspace.overview.noReminders', language)}
       </span>
     </div>
@@ -284,18 +303,18 @@ function managementLabel(pos: WorkspacePositionSummary, language: Language) {
   if (pos.pending || pos.management_status === 'pending') {
     return {
       text: t('workspace.overview.mgmtPending', language),
-      className: 'bg-amber-500/15 text-amber-800',
+      className: 'bg-amber-500/15 text-foreground border-amber-500/30',
     }
   }
   if (pos.manual || pos.management_status === 'manual') {
     return {
       text: t('workspace.overview.mgmtManual', language),
-      className: 'bg-slate-200/80 text-slate-700',
+      className: 'bg-muted text-muted-foreground border-border',
     }
   }
   return {
     text: t('workspace.overview.mgmtTrader', language),
-    className: 'bg-[#edf2ff] text-[#295be8]',
+    className: 'bg-accent text-accent-foreground border-primary/20',
   }
 }
 
@@ -314,21 +333,14 @@ export function WorkspaceOverviewView({
     trader_id: tr.trader_id,
     trader_name: tr.trader_name,
   }))
-  const equityAvailable = summary.equity_available
+  const equityAvailable =
+    summary.equity_available && Number.isFinite(summary.total_equity)
   const accountSubtitle = formatAccountCoverageSubtitle(summary, language)
   const periodAmount = summary.trader_contribution
   const periodKnown = periodAmount.amount_known && periodAmount.net !== null
   const periodNetText = periodKnown
     ? formatSignedContribution(periodAmount.net)
     : null
-  const periodNetNum =
-    periodKnown && periodAmount.net !== null ? Number(periodAmount.net) : null
-  const periodToneClass =
-    periodNetNum === null || periodNetNum === 0
-      ? 'text-nofx-text-main'
-      : periodNetNum > 0
-        ? 'text-nofx-success'
-        : 'text-nofx-danger'
 
   const periodNotes: string[] = []
   if (!periodAmount.complete) {
@@ -370,10 +382,10 @@ export function WorkspaceOverviewView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-nofx-text-main">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
             {t('workspace.overviewTitle', language)}
           </h1>
-          <p className="mt-0.5 text-xs text-nofx-text-muted">
+          <p className="mt-0.5 text-xs text-muted-foreground">
             {t('workspace.overviewSubtitle', language)}
           </p>
         </div>
@@ -381,7 +393,7 @@ export function WorkspaceOverviewView({
           data-testid="overview-cutoff-meta"
           data-revision={summary.revision}
           data-to={summary.to}
-          className="rounded-lg border border-[var(--line)] bg-white px-2.5 py-1 font-mono text-[11px] text-nofx-text-muted"
+          className="rounded-lg border border-border bg-card px-2.5 py-1 font-mono text-[11px] text-muted-foreground"
         >
           {t('workspace.overview.cutoffMeta', language, {
             hours: formatWindowLabel(summary.hours, language),
@@ -400,61 +412,59 @@ export function WorkspaceOverviewView({
       )}
 
       <div className="grid grid-cols-2 gap-3 @[760px]:grid-cols-4">
-        <div className="nofx-workspace-card relative overflow-hidden">
-          <Wallet className="absolute right-3.5 top-3.5 h-6 w-6 text-[#dce4f2]" />
-          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
+        <div className="nofx-workspace-card relative overflow-hidden text-card-foreground">
+          <Wallet className="absolute right-3.5 top-3.5 h-6 w-6 text-primary/15" aria-hidden="true" />
+          <div className="pr-7 text-xs font-medium text-muted-foreground">
             {t('totalEquity', language)}
           </div>
           {equityAvailable ? (
-            <div className="mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold text-nofx-text-main">
+            <div className="mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold text-foreground">
               <span>{summary.total_equity.toFixed(2)}</span>
-              <span className="text-xs font-medium text-nofx-text-muted">
+              <span className="text-xs font-medium text-muted-foreground">
                 USDT
               </span>
             </div>
           ) : (
-            <div className="mt-2 font-mono text-xl font-semibold text-nofx-text-muted">
+            <div className="mt-2 font-mono text-xl font-semibold text-muted-foreground">
               --
             </div>
           )}
-          <div className="mt-1 text-xs text-nofx-text-muted">
+          <div className="mt-1 text-xs text-muted-foreground">
             {accountSubtitle}
           </div>
         </div>
 
-        <div className="nofx-workspace-card relative overflow-hidden">
-          <TrendingUp className="absolute right-3.5 top-3.5 h-6 w-6 text-[#dce4f2]" />
-          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
+        <div className="nofx-workspace-card relative overflow-hidden text-card-foreground">
+          <TrendingUp className="absolute right-3.5 top-3.5 h-6 w-6 text-primary/15" aria-hidden="true" />
+          <div className="pr-7 text-xs font-medium text-muted-foreground">
             {t('workspace.overview.periodPnlCard', language)}
           </div>
           {periodNetText !== null ? (
-            <div
-              className={`mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold ${periodToneClass}`}
-            >
+            <div className="mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold text-foreground">
               <span>{periodNetText}</span>
-              <span className="text-xs font-medium text-nofx-text-muted">
+              <span className="text-xs font-medium text-muted-foreground">
                 USDT
               </span>
             </div>
           ) : (
-            <div className="mt-2 font-mono text-xl font-semibold text-nofx-text-muted">
+            <div className="mt-2 font-mono text-xl font-semibold text-muted-foreground">
               -- · {t('workspace.overview.periodPnlUnknown', language)}
             </div>
           )}
-          <div className="mt-1 text-xs text-nofx-text-muted">
+          <div className="mt-1 text-xs text-muted-foreground">
             {periodNotes.length > 0 ? periodNotes.join(' · ') : accountSubtitle}
           </div>
         </div>
 
-        <div className="nofx-workspace-card relative overflow-hidden">
-          <BarChart3 className="absolute right-3.5 top-3.5 h-6 w-6 text-[#dce4f2]" />
-          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
+        <div className="nofx-workspace-card relative overflow-hidden text-card-foreground">
+          <BarChart3 className="absolute right-3.5 top-3.5 h-6 w-6 text-primary/15" aria-hidden="true" />
+          <div className="pr-7 text-xs font-medium text-muted-foreground">
             {t('workspace.overview.actualPositionsCard', language)}
           </div>
-          <div className="mt-2 font-mono text-xl font-semibold text-nofx-text-main">
+          <div className="mt-2 font-mono text-xl font-semibold text-foreground">
             {summary.total_positions}
           </div>
-          <div className="mt-1 text-xs text-nofx-text-muted">
+          <div className="mt-1 text-xs text-muted-foreground">
             {t('workspace.overview.positionsBreakdown', language, {
               managed: summary.managed_position_count,
               manual: summary.manual_position_count,
@@ -468,25 +478,26 @@ export function WorkspaceOverviewView({
           </div>
         </div>
 
-        <div className="nofx-workspace-card relative overflow-hidden">
+        <div className="nofx-workspace-card relative overflow-hidden text-card-foreground">
           <AlertTriangle
             className={`absolute right-3.5 top-3.5 h-6 w-6 ${
-              summary.alert_count > 0 ? 'text-nofx-danger/35' : 'text-[#dce4f2]'
+              summary.alert_count > 0 ? 'text-primary/35' : 'text-primary/15'
             }`}
+            aria-hidden="true"
           />
-          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
+          <div className="pr-7 text-xs font-medium text-muted-foreground">
             {t('workspace.overview.needsAttentionCard', language)}
           </div>
           <div
             className={`mt-2 font-mono text-xl font-semibold ${
               summary.alert_count > 0
-                ? 'text-nofx-danger'
-                : 'text-nofx-text-main'
+                ? 'text-foreground'
+                : 'text-foreground'
             }`}
           >
             {summary.alert_count}
           </div>
-          <div className="mt-1 text-xs text-nofx-text-muted">
+          <div className="mt-1 text-xs text-muted-foreground">
             {summary.alert_count > 0
               ? t('workspace.overview.needsAttentionCount', language, {
                   count: summary.alert_count,
@@ -496,12 +507,12 @@ export function WorkspaceOverviewView({
         </div>
       </div>
 
-      <section className="nofx-workspace-card min-w-0">
+      <section className="nofx-workspace-card min-w-0 text-card-foreground">
         <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-nofx-text-main">
+          <h2 className="text-sm font-semibold text-foreground">
             {t('workspace.equityComparison', language)}
           </h2>
-          <span className="text-xs text-nofx-text-muted">
+          <span className="text-xs text-muted-foreground">
             {orderedTraders.length} {t('traders', language)}
           </span>
         </div>
@@ -515,22 +526,22 @@ export function WorkspaceOverviewView({
         />
       </section>
 
-      <section className="nofx-workspace-card min-w-0">
+      <section className="nofx-workspace-card min-w-0 text-card-foreground">
         <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-nofx-text-main">
+          <h2 className="text-sm font-semibold text-foreground">
             {t('workspace.allTradersTitle', language)}
           </h2>
-          <span className="text-xs text-nofx-text-muted">
+          <span className="text-xs text-muted-foreground">
             {orderedTraders.length}
           </span>
         </div>
-        <div className="overflow-x-auto">
+        <div className="max-w-full overflow-x-auto">
           <table
             data-testid="overview-traders-table"
             className="w-full text-left text-xs"
           >
             <thead>
-              <tr className="border-b border-[var(--line)] text-nofx-text-muted">
+              <tr className="border-b border-border text-muted-foreground">
                 <th className="py-2 pr-2 xl:pr-3 font-semibold whitespace-nowrap">
                   {t('workspace.overview.colTraderAccount', language)}
                 </th>
@@ -559,10 +570,6 @@ export function WorkspaceOverviewView({
                   trader.amount_known && trader.net !== null
                     ? formatSignedContribution(trader.net)
                     : null
-                const contributionNum =
-                  trader.amount_known && trader.net !== null
-                    ? Number(trader.net)
-                    : null
                 const pnlPct =
                   trader.return !== undefined && Number.isFinite(trader.return)
                     ? trader.return * 100
@@ -587,24 +594,16 @@ export function WorkspaceOverviewView({
                       }
                     }}
                     tabIndex={0}
-                    className="cursor-pointer border-b border-[var(--line)]/70 transition-colors hover:bg-[#f4f7ff]"
+                    className="cursor-pointer border-b border-border transition-colors hover:bg-accent/50"
                   >
                     <td className="py-2.5 pr-2 xl:pr-3 whitespace-nowrap">
                       <div className="flex items-center gap-2">
-                        <PunkAvatar
-                          seed={getTraderAvatar(
-                            trader.trader_id,
-                            trader.trader_name
-                          )}
-                          size={24}
-                          className="shrink-0 rounded-md"
-                        />
                         <div className="min-w-0">
-                          <span className="font-semibold text-nofx-text-main">
+                          <span className="font-semibold text-foreground">
                             {trader.trader_name}
                           </span>
                           <div
-                            className="max-w-[12rem] xl:max-w-[16rem] truncate text-[11px] text-nofx-text-muted"
+                            className="max-w-[12rem] xl:max-w-[16rem] truncate text-[11px] text-muted-foreground"
                             title={accountLine}
                           >
                             {accountLine}
@@ -615,33 +614,29 @@ export function WorkspaceOverviewView({
                     <td className="py-2.5 pr-2 xl:pr-3 align-middle">
                       <div className="flex flex-col items-start gap-0.5">
                         <span
-                          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
                         >
                           {runtimeStatus === 'recovering' ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           ) : (
                             <span
                               className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`}
+                              aria-hidden="true"
                             />
                           )}
                           {t(statusMeta.labelKey, language)}
                         </span>
-                        {trader.reason && (
-                          <span className="max-w-[10.5rem] xl:max-w-[14rem] break-words text-[11px] text-nofx-text-muted">
-                            {trader.reason}
-                          </span>
-                        )}
                         {restrictedImpactLabel && (
                           <span
                             title={restrictedImpactLabel}
-                            className="max-w-[10.5rem] xl:max-w-[14rem] truncate rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800"
+                            className="max-w-[10.5rem] xl:max-w-[14rem] truncate rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground"
                           >
                             {restrictedImpactLabel}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="py-2.5 pr-2 xl:pr-3 whitespace-nowrap text-nofx-text-muted">
+                    <td className="py-2.5 pr-2 xl:pr-3 whitespace-nowrap text-muted-foreground">
                       {trader.strategy_name ||
                         t('dashboardPage.noStrategy', language)}
                     </td>
@@ -650,12 +645,7 @@ export function WorkspaceOverviewView({
                         <div className="flex flex-col items-end">
                           <span
                             className={
-                              contributionNum !== null && contributionNum > 0
-                                ? 'font-semibold text-nofx-success'
-                                : contributionNum !== null &&
-                                    contributionNum < 0
-                                  ? 'font-semibold text-nofx-danger'
-                                  : 'font-semibold text-nofx-text-main'
+                              'font-semibold text-foreground'
                             }
                           >
                             {contributionText} USDT
@@ -664,7 +654,7 @@ export function WorkspaceOverviewView({
                               : ''}
                           </span>
                           {(!trader.complete || trader.pending_review) && (
-                            <span className="text-[10px] text-amber-700">
+                            <span className="text-[10px] text-muted-foreground">
                               {[
                                 !trader.complete
                                   ? t(
@@ -686,7 +676,7 @@ export function WorkspaceOverviewView({
                         </div>
                       ) : (
                         <div className="flex flex-col items-end">
-                          <span className="text-nofx-text-muted">
+                          <span className="text-muted-foreground">
                             {t(
                               'workspace.overview.contributionUnknown',
                               language
@@ -694,7 +684,7 @@ export function WorkspaceOverviewView({
                           </span>
                           {trader.known_subtotal &&
                             trader.known_subtotal !== '0' && (
-                              <span className="text-[10px] text-nofx-text-muted">
+                              <span className="text-[10px] text-muted-foreground">
                                 {t(
                                   'workspace.overview.knownSubtotal',
                                   language,
@@ -707,7 +697,7 @@ export function WorkspaceOverviewView({
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 pr-2 xl:pr-3 text-right font-mono whitespace-nowrap text-nofx-text-main">
+                    <td className="py-2.5 pr-2 xl:pr-3 text-right font-mono whitespace-nowrap text-foreground">
                       {trader.position_count}
                     </td>
                     <td className="py-2.5 text-right align-middle">
@@ -721,24 +711,24 @@ export function WorkspaceOverviewView({
         </div>
       </section>
 
-      <section className="nofx-workspace-card min-w-0">
+      <section className="nofx-workspace-card min-w-0 text-card-foreground">
         <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-nofx-text-main">
+          <h2 className="text-sm font-semibold text-foreground">
             {t('workspace.aggregatedPositionsTitle', language)}
           </h2>
-          <span className="text-xs text-nofx-text-muted">
+          <span className="text-xs text-muted-foreground">
             {summary.positions.length}
           </span>
         </div>
 
         {summary.positions.length > 0 ? (
-          <div className="overflow-x-auto">
+          <div className="max-w-full overflow-x-auto">
             <table
               data-testid="overview-positions-table"
               className="w-full text-left text-xs"
             >
               <thead>
-                <tr className="border-b border-[var(--line)] text-nofx-text-muted">
+                <tr className="border-b border-border text-muted-foreground">
                   <th className="py-2 pr-3 font-semibold whitespace-nowrap">
                     {t('workspace.overview.colManagement', language)}
                   </th>
@@ -764,7 +754,9 @@ export function WorkspaceOverviewView({
               </thead>
               <tbody>
                 {summary.positions.map((pos, index) => {
-                  const prot = protectionView(pos, language)
+                  const coverage = buildPositionCoverageDisplay(pos, {
+                    language,
+                  })
                   const mgmt = managementLabel(pos, language)
                   const selectable = Boolean(pos.trader_id)
                   const rowKey =
@@ -784,26 +776,26 @@ export function WorkspaceOverviewView({
                         }
                       }}
                       tabIndex={selectable ? 0 : undefined}
-                      className={`border-b border-[var(--line)]/70 transition-colors ${
-                        selectable ? 'cursor-pointer hover:bg-[#f4f7ff]' : ''
+                      className={`border-b border-border transition-colors ${
+                        selectable ? 'cursor-pointer hover:bg-accent/50' : ''
                       }`}
                     >
                       <td className="py-2.5 pr-3 whitespace-nowrap">
                         <div className="flex flex-col items-start gap-0.5">
                           <div className="flex items-center gap-1.5">
                             <span
-                              className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${mgmt.className}`}
+                              className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${mgmt.className}`}
                             >
                               {mgmt.text}
                             </span>
                             {pos.trader_name && (
-                              <span className="font-semibold text-[#295be8]">
+                              <span className="font-semibold text-primary">
                                 {pos.trader_name}
                               </span>
                             )}
                           </div>
                           {pos.exchange_name && (
-                            <span className="text-[11px] text-nofx-text-muted">
+                            <span className="text-[11px] text-muted-foreground">
                               {pos.shared_account
                                 ? `${pos.exchange_name} · ${t('workspace.overview.sharedAccountBadge', language)}`
                                 : pos.exchange_name}
@@ -811,15 +803,15 @@ export function WorkspaceOverviewView({
                           )}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 font-mono font-semibold whitespace-nowrap text-nofx-text-main">
+                      <td className="py-2.5 pr-3 font-mono font-semibold whitespace-nowrap text-foreground">
                         {pos.symbol}
                       </td>
                       <td className="py-2.5 pr-3 text-center whitespace-nowrap">
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                             pos.side.toLowerCase() === 'long'
-                              ? 'bg-nofx-success/10 text-nofx-success'
-                              : 'bg-nofx-danger/10 text-nofx-danger'
+                              ? 'bg-secondary text-secondary-foreground'
+                              : 'bg-muted text-foreground'
                           }`}
                         >
                           {t(
@@ -830,22 +822,51 @@ export function WorkspaceOverviewView({
                           )}
                         </span>
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap text-nofx-text-main">
+                      <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap text-foreground">
                         {formatQuantity(pos.quantity)}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap text-nofx-text-main">
+                      <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap text-foreground">
                         {formatPrice(pos.entry_price)}
                       </td>
-                      <td className="py-2.5 pr-3 text-center font-mono whitespace-nowrap text-[#295be8]">
+                      <td className="py-2.5 pr-3 text-center font-mono whitespace-nowrap text-primary">
                         {pos.leverage}x
                       </td>
-                      <td className="py-2.5 text-right whitespace-nowrap">
-                        <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${protectionToneClass(prot.tone)}`}
-                          title={pos.protection_reason || undefined}
-                        >
-                          {prot.status}
-                        </span>
+                      <td className="py-2.5 text-right align-top">
+                        <div className="flex flex-col items-end gap-0.5 text-[10px]">
+                          {[
+                            coverage.sl,
+                            coverage.tp,
+                          ]
+                            .filter(
+                              (side, idx, arr) =>
+                                idx === 0 ||
+                                side.label !== arr[0].label
+                            )
+                            .map((side) => (
+                              <span
+                                key={side.label}
+                                className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-semibold ${coverageSideClass(side.state)}`}
+                              >
+                                {side.label}
+                              </span>
+                            ))}
+                          {coverage.sl.state === 'short' && coverage.sl.priceText ? (
+                            <span className="text-muted-foreground">
+                              {coverage.sl.priceText}
+                            </span>
+                          ) : null}
+                          {coverage.tp.state === 'short' && coverage.tp.priceText ? (
+                            <span className="text-muted-foreground">
+                              {coverage.tp.priceText}
+                            </span>
+                          ) : null}
+                          {pos.protection_captured_at_ms ? (
+                            <span className="text-muted-foreground">
+                              {t('currentPositionFields.capturedAt', language)}{' '}
+                              {formatMoment(pos.protection_captured_at_ms, language)}
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   )
@@ -854,7 +875,7 @@ export function WorkspaceOverviewView({
             </table>
           </div>
         ) : (
-          <div className="py-8 text-center text-xs text-nofx-text-muted">
+          <div className="py-8 text-center text-xs text-muted-foreground">
             {t('workspace.noAggregatedPositions', language)}
           </div>
         )}

@@ -1,4 +1,7 @@
 import type {
+  KeeperState,
+  ProtectionCoverageFields,
+  ProtectionIssue,
   ProtectionMonitorHealth,
   ProtectionStatus,
   TraderDesiredState,
@@ -83,9 +86,20 @@ export interface WorkspaceTraderSummary {
   protection_alert_message?: string
   open_blocked: boolean
   open_block_reason?: string
+  instance_generation?: number
+  keeper_state?: KeeperState
+  keeper_checked_at_ms?: number
+  check_interval?: number
+  keeper_reason?: string
+  position_snapshot_known: boolean
+  pending_intents: number
+  pending_stop_ops: number
+  active_protection_replacements: number
+  quiet_stopped: boolean
+  alert_reasons: ProtectionIssue[]
 }
 
-export interface WorkspacePositionSummary {
+export interface WorkspacePositionSummary extends ProtectionCoverageFields {
   lifecycle_id?: string
   account_key?: string
   trader_id: string
@@ -263,10 +277,26 @@ export interface WorkspaceFocusContext {
   active_symbol?: string
 }
 
+import type { AgentPositionRef } from '../lib/api/agent'
+
+export interface PositionDraftTarget {
+  traderId: string
+  traderName?: string
+  symbol: string
+  side: 'long' | 'short'
+  positionRef: AgentPositionRef
+  quantity?: string | number
+}
+
+export interface PositionRefIssue {
+  kind: 'stale' | 'not_found' | 'invalid'
+  params?: Record<string, unknown>
+}
+
 export interface AskNofxiPayload {
   prompt: string
   focus?: Partial<WorkspaceFocusContext>
-  autoSend?: boolean
+  target?: PositionDraftTarget
 }
 
 export interface WorkspaceCopilotSlotProps {
@@ -292,9 +322,14 @@ export type ProposalOptionStyle = 'primary' | 'danger' | 'secondary'
 
 export interface ProposalDiffItem {
   field: string
-  label: string
   before: string
   after: string
+  unit?: string
+}
+
+export interface ProposalWarning {
+  code: string
+  params: Record<string, unknown>
 }
 
 export interface ProposalAffectedTrader {
@@ -313,10 +348,9 @@ export interface ProposalOption {
     | 'fork_for_trader'
     | 'cancel'
     | string
-  label: string
-  description?: string
   style?: ProposalOptionStyle
   target_trader_id?: string
+  target_trader_name?: string
 }
 
 export interface ManualAccountChoice {
@@ -334,6 +368,26 @@ export interface ManualAccountClarification {
   accounts: ManualAccountChoice[]
 }
 
+export type AgentToolState =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'unknown'
+  | 'pending_confirmation'
+
+export interface AgentToolCallTrace {
+  call_id: string
+  kind: string
+  state: AgentToolState
+  target_label?: string
+  account_choices?: ManualAccountChoice[]
+}
+
+export interface ProposalAccountContext {
+  account_label?: string
+  testnet?: boolean
+}
+
 export interface ActionProposal {
   proposal_id: string
   action_kind:
@@ -347,15 +401,14 @@ export interface ActionProposal {
     | 'trader.delete'
     | 'trade.execute'
     | string
-  title: string
-  summary: string
+  target_name: string
   diff: ProposalDiffItem[]
   affected_traders: ProposalAffectedTrader[]
-  warnings?: string[]
+  warnings: ProposalWarning[]
   options: ProposalOption[]
   expires_at: string
+  created_at?: string
   status: ProposalStatus
-  // Present on every server card; absent on cards cached before this contract.
   channel?: string
   session_generation?: number
   task_id?: string
@@ -363,9 +416,10 @@ export interface ActionProposal {
   object_id?: string
   object_version?: number
   risk?: string
-  data_reliability?: string
-  parameter_digest?: string
-  error_message?: string
+  code?: string
+  params?: Record<string, unknown>
+  result?: ProposalExecutionResultPayload
+  account_contexts?: Record<string, ProposalAccountContext>
 }
 
 export interface ProposalExecutionResult {
@@ -373,8 +427,9 @@ export interface ProposalExecutionResult {
   status: ProposalStatus
   action_kind: string
   option?: string
-  message: string
-  warnings?: string[]
+  code?: string
+  params?: Record<string, unknown>
+  warnings?: ProposalWarning[]
   result?: ProposalExecutionResultPayload
   refresh_scopes?: string[]
   operation_id?: string
@@ -390,15 +445,8 @@ export interface ProposalExecutionResultPayload {
   [key: string]: unknown
 }
 
-export interface AgentToolCallTrace {
-  name: string
-  status: 'running' | 'completed'
-  count?: number
-}
-
 export interface MessageActionProposal extends ActionProposal {
-  resolutionMessage?: string
-  resolutionWarnings?: string[]
+  resolutionWarnings?: ProposalWarning[]
   resolvedOption?: string
   operationId?: string
   stage?: string
@@ -407,12 +455,16 @@ export interface MessageActionProposal extends ActionProposal {
   stopPolling?: boolean
   stopTargetTraderId?: string
   stopPollAttempts?: number
-  errorMessage?: string
   errorCode?: string
+  reasonParams?: Record<string, unknown>
+  reconcileRequired?: boolean
   alreadyResolved?: boolean
   alreadyProcessed?: boolean
   stale?: boolean
   invalidated?: boolean
   clearEpoch?: number
   boundTargetTraderId?: string
+  rechecking?: boolean
+  recheckNotice?: 'failed' | 'not_found'
+  hasLocalError?: boolean
 }

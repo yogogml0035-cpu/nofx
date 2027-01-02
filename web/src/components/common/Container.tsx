@@ -1,10 +1,10 @@
-import { ReactNode, CSSProperties } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
+import { cn } from '@/lib/cn'
 
-interface ContainerProps {
+interface ContainerProps extends HTMLAttributes<HTMLElement> {
   children: ReactNode
   className?: string
   as?: 'div' | 'main' | 'header' | 'section'
-  style?: CSSProperties
   /** 是否充满宽度（取消 max-width） */
   fluid?: boolean
   /** 是否取消水平内边距 */
@@ -20,18 +20,20 @@ interface ContainerProps {
  */
 export function Container({
   children,
-  className = '',
+  className,
   as: Component = 'div',
   style,
   fluid = false,
   noPadding = false,
   maxWidthClass = 'max-w-[1920px]',
+  ...rest
 }: ContainerProps) {
   const maxWidth = fluid ? 'w-full' : maxWidthClass
   const padding = noPadding ? 'px-0' : 'px-6 sm:px-8 lg:px-12'
   return (
     <Component
-      className={`${maxWidth} mx-auto ${padding} ${className}`}
+      {...rest}
+      className={cn(maxWidth, 'mx-auto', padding, className)}
       style={style}
     >
       {children}

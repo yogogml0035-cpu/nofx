@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentTaskEvent } from '../../types/agent'
+import { prepareAgentMessagesForPersistence } from '../../lib/agentChatStorage'
 import {
   applyTaskEvent,
   applyTaskSnapshot,
   applyTaskStreamStateToMessages,
   applyTaskTerminal,
   createTaskStreamState,
+  taskStreamToolCalls,
 } from './copilotStream'
 import type { AgentMessage } from '../../types/agent'
 
@@ -122,17 +124,18 @@ describe('copilotStream ordered task reducer', () => {
 
   it('deduplicates tool calls by call_id and proposals by proposal_id on replay', () => {
     let state = createTaskStreamState('task-1', 0)
-    const granted = JSON.stringify({ call_id: 'c-1', name: 'get_positions' })
+    const granted = JSON.stringify({ call_id: 'c-1', kind: 'positions', state: 'running' })
     const result = JSON.stringify({
       call_id: 'c-1',
-      name: 'get_positions',
-      ok: true,
+      kind: 'positions',
+      state: 'completed',
     })
     const proposal = JSON.stringify({
       proposal_id: 'p-1',
       action_kind: 'trader.stop',
-      title: 'Stop Alpha',
-      summary: 'Stop Alpha',
+      target_name: 'Alpha',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],
@@ -147,9 +150,9 @@ describe('copilotStream ordered task reducer', () => {
 
     expect(state.toolOrder).toEqual(['c-1'])
     expect(state.toolsByCallId['c-1']).toEqual({
-      name: 'get_positions',
-      status: 'completed',
-      count: 1,
+      call_id: 'c-1',
+      kind: 'positions',
+      state: 'completed',
     })
     expect(state.proposals).toHaveLength(1)
     expect(state.proposals[0].proposal_id).toBe('p-1')
@@ -160,13 +163,14 @@ describe('copilotStream ordered task reducer', () => {
     const proposal = JSON.stringify({
       proposal_id: 'p-live-failed',
       action_kind: 'trader.start',
-      title: 'Start Short',
-      summary: 'Start Short',
+      target_name: 'Short',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'primary' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'primary' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T00:00:00Z',
       status: 'pending',
@@ -184,7 +188,8 @@ describe('copilotStream ordered task reducer', () => {
           {
             ...state.proposals[0],
             status: 'failed',
-            resolutionMessage: '账户已被「长线」占用，未启动。',
+            code: 'ACCOUNT_BUSY',
+            params: { occupant_name: '长线' },
           },
         ],
       },
@@ -196,9 +201,8 @@ describe('copilotStream ordered task reducer', () => {
       '12:01'
     )
     expect(out[0].proposals?.[0]?.status).toBe('failed')
-    expect(out[0].proposals?.[0]?.resolutionMessage).toBe(
-      '账户已被「长线」占用，未启动。'
-    )
+    expect(out[0].proposals?.[0]?.code).toBe('ACCOUNT_BUSY')
+    expect(out[0].proposals?.[0]?.params).toEqual({ occupant_name: '长线' })
   })
 
   it('applyTaskStreamStateToMessages keeps locally hydrated cards missing from streamProposals', () => {
@@ -206,8 +210,9 @@ describe('copilotStream ordered task reducer', () => {
     const proposal = JSON.stringify({
       proposal_id: 'p-in-stream',
       action_kind: 'trader.start',
-      title: 'Start A',
-      summary: 'Start A',
+      target_name: 'A',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],
@@ -227,7 +232,7 @@ describe('copilotStream ordered task reducer', () => {
           {
             ...state.proposals[0],
             proposal_id: 'p-hydrated-only',
-            title: 'Hydrated other card',
+            target_name: 'Hydrated other card',
           },
         ],
       },
@@ -242,12 +247,13 @@ describe('copilotStream ordered task reducer', () => {
     expect(ids).toEqual(['p-in-stream', 'p-hydrated-only'])
   })
 
-  it('stream commits preserve local errorMessage and alreadyResolved on a pending card and stop warning fields', () => {
+  it('stream commits preserve local errorCode and alreadyResolved on a pending card and stop warning fields', () => {
     const base = (id: string, kind: string, status: string) => ({
       proposal_id: id,
       action_kind: kind,
-      title: 'T',
-      summary: 'S',
+      target_name: 'Alpha',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],
@@ -266,13 +272,22 @@ describe('copilotStream ordered task reducer', () => {
         text: '',
         time: '12:00',
         proposals: [
-          { ...base('p-err', 'trader.start', 'pending'), errorMessage: 'transient error' },
+          {
+            ...base('p-err', 'trader.start', 'pending'),
+            errorCode: 'PROPOSAL_INTERNAL_ERROR',
+            reconcileRequired: true,
+          },
           {
             ...base('p-stop', 'trader.stop', 'confirmed'),
             status: 'confirmed' as const,
             stopOutcomeKind: 'warning' as const,
             stopPolling: true,
-            resolutionMessage: 'partial cancel pending',
+            stage: 'succeeded',
+            operationId: 'op-9',
+            resultPayload: {
+              status: 'succeeded',
+              cancel_items: [{ order_id: 'g1', status: 'pending' }],
+            },
           },
         ],
       },
@@ -280,15 +295,16 @@ describe('copilotStream ordered task reducer', () => {
     const out = applyTaskStreamStateToMessages(messages, 'bot-1', state as never, '12:01')
     const pErr = out[0].proposals?.find((p) => p.proposal_id === 'p-err')
     const pStop = out[0].proposals?.find((p) => p.proposal_id === 'p-stop')
-    expect(pErr?.errorMessage).toBe('transient error')
+    expect(pErr?.errorCode).toBe('PROPOSAL_INTERNAL_ERROR')
+    expect(pErr?.reconcileRequired).toBe(true)
     expect(pStop?.status).toBe('confirmed')
     expect(pStop?.stopOutcomeKind).toBe('warning')
     expect(pStop?.stopPolling).toBe(true)
 
-    // alreadyResolved local flag also survives while status remains pending locally.
     messages[0].proposals![0] = {
       ...messages[0].proposals![0],
-      errorMessage: undefined,
+      errorCode: undefined,
+      reconcileRequired: false,
       alreadyResolved: true,
     }
     const out2 = applyTaskStreamStateToMessages(
@@ -487,8 +503,12 @@ describe('copilotStream ordered task reducer', () => {
     }
     const payload = JSON.stringify({
       call_id: 'call-clarify',
-      name: 'execute_trade',
-      ok: true,
+      kind: 'trade_execute',
+      state: 'completed',
+      account_choices: clarification.accounts.map((a) => ({
+        ...a,
+        internal_secret: 'must-drop',
+      })),
       result: JSON.stringify(clarification),
     })
 
@@ -496,6 +516,261 @@ describe('copilotStream ordered task reducer', () => {
     state = applyTaskEvent(state, ev(1, 'tool_result', payload))
 
     expect(state.accountClarifications).toHaveLength(1)
-    expect(state.accountClarifications[0]).toEqual(clarification)
+    expect(state.accountClarifications[0]).toEqual({
+      status: 'account_clarification_required',
+      requires_account_selection: true,
+      message: '',
+      accounts: clarification.accounts,
+    })
+  })
+})
+
+describe('copilotStream call_id correlation preservation', () => {
+  it('preserves UUID and 64-hex call_id verbatim across stream replay, live snapshot and snapshot-only reload', () => {
+    const uuidA = '550e8400-e29b-41d4-a716-446655440000'
+    const uuidB = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+    const hexA = '0123456789abcdef'.repeat(4)
+    const hexB = 'fedcba9876543210'.repeat(4)
+    const ids = [uuidA, uuidB, hexA, hexB]
+    const snapTools = ids.map((id, i) => ({
+      seq: i + 1,
+      call_id: id,
+      kind: 'positions',
+      state: (i === 1 ? 'failed' : 'completed') as 'failed' | 'completed',
+    }))
+
+    let live = createTaskStreamState('task-1', 0)
+    ids.forEach((id, i) => {
+      live = applyTaskEvent(
+        live,
+        ev(i * 2 + 1, 'tool_granted', JSON.stringify({ call_id: id, kind: 'positions', state: 'running' }))
+      )
+      live = applyTaskEvent(
+        live,
+        ev(
+          i * 2 + 2,
+          'tool_result',
+          JSON.stringify({ call_id: id, kind: 'positions', state: i === 1 ? 'failed' : 'completed' })
+        )
+      )
+    })
+    live = applyTaskEvent(
+      live,
+      ev(20, 'tool_result', JSON.stringify({ call_id: uuidA, kind: 'positions', state: 'completed' }))
+    )
+    expect(live.toolOrder).toEqual(ids)
+
+    const frame = {
+      type: 'snapshot' as const,
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 21,
+      state: 'completed' as const,
+      terminal_committed_at: '2026-12-31T00:00:00.000Z',
+      snapshot: {
+        task_id: 'task-1',
+        state: 'completed' as const,
+        text: '',
+        tools: snapTools,
+        proposals: [],
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        event_count: 21,
+        last_seq: 21,
+      },
+    }
+    const merged = applyTaskSnapshot(live, frame)
+    expect(merged.toolOrder).toEqual(ids)
+    expect(merged.toolsByCallId[uuidA].state).toBe('completed')
+    expect(merged.toolsByCallId[uuidB].state).toBe('failed')
+    expect(merged.toolsByCallId[hexA].call_id).toBe(hexA)
+    expect(merged.toolsByCallId[hexB].call_id).toBe(hexB)
+
+    const reloaded = applyTaskSnapshot(createTaskStreamState('task-1', 0), frame)
+    expect(reloaded.toolOrder).toEqual(ids)
+    expect(Object.keys(reloaded.toolsByCallId).sort()).toEqual([...ids].sort())
+  })
+})
+
+describe('copilotStream unknown tool state recovery', () => {
+  it('advances unknown mutating tool to completed on tool_result and sets ranMutatingTool', () => {
+    const initial = createTaskStreamState('task-1', 0, 0, '', [
+      { call_id: 'c1', kind: 'trade_execute', state: 'unknown' },
+    ])
+    expect(initial.ranMutatingTool).toBe(false)
+
+    const next = applyTaskEvent(
+      initial,
+      ev(
+        1,
+        'tool_result',
+        JSON.stringify({
+          call_id: 'c1',
+          kind: 'trade_execute',
+          state: 'completed',
+        })
+      )
+    )
+    expect(next.toolsByCallId.c1.state).toBe('completed')
+    expect(next.ranMutatingTool).toBe(true)
+  })
+
+  it('advances unknown tool to failed from snapshot without reporting success', () => {
+    const initial = createTaskStreamState('task-1', 0, 0, '', [
+      { call_id: 'c2', kind: 'strategy_write', state: 'unknown' },
+    ])
+    const next = applyTaskSnapshot(initial, {
+      type: 'snapshot',
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 2,
+      state: 'running',
+      snapshot: {
+        task_id: 'task-1',
+        state: 'running',
+        text: '',
+        tools: [
+          { seq: 2, call_id: 'c2', kind: 'strategy_write', state: 'failed' },
+        ],
+        proposals: [],
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        event_count: 2,
+        last_seq: 2,
+      },
+    })
+    expect(next.toolsByCallId.c2.state).toBe('failed')
+    expect(next.ranMutatingTool).toBe(false)
+  })
+
+  it('keeps terminal completed tool state against late running and unknown updates', () => {
+    let state = createTaskStreamState('task-1', 0)
+    state = applyTaskEvent(
+      state,
+      ev(
+        1,
+        'tool_granted',
+        JSON.stringify({
+          call_id: 'c3',
+          kind: 'trade_execute',
+          state: 'running',
+        })
+      )
+    )
+    state = applyTaskEvent(
+      state,
+      ev(
+        2,
+        'tool_result',
+        JSON.stringify({ call_id: 'c3', state: 'completed' })
+      )
+    )
+    state = applyTaskEvent(
+      state,
+      ev(3, 'tool_granted', JSON.stringify({ call_id: 'c3', state: 'running' }))
+    )
+    state = applyTaskEvent(
+      state,
+      ev(4, 'tool_result', JSON.stringify({ call_id: 'c3', state: 'unknown' }))
+    )
+    expect(state.toolsByCallId.c3.state).toBe('completed')
+    expect(state.ranMutatingTool).toBe(true)
+  })
+
+  it('matches continuous subscription after persistence turns running tools unknown and backfill arrives', () => {
+    const granted = (seq: number, callId: string, kind: string) =>
+      ev(
+        seq,
+        'tool_granted',
+        JSON.stringify({ call_id: callId, kind, state: 'running' })
+      )
+    let continuous = createTaskStreamState('task-1', 0)
+    continuous = applyTaskEvent(continuous, granted(1, 'c1', 'trade_execute'))
+    continuous = applyTaskEvent(continuous, granted(2, 'c2', 'get_positions'))
+
+    const projected = applyTaskStreamStateToMessages(
+      [{ id: 'bot-1', role: 'bot', text: '', time: '' }],
+      'bot-1',
+      continuous,
+      ''
+    )
+    const persisted = prepareAgentMessagesForPersistence(projected)
+    expect(persisted[0].toolCalls?.map((t) => t.state)).toEqual([
+      'unknown',
+      'unknown',
+    ])
+
+    const r1 = ev(
+      3,
+      'tool_result',
+      JSON.stringify({
+        call_id: 'c1',
+        kind: 'trade_execute',
+        state: 'completed',
+      })
+    )
+    const r2 = ev(
+      4,
+      'tool_result',
+      JSON.stringify({
+        call_id: 'c2',
+        kind: 'get_positions',
+        state: 'completed',
+      })
+    )
+    continuous = applyTaskEvent(applyTaskEvent(continuous, r1), r2)
+
+    const resumedFromEvents = applyTaskEvent(
+      applyTaskEvent(
+        createTaskStreamState('task-1', 0, 2, '', persisted[0].toolCalls),
+        r1
+      ),
+      r2
+    )
+    expect(taskStreamToolCalls(resumedFromEvents)).toEqual(
+      taskStreamToolCalls(continuous)
+    )
+    expect(resumedFromEvents.ranMutatingTool).toBe(true)
+
+    const frame = {
+      type: 'snapshot' as const,
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 5,
+      state: 'completed' as const,
+      snapshot: {
+        task_id: 'task-1',
+        state: 'completed' as const,
+        text: '',
+        tools: [
+          {
+            seq: 3,
+            call_id: 'c1',
+            kind: 'trade_execute',
+            state: 'completed' as const,
+          },
+          {
+            seq: 4,
+            call_id: 'c2',
+            kind: 'get_positions',
+            state: 'completed' as const,
+          },
+        ],
+        proposals: [],
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        event_count: 5,
+        last_seq: 5,
+      },
+    }
+    continuous = applyTaskSnapshot(continuous, frame)
+    const resumedFromSnapshot = applyTaskSnapshot(
+      createTaskStreamState('task-1', 0, 2, '', persisted[0].toolCalls),
+      frame
+    )
+    expect(taskStreamToolCalls(resumedFromSnapshot)).toEqual(
+      taskStreamToolCalls(continuous)
+    )
+    expect(resumedFromSnapshot.ranMutatingTool).toBe(true)
   })
 })

@@ -14,16 +14,18 @@ export function useSystemConfig() {
   useEffect(() => {
     let mounted = true
     setLoading(true)
+    setError(null)
     getSystemConfig()
       .then((data) => {
         if (!mounted) return
         setConfig(data)
+        setError(null)
         setLoading(false)
       })
-      .catch((err: Error) => {
+      .catch(() => {
         if (!mounted) return
-        console.error('Failed to fetch system config:', err)
-        setError(err.message)
+        setConfig(null)
+        setError('FETCH_FAILED')
         setLoading(false)
       })
     return () => {

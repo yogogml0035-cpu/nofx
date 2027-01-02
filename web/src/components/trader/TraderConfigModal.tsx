@@ -20,8 +20,19 @@ import {
 } from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
 import { isTraderActive } from '../../lib/api/traders'
-import { NofxSelect } from '../ui/select'
+import {
+  Combobox,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { parseInitialBalance } from './traderUpdateRequest'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   MAX_SCAN_INTERVAL_MINUTES,
   MIN_SCAN_INTERVAL_MINUTES,
@@ -274,33 +285,24 @@ export function TraderConfigModal({
   const alignedScanTimeframe = scanTimeframeForMinutes(effectiveScanMinutes)
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto">
-      <div
-        className="bg-nofx-bg-lighter border border-nofx-gold/20 rounded-xl shadow-2xl max-w-2xl w-full my-8"
-        style={{ maxHeight: 'calc(100vh - 4rem)' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b border-nofx-gold/20 bg-nofx-bg-lighter sticky top-0 z-10 rounded-t-xl">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-nofx-gold flex items-center justify-center text-white">
-              {isReadOnly ? (
-                <Eye className="w-5 h-5" />
-              ) : isEditMode ? (
-                <Pencil className="w-5 h-5" />
-              ) : (
-                <Plus className="w-5 h-5" />
-              )}
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent
+          ref={(node) => { const b = node ? Array.from(node.children).find((el) => el.tagName === "BUTTON" && el.classList.contains("absolute")) : undefined; if (b) (b as HTMLElement).style.display = "none" }}
+          className="max-h-[85vh] w-[calc(100vw-2rem)] max-w-2xl gap-0 overflow-y-auto p-0">
+        <DialogHeader className="flex-row items-center justify-between space-y-0 border-b border-border px-4 py-3 text-left sm:px-6 sm:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+              {isReadOnly ? <Eye className="h-4 w-4" /> : isEditMode ? <Pencil className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             </div>
-            <div>
-              <h2 className="text-xl font-bold text-nofx-text">
+            <div className="min-w-0">
+              <DialogTitle className="text-base font-semibold text-foreground sm:text-lg">
                 {isReadOnly
                   ? t('traderConfigView.traderConfig', language)
                   : isEditMode
                     ? t('editTrader', language)
                     : t('createTrader', language)}
-              </h2>
-              <p className="text-sm text-nofx-text-muted mt-1">
+              </DialogTitle>
+              <DialogDescription className="mt-1 text-xs text-muted-foreground">
                 {isReadOnly
                   ? t('traderConfigView.configInfo', language, {
                       name: formData.trader_name,
@@ -308,65 +310,77 @@ export function TraderConfigModal({
                   : isEditMode
                     ? t('editTraderConfig', language)
                     : t('selectStrategyAndConfigParams', language)}
-              </p>
+              </DialogDescription>
             </div>
           </div>
-          <button
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg text-nofx-text-muted hover:text-nofx-text hover:bg-nofx-bg-deeper transition-colors flex items-center justify-center"
+            aria-label={language === 'zh' ? '关闭窗口' : 'Close window'}
+            title={language === 'zh' ? '关闭窗口' : 'Close window'}
+            className="shrink-0"
           >
             <IconX className="w-4 h-4" />
-          </button>
-        </div>
+          </Button>
+        </DialogHeader>
 
         {/* Content */}
         <fieldset
           disabled={isReadOnly}
-          className="m-0 min-w-0 border-0 p-6 space-y-6 overflow-y-auto"
-          style={{ maxHeight: 'calc(100vh - 16rem)' }}
+          className="m-0 min-w-0 space-y-4 border-0 p-4 sm:p-6"
         >
           {isReadOnly && (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-sm border border-nofx-gold/25 bg-nofx-gold/10 px-3.5 py-3 text-sm text-nofx-text-main"
+              className="flex items-start gap-2.5 rounded-sm border border-border bg-accent px-3.5 py-3 text-sm text-foreground"
             >
-              <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-nofx-gold" />
+              <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               <span>{t('traderConfigView.runningReadOnly', language)}</span>
             </div>
           )}
 
           {/* Basic Info */}
-          <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
-            <h3 className="text-lg font-semibold text-nofx-text mb-5 flex items-center gap-2">
-              <span className="text-nofx-gold">1</span>{' '}
+          <div className="bg-muted border border-border rounded-lg p-5">
+            <h3 className="text-lg font-semibold text-foreground mb-5 flex items-center gap-2">
+              <span className="text-primary">1</span>{' '}
               {t('basicConfig', language)}
             </h3>
             <div className="space-y-4">
               <div>
-                <label className="text-sm text-nofx-text block mb-2">
+                <Label htmlFor="trader-name-input" className="mb-2 block text-sm font-medium text-foreground">
                   {t('traderNameRequired', language)}
-                </label>
-                <input
+                </Label>
+                <Input
+                  id="trader-name-input"
                   type="text"
                   value={formData.trader_name}
                   onChange={(e) =>
                     handleInputChange('trader_name', e.target.value)
                   }
                   disabled={isReadOnly}
-                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                   placeholder={t('enterTraderNamePlaceholder', language)}
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="text-sm text-nofx-text block mb-2">
+                  <label className="text-sm text-foreground block mb-2">
                     {t('aiModelRequired', language)}
                   </label>
-                  <NofxSelect
+                  <Combobox
                     value={formData.ai_model}
-                    onChange={(val) => handleInputChange('ai_model', val)}
+                    onValueChange={(val) => handleInputChange('ai_model', val)}
                     disabled={isReadOnly}
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
+                    placeholder={t('aiModelRequired', language)}
+                    searchPlaceholder={
+                      language === 'zh' ? '搜索模型…' : 'Search models…'
+                    }
+                    emptyText={
+                      language === 'zh' ? '无匹配模型' : 'No matching models'
+                    }
+                    aria-label={t('aiModelRequired', language)}
+                    className="w-full"
                     options={availableModels.map((model) => ({
                       value: model.id,
                       label: getShortName(model.name || model.id).toUpperCase(),
@@ -374,25 +388,37 @@ export function TraderConfigModal({
                   />
                 </div>
                 <div>
-                  <label className="text-sm text-nofx-text block mb-2">
+                  <label className="text-sm text-foreground block mb-2">
                     {t('exchangeRequired', language)}
                   </label>
-                  <NofxSelect
+                  <Select
                     value={formData.exchange_id}
-                    onChange={handleExchangeChange}
+                    onValueChange={handleExchangeChange}
                     disabled={isReadOnly}
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
-                    options={availableExchanges.map((exchange) => ({
-                      value: exchange.id,
-                      label:
-                        getShortName(
-                          exchange.name || exchange.exchange_type || exchange.id
-                        ).toUpperCase() +
-                        (exchange.account_name
-                          ? ` - ${exchange.account_name}`
-                          : ''),
-                    }))}
-                  />
+                  >
+                    <SelectTrigger
+                      aria-label={t('exchangeRequired', language)}
+                      className="w-full"
+                    >
+                      <SelectValue
+                        placeholder={t('exchangeRequired', language)}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {availableExchanges.map((exchange) => (
+                        <SelectItem key={exchange.id} value={exchange.id}>
+                          {getShortName(
+                            exchange.name ||
+                              exchange.exchange_type ||
+                              exchange.id
+                          ).toUpperCase() +
+                            (exchange.account_name
+                              ? ` - ${exchange.account_name}`
+                              : '')}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   {/* Exchange Registration Link */}
                   {formData.exchange_id &&
                     (() => {
@@ -409,12 +435,12 @@ export function TraderConfigModal({
                           href={regLink.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="mt-2 inline-flex items-center gap-1.5 text-xs text-nofx-text-muted hover:text-nofx-gold transition-colors"
+                          className="mt-2 inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors"
                         >
                           <UserPlus className="w-3.5 h-3.5" />
                           <span>{t('noExchangeAccount', language)}</span>
                           {regLink.hasReferral && (
-                            <span className="px-1.5 py-0.5 bg-nofx-gold/10 text-nofx-gold rounded-sm text-[10px]">
+                            <span className="px-1.5 py-0.5 bg-accent text-primary rounded-sm text-[10px]">
                               {t('discount', language)}
                             </span>
                           )}
@@ -428,25 +454,33 @@ export function TraderConfigModal({
           </div>
 
           {/* Strategy Selection */}
-          <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
-            <h3 className="text-lg font-semibold text-nofx-text mb-5 flex items-center gap-2">
-              <span className="text-nofx-gold">2</span>{' '}
+          <div className="bg-muted border border-border rounded-lg p-5">
+            <h3 className="text-lg font-semibold text-foreground mb-5 flex items-center gap-2">
+              <span className="text-primary">2</span>{' '}
               {t('selectTradingStrategy', language)}
-              <Sparkles className="w-4 h-4 text-nofx-gold" />
+              <Sparkles className="w-4 h-4 text-primary" />
             </h3>
             <div className="space-y-4">
               <div>
-                <label className="text-sm text-nofx-text block mb-2">
+                <label className="text-sm text-foreground block mb-2">
                   {t('useStrategy', language)}
                 </label>
-                <NofxSelect
+                <Combobox
                   value={formData.strategy_id}
-                  onChange={(val) => {
+                  onValueChange={(val) => {
                     strategyTouched.current = true
                     handleInputChange('strategy_id', val)
                   }}
                   disabled={isReadOnly}
-                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
+                  placeholder={t('noStrategyManual', language)}
+                  searchPlaceholder={
+                    language === 'zh' ? '搜索策略…' : 'Search strategies…'
+                  }
+                  emptyText={
+                    language === 'zh' ? '无匹配策略' : 'No matching strategies'
+                  }
+                  aria-label={t('useStrategy', language)}
+                  className="w-full"
                   options={[
                     { value: '', label: t('noStrategyManual', language) },
                     ...strategies.map((strategy) => ({
@@ -460,7 +494,7 @@ export function TraderConfigModal({
                   ]}
                 />
                 {strategies.length === 0 && (
-                  <p className="text-xs text-nofx-text-muted mt-2">
+                  <p className="text-xs text-muted-foreground mt-2">
                     {t('noStrategyHint', language)}
                   </p>
                 )}
@@ -468,24 +502,24 @@ export function TraderConfigModal({
 
               {/* Strategy Preview */}
               {selectedStrategy && (
-                <div className="mt-3 p-4 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-lg">
+                <div className="mt-3 p-4 bg-card border border-border rounded-lg">
                   <div className="flex items-center gap-2 mb-2">
-                    <span className="text-nofx-gold text-sm font-medium">
+                    <span className="text-primary text-sm font-medium">
                       {t('strategyDetails', language)}
                     </span>
                     {selectedStrategy.is_default && (
-                      <span className="px-2 py-0.5 bg-nofx-gold/10 text-nofx-gold text-xs rounded-sm">
+                      <span className="px-2 py-0.5 bg-accent text-primary text-xs rounded-sm">
                         {t('strategyStudio.default', language)}
                       </span>
                     )}
                   </div>
-                  <p className="text-sm text-nofx-text-muted mb-2">
+                  <p className="text-sm text-muted-foreground mb-2">
                     {selectedStrategy.description ||
                       (language === 'zh' ? '无描述' : 'No description')}
                   </p>
                   {selectedStrategy.config.strategy_type === 'grid_trading' &&
                   selectedStrategy.config.grid_config ? (
-                    <div className="grid grid-cols-2 gap-2 text-xs text-nofx-text-muted">
+                    <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
                       <div>
                         {language === 'zh' ? '交易对' : 'Symbol'}:{' '}
                         {selectedStrategy.config.grid_config.symbol || '-'}
@@ -500,7 +534,7 @@ export function TraderConfigModal({
                       const aiConfig = getStrategyAIConfig(selectedStrategy)
                       if (!aiConfig) return null
                       return (
-                        <div className="grid grid-cols-2 gap-2 text-xs text-nofx-text-muted">
+                        <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
                           <div>
                             {t('coinSource', language)}:{' '}
                             {(aiConfig.coin_source.static_coins?.length || 0) >
@@ -530,54 +564,50 @@ export function TraderConfigModal({
           </div>
 
           {/* Trading Parameters */}
-          <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
-            <h3 className="text-lg font-semibold text-nofx-text mb-5 flex items-center gap-2">
-              <span className="text-nofx-gold">3</span>{' '}
+          <div className="bg-muted border border-border rounded-lg p-5">
+            <h3 className="text-lg font-semibold text-foreground mb-5 flex items-center gap-2">
+              <span className="text-primary">3</span>{' '}
               {t('tradingParams', language)}
             </h3>
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="text-sm text-nofx-text block mb-2">
+                  <label className="text-sm text-foreground block mb-2">
                     {t('marginMode', language)}
                   </label>
                   <div className="flex gap-2">
-                    <button
+                    <Button
                       type="button"
+                      variant={formData.is_cross_margin ? 'default' : 'outline'}
+                      aria-pressed={formData.is_cross_margin}
                       onClick={() => handleInputChange('is_cross_margin', true)}
                       disabled={isReadOnly}
-                      className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
-                        formData.is_cross_margin
-                          ? 'bg-nofx-gold text-white'
-                          : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
-                      }`}
+                      className="h-auto flex-1 whitespace-normal"
                     >
                       {t('crossMargin', language)}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      variant={!formData.is_cross_margin ? 'default' : 'outline'}
+                      aria-pressed={!formData.is_cross_margin}
                       onClick={() =>
                         handleInputChange('is_cross_margin', false)
                       }
                       disabled={isReadOnly}
-                      className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
-                        !formData.is_cross_margin
-                          ? 'bg-nofx-gold text-white'
-                          : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
-                      }`}
+                      className="h-auto flex-1 whitespace-normal"
                     >
                       {t('isolatedMargin', language)}
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 <div>
                   <label
                     htmlFor="trader-scan-interval"
-                    className="text-sm text-nofx-text block mb-2"
+                    className="text-sm text-foreground block mb-2"
                   >
                     {t('aiScanInterval', language)}
                   </label>
-                  <input
+                  <Input
                     id="trader-scan-interval"
                     type="number"
                     value={formData.scan_interval_minutes}
@@ -588,17 +618,16 @@ export function TraderConfigModal({
                       )
                     }}
                     disabled={isReadOnly}
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                     min={MIN_SCAN_INTERVAL_MINUTES}
                     max={MAX_SCAN_INTERVAL_MINUTES}
                     step="1"
                   />
-                  <p className="text-xs text-nofx-text-muted mt-1">
+                  <p className="text-xs text-muted-foreground mt-1">
                     {t('scanIntervalRecommend', language)}
                   </p>
                   {alignedScanTimeframe ? (
                     <p
-                      className="text-xs text-nofx-gold mt-1"
+                      className="text-xs text-primary mt-1"
                       data-testid="trader-scan-cadence"
                     >
                       {t('scanCadence', language, {
@@ -607,7 +636,7 @@ export function TraderConfigModal({
                     </p>
                   ) : (
                     <p
-                      className="text-xs text-nofx-text-muted mt-1"
+                      className="text-xs text-muted-foreground mt-1"
                       data-testid="trader-scan-cadence"
                     >
                       {t('scanCadenceUnaligned', language, {
@@ -628,11 +657,11 @@ export function TraderConfigModal({
                 <div>
                   <label
                     htmlFor="trader-initial-balance"
-                    className="text-sm text-nofx-text block mb-2"
+                    className="text-sm text-foreground block mb-2"
                   >
                     {t('initialBalanceLabel', language)}
                   </label>
-                  <input
+                  <Input
                     id="trader-initial-balance"
                     type="number"
                     value={formData.initial_balance}
@@ -640,7 +669,6 @@ export function TraderConfigModal({
                       handleInputChange('initial_balance', e.target.value)
                     }
                     disabled={isReadOnly}
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                     min="0.01"
                     step="0.01"
                     aria-invalid={!initialBalanceValid}
@@ -652,14 +680,14 @@ export function TraderConfigModal({
                   />
                   <p
                     id="trader-initial-balance-hint"
-                    className="text-xs text-nofx-text-muted mt-1"
+                    className="text-xs text-muted-foreground mt-1"
                   >
                     {t('balanceUpdateHint', language)}
                   </p>
                   {!initialBalanceValid && (
                     <p
                       id="trader-initial-balance-error"
-                      className="text-xs text-nofx-danger mt-1"
+                      className="text-xs text-foreground mt-1"
                       role="alert"
                     >
                       {t('initialBalanceInvalid', language)}
@@ -667,10 +695,10 @@ export function TraderConfigModal({
                   )}
                 </div>
               ) : (
-                <div className="p-3 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm flex items-center gap-2">
+                <div className="p-3 bg-card border border-border rounded-sm flex items-center gap-2">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    className="w-4 h-4 text-nofx-gold"
+                    className="w-4 h-4 text-primary"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
@@ -682,7 +710,7 @@ export function TraderConfigModal({
                     <line x1="12" x2="12" y1="8" y2="12" />
                     <line x1="12" x2="12.01" y1="16" y2="16" />
                   </svg>
-                  <span className="text-sm text-nofx-text-muted">
+                  <span className="text-sm text-muted-foreground">
                     {t('autoFetchBalanceInfo', language)}
                   </span>
                 </div>
@@ -692,24 +720,27 @@ export function TraderConfigModal({
         </fieldset>
 
         {/* Footer */}
-        <div className="flex justify-end gap-3 p-6 border-t border-nofx-gold/20 bg-nofx-bg-lighter sticky bottom-0 z-10 rounded-b-xl">
+        <div className="flex flex-wrap justify-end gap-3 border-t border-border bg-card px-4 py-3 sm:px-6">
           {isReadOnly ? (
-            <button
+            <Button
+              type="button"
+              variant="outline"
               onClick={onClose}
-              className="px-6 py-3 bg-nofx-bg-deeper text-nofx-text rounded-lg hover:bg-nofx-bg transition-all duration-200 border border-nofx-gold/20"
             >
               {t('traderConfigView.close', language)}
-            </button>
+            </Button>
           ) : (
             <>
-              <button
+              <Button
+                type="button"
+                variant="outline"
                 onClick={onClose}
-                className="px-6 py-3 bg-nofx-bg-deeper text-nofx-text rounded-lg hover:bg-nofx-bg transition-all duration-200 border border-nofx-gold/20"
               >
                 {t('cancel', language)}
-              </button>
+              </Button>
               {onSave && (
-                <button
+                <Button
+                  type="button"
                   onClick={handleSave}
                   disabled={
                     isSaving ||
@@ -718,19 +749,18 @@ export function TraderConfigModal({
                     !formData.exchange_id ||
                     (isEditMode && !initialBalanceValid)
                   }
-                  className="px-8 py-3 bg-nofx-gold text-white rounded-lg hover:bg-nofx-gold/90 transition-all duration-200 disabled:bg-nofx-bg-deeper disabled:text-nofx-text-muted disabled:cursor-not-allowed font-medium shadow-lg"
                 >
                   {isSaving
                     ? t('saving', language)
                     : isEditMode
                       ? t('editTrader', language)
                       : t('createTraderButton', language)}
-                </button>
+                </Button>
               )}
             </>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

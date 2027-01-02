@@ -318,7 +318,7 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 			Reason:            freshProt.Reason,
 			CapturedAtMs:      nowMs,
 			StaleAfterMs:      types.DefaultProtectionStaleAfterMs,
-		})
+		}.withProtection(freshProt))
 	} else if prev, ok := at.positionProtectionSnapshot(posKey); ok {
 		if kind == types.ProtectionStopLoss {
 			prev.StopLoss = result.NewPrice
