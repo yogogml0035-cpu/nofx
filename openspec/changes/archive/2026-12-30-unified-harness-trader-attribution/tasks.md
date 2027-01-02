@@ -40,3 +40,31 @@
 - [ ] 6.2 在 3.1、5、6.1 后完成恢复顺序、受限原因、监控和健康分层。A4、A8、S5、C2、C3，V2、V8、V12，`go test -race ./manager ./api ./trader/...`，三服务进程中断演练核对相同推理、未决、用户停止优先及 E18。
 - [ ] 6.3 在上述改动完成后用 SQLite 与 PostgreSQL 真实隔离副本演练首次转换、历史重建、受限恢复与回退。L3、L6、S6、C3，V13，按设计配置隔离 NOFX_TEST_PG_* 后执行 `go test -json -count=1 ./store ./api ./manager`，要求指定用例实际命中且零跳过，比对迁移清单、逐笔余额和事务提交后回读。
 - [ ] 6.4 综合核对全部场景、旧逻辑移除与保留回归，核实 V1–V13 的实测层级、缺口和错误对照。`make test`、`make ci-local`、`cd web && npm run shots -- --base-url "$ISOLATED_WEB_URL" --out "$EVIDENCE_DIR" --lang zh --mock scripts/shots/fixtures --email "$FIXTURE_EMAIL" --password "$FIXTURE_PASSWORD"`（隔离前端、专用假凭证，en 另跑），核实页面命中和未匹配请求为零，与浏览器真实后端验证分开留证。未执行的外部验证不得用本地结果代替。
+
+## 归档核对
+
+本次归档保留原清单和 21 个未勾选项。下表记录合入后基线 ef9de71e 的局部回归证据。它不表示整项验收、真实交易所或人工验收通过。2026-12-31（UTC+8）运行 make test 成功，Go 28 个包报告 ok，顶层测试 1900 个通过、84 个跳过，Web 74 个文件 561 个测试通过。另定向复跑工作台与策略前端 6 文件 101 个测试通过，属于上述用例子集。
+
+| 原任务 | 本次通过的代表性用例 | 未覆盖的核验 |
+| --- | --- | --- |
+| 1.1 | `TestStrategyV2MigrationEightCombinations` | PostgreSQL 转换 |
+| 1.2 | `TestStrategySaveVersionIsMonotonicAndRejectsStaleExpectation` | 运行场景复验 |
+| 2.1 | `TestAccountExecutionConcurrentGrantOnOneSQLiteFile` | 双库跨进程与竞态检测 |
+| 2.2 | `TestClosePositionUnknownOutcomeStaysPending` | 全链路故障注入 |
+| 2.3 | `TestAddProtectionStaysPendingWhenTheReadBackFails` | 浏览器实操 |
+| 2.4 | `TestGridNativeLimitPartialFillCancelRecordsRemainderAndProtectsOnce` | 隔离交易所逐单复核 |
+| 3.1 | `TestContributionAC09StopDoesNotSplitAndManualOperatorKeepsAttribution` | 双库流水回放 |
+| 3.2 | `TestWorkspaceTicket27AC08PureDepositNeverFabricatesTraderProfit` | 跨接口金额全量比对 |
+| 3.3 | `WorkspaceOverviewView.test.tsx 区分无告警、未监控与未知` | 浏览器与网格未决回查 |
+| 4.1 | `TestMarketReferenceRouteReturnsAssemblerContract` | 外部源时效 |
+| 4.2 | `TestMarketReferenceSummaryMarksMissingAndExpired` | 真实模型输入审计 |
+| 4.3 | `StrategyStudioPage.test.tsx 切换语言不改编辑状态` | 导入和双语浏览器实操 |
+| 5.1 | `TestStepMarkerPrecedesUpstreamAndUnknownAcceptanceNeverRedoesPaidCall` | 真实模型、故障与竞态 |
+| 5.2 | `TestAgentTaskRecoveryAfterRestartReturnsFullReplyAndRealTimestamp` | 代理首段和分片 |
+| 5.3 | `TestTelegramChannelIsolationDraftCreateStoppedAndSeparateStart` | 跨实例授权竞态 |
+| 5.4 | `TestUHTA24AC02ManualTradeWithRunningTraderUsesIntentOnce` | 外部成交及保护回读 |
+| 5.5 | `WorkspaceCopilotPanel.test.tsx 解绑和切换目标保留对话` | 浏览器输入、断线与换人 |
+| 6.1 | `TestRecoveryRestrictedActionMatrixAndNoLegacyDeployGates` | 镜像与三服务重建 |
+| 6.2 | `TestRecoveryStoppedTraderWithOpenPositionRestoresKeeperOnly` | 独立进程中断恢复 |
+| 6.3 | `TestDualDBMigrationChecklistSQLite` | PostgreSQL 及切换演练 |
+| 6.4 | `TestWorkspaceTicket27AC040506AccountDedupCoverageAndSharedMarkers` | 完整集成门禁、截图与人工验证 |
